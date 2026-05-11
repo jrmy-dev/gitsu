@@ -572,8 +572,9 @@ input, textarea, select { font-family: inherit; color: inherit; }
 /* ============= Center column (graph + diff) ============= */
 .center {
   display: grid;
-  grid-template-rows: 1fr 1px 38% 0;
+  grid-template-rows: 1fr 1px 36%;
   min-width: 0;
+  min-height: 0;
   background: var(--bg-0);
 }
 .center > .splitter {
@@ -640,30 +641,6 @@ input, textarea, select { font-family: inherit; color: inherit; }
   color: var(--fg-3);
   z-index: 2;
 }
-.graph-row {
-  display: contents;
-}
-.graph-row > .cell {
-  padding: 0 10px;
-  display: flex; align-items: center;
-  height: var(--row-h);
-  border-bottom: 1px solid oklch(0.22 0.005 60 / 0.5);
-  cursor: default;
-  background: var(--bg-0);
-  white-space: nowrap; overflow: hidden;
-}
-.graph-row.selected > .cell { background: var(--accent-soft); }
-.graph-row:hover:not(.selected) > .cell { background: var(--bg-1); }
-.graph-row > .cell.graph {
-  position: relative;
-  padding: 0;
-  overflow: visible;
-}
-.graph-row > .cell.msg { color: var(--fg-0); font-weight: 450; }
-.graph-row > .cell.author, .graph-row > .cell.date { color: var(--fg-2); font-size: 11.5px; }
-.graph-row > .cell.sha { font-family: var(--font-mono); color: var(--fg-2); font-size: 11px; }
-.graph-row > .cell.refs { gap: 4px; padding-right: 16px; }
-
 .ref-chip {
   display: inline-flex; align-items: center; gap: 4px;
   font-family: var(--font-mono); font-size: 10.5px;
@@ -1337,3 +1314,111 @@ input, textarea, select { font-family: inherit; color: inherit; }
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+
+/* ============= Graph body (HTML + canvas hybrid) ============= */
+.graph-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.graph-lane-col {
+  flex-shrink: 0;
+  position: relative;
+  overflow: hidden;
+  background: var(--bg-0);
+  border-right: 1px solid var(--line-soft);
+}
+.graph-lane-col canvas {
+  position: absolute;
+  top: 0; left: 0;
+  width: 100%; height: 100%;
+  display: block;
+}
+
+.graph-rows-area {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+  background: var(--bg-0);
+}
+
+/* Graph rows (HTML, not canvas) */
+.graph-row {
+  display: grid;
+  grid-template-columns: 1fr 120px 70px 110px;
+  align-items: center;
+  border-bottom: 1px solid oklch(0.22 0.005 60 / 0.4);
+  cursor: default;
+  user-select: none;
+  padding: 0 8px 0 0;
+  box-sizing: border-box;
+}
+.graph-row:hover:not(.selected) { background: var(--bg-1); }
+.graph-row.selected { background: var(--accent-soft); }
+.graph-row.wip { background: oklch(0.20 0.01 60); }
+.graph-row.wip.selected { background: var(--accent-soft); }
+
+.graph-row .cell {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  overflow: hidden;
+  padding: 0 6px;
+  white-space: nowrap;
+}
+.graph-row .cell.msg {
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.graph-row .cell.msg .text {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  color: var(--fg-0);
+}
+.graph-row.selected .cell.msg .text { color: var(--fg-0); }
+.graph-row .cell.author {
+  font-size: 11.5px;
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.graph-row .cell.sha {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.graph-row .cell.date {
+  font-size: 11.5px;
+  color: var(--fg-2);
+  justify-content: flex-end;
+  padding-right: 12px;
+}
+
+/* Commit kind badge (conventional commits) */
+.graph-row .kind {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 1px 5px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  background: var(--bg-2);
+  color: var(--fg-2);
+  border: 1px solid var(--line);
+}
+.graph-row .kind.feat { color: oklch(0.84 0.13 150); border-color: oklch(0.4 0.07 150); background: oklch(0.26 0.04 150 / 0.6); }
+.graph-row .kind.fix  { color: oklch(0.84 0.13 25);  border-color: oklch(0.4 0.07 25);  background: oklch(0.26 0.04 25 / 0.6); }
+.graph-row .kind.chore { color: var(--fg-1); }
+.graph-row .kind.docs { color: oklch(0.84 0.10 220); border-color: oklch(0.4 0.05 220); background: oklch(0.26 0.04 220 / 0.6); }
+.graph-row .kind.refactor { color: oklch(0.84 0.10 290); border-color: oklch(0.4 0.05 290); background: oklch(0.26 0.04 290 / 0.6); }
+.graph-row .kind.wip { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }

@@ -11,6 +11,7 @@ interface ActionToolbarProps {
   onOpenRepo: () => void;
   onConflict: () => void;
   onShowPR: () => void;
+  onInteractiveRebase?: () => void;
 }
 
 export function ActionToolbar(props: ActionToolbarProps): JSX.Element {
@@ -69,7 +70,12 @@ export function ActionToolbar(props: ActionToolbarProps): JSX.Element {
             <path d="M4 4.5v7M4 8c0-2 2-3 4-3h2.5c2 0 3 1 3 3v3.5"/>
           </svg>
         </button>
-        <button class="action-btn" title="Rebase" disabled>
+        <button
+          class="action-btn"
+          title="Interactive Rebase"
+          disabled={!props.repoInfo}
+          onClick={props.onInteractiveRebase}
+        >
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="4" cy="3" r="1.5"/><circle cx="4" cy="13" r="1.5"/><circle cx="12" cy="8" r="1.5"/>
             <path d="M4 4.5v7M5.5 8H10.5"/>

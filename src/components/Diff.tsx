@@ -110,7 +110,7 @@ function DiffLineRow(props: { line: DiffLine; mode: 'inline' | 'split'; side?: '
 // ─── Main Diff component ──────────────────────────────────────────────────────
 
 interface DiffProps {
-  repoPath: string;
+  repoId: string;
   selectedCommit: string | null;
   mode: DiffMode;
   onMode: (m: DiffMode) => void;
@@ -124,15 +124,15 @@ export function Diff(props: DiffProps): JSX.Element {
 
   createEffect(async () => {
     const commit = props.selectedCommit;
-    const repoPath = props.repoPath;
-    if (!commit || !repoPath) { setFiles([]); return; }
+    const repoId = props.repoId;
+    if (!commit || !repoId) { setFiles([]); return; }
     setLoading(true); setError(null);
     try {
       let raw = '';
       try {
-        raw = await invoke<string>('cmd_get_diff', { repoPath, fromSha: `${commit}^`, toSha: commit });
+        raw = await invoke<string>('cmd_get_diff', { repoId, fromSha: `${commit}^`, toSha: commit });
       } catch {
-        raw = await invoke<string>('cmd_get_diff', { repoPath, fromSha: '', toSha: commit });
+        raw = await invoke<string>('cmd_get_diff', { repoId, fromSha: '', toSha: commit });
       }
       const parsed = parseDiff(raw);
       setFiles(parsed);

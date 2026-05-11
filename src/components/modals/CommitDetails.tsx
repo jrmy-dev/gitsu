@@ -2,7 +2,31 @@ import type { JSX } from 'solid-js';
 import { createResource, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { Icon, Avatar } from '../../icons';
-import type { CommitDetailsInfo, FileStatusKind } from '../../types';
+import type { CommitDetailsInfo, FileStatusKind, CommitStatus } from '../../types';
+import type { StatusState } from '../../types';
+import { parseIssueLinks } from '../../utils/issueLinks';
+
+function CIBadge(props: { state: StatusState }) {
+  const colors: Record<StatusState, string> = {
+    Success: 'bg-green-700 text-green-200',
+    Failure: 'bg-red-700 text-red-200',
+    Pending: 'bg-yellow-700 text-yellow-200',
+    Unknown: 'bg-gray-700 text-gray-400',
+  };
+  const labels: Record<StatusState, string> = {
+    Success: '✓ CI passing',
+    Failure: '✗ CI failing',
+    Pending: '◌ CI pending',
+    Unknown: '',
+  };
+  return (
+    <Show when={props.state !== 'Unknown'}>
+      <span class={`text-xs px-2 py-0.5 rounded font-medium ${colors[props.state]}`}>
+        {labels[props.state]}
+      </span>
+    </Show>
+  );
+}
 
 function fileStatLabel(status: FileStatusKind): string {
   if (status === 'Added') return 'A';
@@ -13,13 +37,30 @@ function fileStatLabel(status: FileStatusKind): string {
 
 export function CommitDetails(props: {
   sha: string | null;
-  repoPath: string;
+  repoId: string;
   onClose: () => void;
+  repoOwner?: string;
+  repoName?: string;
 }): JSX.Element {
   const [details] = createResource(
-    () => props.sha && props.repoPath ? { sha: props.sha, repoPath: props.repoPath } : null,
-    async (p) => invoke<CommitDetailsInfo>('cmd_get_commit_details', { repoPath: p.repoPath, sha: p.sha })
+    () => props.sha && props.repoId ? { sha: props.sha, repoId: props.repoId } : null,
+    async (p) => invoke<CommitDetailsInfo>('cmd_get_commit_details', { repoId: p.repoId, sha: p.sha })
   );
+
+  const [ciStatus] = createResource<CommitStatus | null, string>(
+    () => props.sha ?? undefined,
+    (sha: string) =>
+      props.repoOwner && props.repoName
+        ? invoke<CommitStatus>('cmd_get_commit_status', {
+            provider: 'github',
+            repoOwner: props.repoOwner,
+            repoName: props.repoName,
+            sha,
+          }).catch(() => null)
+        : Promise.resolve(null)
+  );
+
+  const issueLinks = () => parseIssueLinks(details()?.message ?? '');
 
   return (
     <div class="scrim" onClick={props.onClose}>
@@ -49,6 +90,20 @@ export function CommitDetails(props: {
                     <div class="when">{new Date(d().date * 1000).toLocaleString()}</div>
                     <Show when={d().message !== d().message_short}>
                       <div class="body-md">{d().message}</div>
+                    </Show>
+                    <Show when={ciStatus() != null && ciStatus()!.state !== 'Unknown'}>
+                      <CIBadge state={ciStatus()!.state} />
+                    </Show>
+                    <Show when={issueLinks().length > 0}>
+                      <div class="flex flex-wrap gap-1 mt-1">
+                        <For each={issueLinks()}>
+                          {(link) => (
+                            <span class="text-blue-400 text-xs bg-blue-950 px-1.5 py-0.5 rounded">
+                              {link.raw}
+                            </span>
+                          )}
+                        </For>
+                      </div>
                     </Show>
                   </div>
                 </div>

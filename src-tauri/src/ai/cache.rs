@@ -1,0 +1,67 @@
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+struct Entry {
+    value: String,
+    created: Instant,
+}
+
+static CACHE: OnceLock<Mutex<HashMap<u64, Entry>>> = OnceLock::new();
+static LAST_REQ: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+const TTL: Duration = Duration::from_secs(3600);
+const MIN_GAP_MS: u128 = 500;
+
+fn store() -> &'static Mutex<HashMap<u64, Entry>> {
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn hash(key: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    key.hash(&mut h);
+    h.finish()
+}
+
+pub fn get(key: &str) -> Option<String> {
+    let k = hash(key);
+    let guard = store().lock().unwrap();
+    guard.get(&k).and_then(|e| {
+        if e.created.elapsed() < TTL { Some(e.value.clone()) } else { None }
+    })
+}
+
+pub fn set(key: &str, value: String) {
+    store().lock().unwrap().insert(hash(key), Entry { value, created: Instant::now() });
+}
+
+pub fn check_rate_limit() -> Result<(), String> {
+    let last_cell = LAST_REQ.get_or_init(|| Mutex::new(None));
+    let mut last = last_cell.lock().unwrap();
+    if let Some(t) = *last {
+        let elapsed = t.elapsed().as_millis();
+        if elapsed < MIN_GAP_MS {
+            return Err(format!("Please wait {}ms before requesting another suggestion", MIN_GAP_MS - elapsed));
+        }
+    }
+    *last = Some(Instant::now());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_cache_roundtrip() {
+        set("test_key", "hello".to_string());
+        assert_eq!(get("test_key"), Some("hello".to_string()));
+    }
+
+    #[test]
+    fn test_cache_miss() {
+        assert_eq!(get("nonexistent_xyz_abc"), None);
+    }
+}

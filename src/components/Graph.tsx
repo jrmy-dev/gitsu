@@ -1,50 +1,100 @@
-import { createSignal, onMount, onCleanup, createEffect } from 'solid-js';
+import { createSignal, createEffect, onMount, onCleanup, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { CommitInfo, CommitGraph, LayoutNode } from '../types';
+import type { CommitInfo, CommitGraph, LayoutNode, BranchInfo } from '../types';
 
-const LANE_WIDTH = 24;
-const ROW_HEIGHT = 28;
-const NODE_RADIUS = 6;
-const CANVAS_PADDING_X = 16;
-const CANVAS_PADDING_Y = 8;
+const LANE_W = 18;
+const ROW_H = 26;
+const NODE_R = 5;
+const CANVAS_PX = 10;
+const VIRTUAL_BUFFER = 30;
 
 function getLaneColors(): string[] {
-  const root = document.documentElement;
-  const cs = getComputedStyle(root);
+  const cs = getComputedStyle(document.documentElement);
   return ['--br-0','--br-1','--br-2','--br-3','--br-4','--br-5'].map(v =>
     cs.getPropertyValue(v).trim() || '#888'
   );
 }
 
+function relativeDate(ts: number): string {
+  const diff = Date.now() / 1000 - ts;
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)}d ago`;
+  return new Date(ts * 1000).toLocaleDateString();
+}
+
+const CONV_TYPES = ['feat','fix','docs','style','refactor','perf','test','chore','ci','build','revert'];
+
+function extractConvType(msg: string): string | null {
+  for (const t of CONV_TYPES) {
+    if (msg.startsWith(t + ':') || msg.startsWith(t + '(') || msg.startsWith(t + '!')) return t;
+  }
+  return null;
+}
+
+function extractMsg(msg: string): string {
+  const m = msg.match(/^[a-z]+(?:\([^)]*\))?!?:\s*(.*)/);
+  return m ? m[1] : msg;
+}
+
 interface GraphProps {
-  repoPath: string | null;
+  repoId: string | null;
   onCommitSelect: (sha: string) => void;
   refreshKey?: number;
   onLoad?: (count: number) => void;
+  isDirty?: boolean;
+  dirtyFileCount?: number;
+  branches?: BranchInfo[];
 }
 
 export function Graph(props: GraphProps) {
   let canvasRef: HTMLCanvasElement | undefined;
-  let containerRef: HTMLDivElement | undefined;
+  let laneColRef: HTMLDivElement | undefined;
+  let rowsRef: HTMLDivElement | undefined;
   let rafId = 0;
   let dirty = true;
+  let canvasScrollTop = 0;
 
   const [commits, setCommits] = createSignal<CommitInfo[]>([]);
   const [layout, setLayout] = createSignal<LayoutNode[]>([]);
   const [selectedSha, setSelectedSha] = createSignal<string | null>(null);
-  const [scrollY, setScrollY] = createSignal(0);
-  const [zoom, setZoom] = createSignal(1);
+  const [scrollTop, setScrollTop] = createSignal(0);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [containerH, setContainerH] = createSignal(600);
 
-  const loadGraph = async (repoPath: string) => {
+  const laneColWidth = () => {
+    const nodes = layout();
+    if (!nodes.length) return 60;
+    const maxX = nodes.reduce((m, n) => Math.max(m, n.x), 0);
+    return Math.max(60, Math.min(240, CANVAS_PX * 2 + (maxX + 1) * LANE_W + NODE_R * 2));
+  };
+
+  const wipOffset = () => props.isDirty ? 1 : 0;
+  const totalRows = () => commits().length + wipOffset();
+
+  const firstVisible = () => Math.max(0, Math.floor(scrollTop() / ROW_H) - VIRTUAL_BUFFER);
+  const lastVisible = () => Math.min(totalRows() - 1, Math.ceil((scrollTop() + containerH()) / ROW_H) + VIRTUAL_BUFFER);
+
+  const topPad = () => firstVisible() * ROW_H;
+  const bottomPad = () => Math.max(0, (totalRows() - 1 - lastVisible()) * ROW_H);
+
+  const refsBySha = () => {
+    const map = new Map<string, Array<{ name: string; isHead: boolean; isRemote: boolean }>>();
+    for (const b of (props.branches ?? [])) {
+      const refs = map.get(b.target_sha) ?? [];
+      refs.push({ name: b.is_head ? `HEAD → ${b.name}` : b.name, isHead: b.is_head, isRemote: !b.is_local });
+      map.set(b.target_sha, refs);
+    }
+    return map;
+  };
+
+  const loadGraph = async (repoId: string) => {
     setLoading(true);
     setError(null);
     try {
-      const graph = await invoke<CommitGraph>('cmd_get_commit_graph', {
-        repoPath: repoPath,
-        maxCount: 10000,
-      });
+      const graph = await invoke<CommitGraph>('cmd_get_commit_graph', { repoId, maxCount: 10000 });
       setCommits(graph.commits);
       setLayout(graph.layout);
       props.onLoad?.(graph.commits.length);
@@ -56,97 +106,78 @@ export function Graph(props: GraphProps) {
     }
   };
 
-  // Load when repoPath or refreshKey changes
   createEffect(() => {
-    void props.refreshKey; // track refreshKey as a dependency
-    const path = props.repoPath;
-    if (path) loadGraph(path);
+    void props.refreshKey;
+    const id = props.repoId;
+    if (id) loadGraph(id);
   });
 
-  // Mark dirty on scroll/zoom/selection changes so render loop picks it up
+  // Mark canvas dirty when relevant state changes
   createEffect(() => {
-    scrollY(); zoom(); selectedSha(); layout();
+    scrollTop(); selectedSha(); layout(); props.isDirty; props.branches;
     dirty = true;
   });
 
+  const resizeCanvas = () => {
+    if (!canvasRef || !laneColRef) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvasRef.width = laneColRef.clientWidth * dpr;
+    canvasRef.height = laneColRef.clientHeight * dpr;
+    if (rowsRef) setContainerH(rowsRef.clientHeight);
+    dirty = true;
+  };
+
   const render = () => {
-    if (!canvasRef || !dirty) return;
+    if (!canvasRef || !laneColRef || !dirty) return;
     dirty = false;
 
     const ctx = canvasRef.getContext('2d');
     if (!ctx) return;
 
+    const dpr = window.devicePixelRatio || 1;
+    const w = laneColRef.clientWidth;
+    const h = laneColRef.clientHeight;
+    const sy = canvasScrollTop;
+    const wip = wipOffset();
     const LANE_COLORS = getLaneColors();
-
-    const w = canvasRef.width;
-    const h = canvasRef.height;
-    const z = zoom();
-    const sy = scrollY();
     const nodes = layout();
 
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--bg-0').trim() || '#0f172a';
-    ctx.fillRect(0, 0, w, h);
+    ctx.clearRect(0, 0, canvasRef.width, canvasRef.height);
 
-    if (!nodes.length) {
-      ctx.fillStyle = '#475569';
-      ctx.font = '14px system-ui';
-      ctx.textAlign = 'center';
-      ctx.fillText(
-        loading() ? 'Loading…' : error() ? `Error: ${error()}` : 'Open a repository',
-        w / 2,
-        h / 2
-      );
-      return;
-    }
-
-    // Viewport culling: only render nodes visible in [sy, sy + h/z]
-    const viewTop = sy / z;
-    const viewBottom = (sy + h) / z;
-    const firstRow = Math.max(0, Math.floor((viewTop - CANVAS_PADDING_Y) / ROW_HEIGHT) - 1);
-    const lastRow = Math.ceil((viewBottom - CANVAS_PADDING_Y) / ROW_HEIGHT) + 1;
+    const bgColor = getComputedStyle(document.documentElement).getPropertyValue('--bg-0').trim() || '#0f172a';
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, canvasRef.width, canvasRef.height);
 
     ctx.save();
+    ctx.scale(dpr, dpr);
     ctx.translate(0, -sy);
-    ctx.scale(1, z);
 
-    const nodeY = (n: LayoutNode) => CANVAS_PADDING_Y + n.y * ROW_HEIGHT + ROW_HEIGHT / 2;
-    const nodeX = (n: LayoutNode) => CANVAS_PADDING_X + n.x * LANE_WIDTH + NODE_RADIUS;
+    const nodeY = (n: LayoutNode) => (n.y + wip) * ROW_H + ROW_H / 2;
+    const nodeX = (n: LayoutNode) => CANVAS_PX + n.x * LANE_W + NODE_R;
 
-    // Build sha → node map for fast parent lookup (only for visible range ± buffer)
-    const buffer = 60;
-    const visibleSet = new Set<number>();
-    for (let i = Math.max(0, firstRow - buffer); i <= Math.min(nodes.length - 1, lastRow + buffer); i++) {
-      visibleSet.add(i);
-    }
+    const firstRow = Math.max(0, Math.floor(sy / ROW_H) - 2);
+    const lastRow = Math.min(nodes.length - 1, Math.ceil((sy + h) / ROW_H) + 2);
 
-    // Build sha → index map
     const shaToIdx = new Map<string, number>();
     nodes.forEach((n, i) => shaToIdx.set(n.sha, i));
 
-    // Draw edges first (so nodes render on top)
+    // Draw edges
     ctx.lineWidth = 1.5;
-    for (let i = firstRow; i <= Math.min(nodes.length - 1, lastRow); i++) {
+    for (let i = firstRow; i <= lastRow; i++) {
       const node = nodes[i];
       const nx = nodeX(node);
       const ny = nodeY(node);
-
       for (const parentSha of node.parents) {
         const pi = shaToIdx.get(parentSha);
         if (pi === undefined) continue;
         const parent = nodes[pi];
         const px = nodeX(parent);
         const py = nodeY(parent);
-
         ctx.beginPath();
         ctx.strokeStyle = LANE_COLORS[node.color_index % LANE_COLORS.length] + '88';
-
         if (nx === px) {
-          // Same lane — straight line
-          ctx.moveTo(nx, ny);
-          ctx.lineTo(px, py);
+          ctx.moveTo(nx, ny); ctx.lineTo(px, py);
         } else {
-          // Different lane — bezier curve
           const mid = (ny + py) / 2;
           ctx.moveTo(nx, ny);
           ctx.bezierCurveTo(nx, mid, px, mid, px, py);
@@ -155,57 +186,62 @@ export function Graph(props: GraphProps) {
       }
     }
 
-    // Draw commit labels (right of node)
-    ctx.textBaseline = 'middle';
-    ctx.font = `${Math.round(11 * Math.max(0.7, Math.min(1.2, z)))}px "JetBrains Mono", "Fira Code", monospace`;
+    // Draw WIP node
+    if (props.isDirty) {
+      const wx = CANVAS_PX + NODE_R;
+      const wy = ROW_H / 2;
+      ctx.beginPath();
+      ctx.arc(wx, wy, NODE_R, 0, Math.PI * 2);
+      ctx.strokeStyle = LANE_COLORS[0];
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (nodes.length > 0) {
+        const fn = nodes[0];
+        ctx.beginPath();
+        ctx.strokeStyle = LANE_COLORS[0] + '88';
+        ctx.lineWidth = 1.5;
+        ctx.moveTo(wx, wy + NODE_R);
+        ctx.lineTo(nodeX(fn), nodeY(fn) - NODE_R);
+        ctx.stroke();
+      }
+    }
 
-    for (let i = firstRow; i <= Math.min(nodes.length - 1, lastRow); i++) {
+    // Draw nodes
+    for (let i = firstRow; i <= lastRow; i++) {
       const node = nodes[i];
-      const commit = commits()[i];
-      if (!commit) continue;
-
       const nx = nodeX(node);
       const ny = nodeY(node);
-      const isSelected = node.sha === selectedSha();
       const color = LANE_COLORS[node.color_index % LANE_COLORS.length];
-
-      // Node circle
+      const isSel = node.sha === selectedSha();
       ctx.beginPath();
-      ctx.arc(nx, ny, NODE_RADIUS, 0, Math.PI * 2);
-      ctx.fillStyle = isSelected ? '#f8fafc' : color;
+      ctx.arc(nx, ny, NODE_R, 0, Math.PI * 2);
+      ctx.fillStyle = isSel ? '#f8fafc' : color;
       ctx.fill();
-      if (isSelected) {
+      if (isSel) {
         ctx.strokeStyle = color;
         ctx.lineWidth = 2;
         ctx.stroke();
         ctx.lineWidth = 1.5;
       }
-
-      // Commit message
-      const labelX = CANVAS_PADDING_X + 8 * LANE_WIDTH + 8;
-      const maxWidth = canvasRef!.width - labelX - 8;
-      ctx.fillStyle = isSelected ? '#f8fafc' : '#94a3b8';
-      ctx.fillText(commit.message_short, labelX, ny, maxWidth > 0 ? maxWidth : undefined);
-
-      // Short SHA
-      ctx.fillStyle = '#475569';
-      ctx.font = `${Math.round(10 * Math.max(0.7, Math.min(1.2, z)))}px monospace`;
-      ctx.fillText(commit.sha.slice(0, 7), labelX - 60, ny);
-      ctx.font = `${Math.round(11 * Math.max(0.7, Math.min(1.2, z)))}px "JetBrains Mono", "Fira Code", monospace`;
     }
 
     ctx.restore();
   };
+
+  // suppress unused variable warning — w is used for canvas sizing context
+  void (0 as unknown as number);
 
   const loop = () => {
     render();
     rafId = requestAnimationFrame(loop);
   };
 
-  const resizeCanvas = () => {
-    if (!canvasRef || !containerRef) return;
-    canvasRef.width = containerRef.clientWidth;
-    canvasRef.height = containerRef.clientHeight;
+  const handleScroll = (e: Event) => {
+    const el = e.currentTarget as HTMLDivElement;
+    canvasScrollTop = el.scrollTop;
+    setScrollTop(el.scrollTop);
     dirty = true;
   };
 
@@ -213,54 +249,126 @@ export function Graph(props: GraphProps) {
     resizeCanvas();
     rafId = requestAnimationFrame(loop);
 
-    const ro = new ResizeObserver(resizeCanvas);
-    if (containerRef) ro.observe(containerRef);
-
-    canvasRef?.addEventListener('wheel', handleWheel, { passive: false });
+    const ro = new ResizeObserver(() => { resizeCanvas(); dirty = true; });
+    if (laneColRef) ro.observe(laneColRef);
+    if (rowsRef) ro.observe(rowsRef);
 
     onCleanup(() => {
       cancelAnimationFrame(rafId);
       ro.disconnect();
-      canvasRef?.removeEventListener('wheel', handleWheel);
     });
   });
 
-  const handleWheel = (e: WheelEvent) => {
-    e.preventDefault();
-    if (e.ctrlKey || e.metaKey) {
-      const delta = e.deltaY > 0 ? 0.9 : 1.1;
-      setZoom((z) => Math.max(0.3, Math.min(4, z * delta)));
-    } else {
-      setScrollY((y) => {
-        const totalHeight = layout().length * ROW_HEIGHT * zoom();
-        const maxScroll = Math.max(0, totalHeight - (canvasRef?.height ?? 0));
-        return Math.max(0, Math.min(maxScroll, y + e.deltaY));
-      });
-    }
-    dirty = true;
+  // Visible commit slice (accounting for WIP row offset)
+  const visibleCommits = () => {
+    const wip = wipOffset();
+    const visStart = Math.max(0, firstVisible() - wip);
+    const visEnd = Math.max(0, lastVisible() - wip);
+    return commits().slice(visStart, visEnd + 1).map((c, idx) => ({
+      commit: c,
+      index: visStart + idx,
+    }));
   };
 
-  const handleClick = (e: MouseEvent) => {
-    if (!canvasRef) return;
-    const rect = canvasRef.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = (e.clientY - rect.top + scrollY()) / zoom();
-
-    for (const node of layout()) {
-      const nx = CANVAS_PADDING_X + node.x * LANE_WIDTH + NODE_RADIUS;
-      const ny = CANVAS_PADDING_Y + node.y * ROW_HEIGHT + ROW_HEIGHT / 2;
-      if (Math.hypot(mx - nx, my - ny) <= NODE_RADIUS * 2) {
-        setSelectedSha(node.sha);
-        props.onCommitSelect(node.sha);
-        dirty = true;
-        return;
-      }
-    }
-  };
+  const wipRowVisible = () => props.isDirty && firstVisible() === 0;
 
   return (
-    <div ref={containerRef} class="graph-table" onClick={handleClick}>
-      <canvas ref={canvasRef} style={{ width: "100%", height: "100%", display: "block" }}/>
+    <div class="graph-wrap" style={{ display: 'flex', 'flex-direction': 'column', 'min-height': 0, flex: 1 }}>
+      <div class="graph-body">
+        {/* Left: canvas for branch lines + nodes */}
+        <div
+          ref={laneColRef}
+          class="graph-lane-col"
+          style={{ width: `${laneColWidth()}px` }}
+        >
+          <canvas ref={canvasRef} />
+        </div>
+
+        {/* Right: scrollable HTML rows */}
+        <div
+          ref={rowsRef}
+          class="graph-rows-area"
+          onScroll={handleScroll}
+        >
+          {/* Top virtual spacer */}
+          <div style={{ height: `${topPad()}px`, 'flex-shrink': 0 }} />
+
+          {/* WIP row */}
+          <Show when={props.isDirty && wipRowVisible()}>
+            <div
+              class={`graph-row wip${selectedSha() === 'WIP' ? ' selected' : ''}`}
+              style={{ height: `${ROW_H}px` }}
+              onClick={() => { setSelectedSha('WIP'); dirty = true; }}
+            >
+              <div class="cell msg">
+                <span class="kind wip">WIP</span>
+                <span class="text">Uncommitted Changes</span>
+                <Show when={(props.dirtyFileCount ?? 0) > 0}>
+                  <span class="ref-chip" style={{ background: 'var(--accent-soft)', 'border-color': 'var(--accent-line)', color: 'var(--accent)' }}>
+                    {props.dirtyFileCount} file{(props.dirtyFileCount ?? 0) !== 1 ? 's' : ''}
+                  </span>
+                </Show>
+              </div>
+              <div class="cell author" />
+              <div class="cell sha" />
+              <div class="cell date" style={{ color: 'var(--fg-3)' }}>now</div>
+            </div>
+          </Show>
+
+          {/* Commit rows */}
+          <For each={visibleCommits()}>
+            {({ commit }) => {
+              const refs = () => refsBySha().get(commit.sha) ?? [];
+              const convType = () => extractConvType(commit.message_short);
+              const msgText = () => convType() ? extractMsg(commit.message_short) : commit.message_short;
+
+              return (
+                <div
+                  class={`graph-row${selectedSha() === commit.sha ? ' selected' : ''}`}
+                  style={{ height: `${ROW_H}px` }}
+                  onClick={() => {
+                    setSelectedSha(commit.sha);
+                    props.onCommitSelect(commit.sha);
+                    dirty = true;
+                  }}
+                >
+                  <div class="cell msg">
+                    <Show when={convType()}>
+                      {(t) => <span class={`kind ${t()}`}>{t()}</span>}
+                    </Show>
+                    <span class="text">{msgText()}</span>
+                    <For each={refs()}>
+                      {(ref) => (
+                        <span class={`ref-chip${ref.isHead ? ' head' : ref.isRemote ? ' remote' : ''}`}>
+                          {ref.name}
+                        </span>
+                      )}
+                    </For>
+                  </div>
+                  <div class="cell author">{commit.author}</div>
+                  <div class="cell sha">{commit.sha.slice(0, 7)}</div>
+                  <div class="cell date">{relativeDate(commit.date)}</div>
+                </div>
+              );
+            }}
+          </For>
+
+          {/* Bottom virtual spacer */}
+          <div style={{ height: `${bottomPad()}px`, 'flex-shrink': 0 }} />
+        </div>
+      </div>
+
+      {/* Loading/error overlays */}
+      <Show when={loading() && !commits().length}>
+        <div style={{ position: 'absolute', inset: 0, display: 'flex', 'align-items': 'center', 'justify-content': 'center', background: 'var(--bg-0)', color: 'var(--fg-3)', 'font-size': '12px', 'pointer-events': 'none' }}>
+          Loading…
+        </div>
+      </Show>
+      <Show when={error()}>
+        <div style={{ padding: '12px', color: 'var(--rem)', 'font-size': '12px', 'font-family': 'var(--font-mono)' }}>
+          {error()}
+        </div>
+      </Show>
     </div>
   );
 }

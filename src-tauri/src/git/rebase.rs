@@ -1,0 +1,272 @@
+use git2::{Oid, Repository, Sort};
+use std::collections::HashMap;
+use super::types::*;
+
+pub struct RebaseEngine;
+
+impl RebaseEngine {
+    pub fn prepare_rebase(repo_path: &str, onto_ref: String) -> GitResult<RebasePlan> {
+        let repo = Repository::open(repo_path)?;
+
+        let onto_obj = repo
+            .revparse_single(&onto_ref)
+            .map_err(|e| GitError::Git(format!("Cannot find ref '{}': {}", onto_ref, e.message())))?;
+        let onto_commit = onto_obj.peel_to_commit()?;
+        let onto_sha = onto_commit.id().to_string();
+
+        let head = repo.head()?;
+        let head_oid = head
+            .target()
+            .ok_or_else(|| GitError::Git("HEAD has no target".to_string()))?;
+
+        let mut revwalk = repo.revwalk()?;
+        revwalk.push(head_oid)?;
+        revwalk.hide(onto_commit.id())?;
+        revwalk.set_sorting(Sort::TOPOLOGICAL)?;
+
+        let mut commits: Vec<RebaseCommitPlan> = Vec::new();
+        for oid in revwalk {
+            let oid = oid?;
+            let commit = repo.find_commit(oid)?;
+            let message = commit.summary().unwrap_or("").to_string();
+            let author = commit.author().name().unwrap_or("Unknown").to_string();
+            commits.push(RebaseCommitPlan {
+                sha: oid.to_string(),
+                message,
+                author,
+                action: RebaseAction::Pick,
+                order: commits.len(),
+            });
+        }
+
+        // Oldest-first, like git rebase -i
+        commits.reverse();
+        for (i, c) in commits.iter_mut().enumerate() {
+            c.order = i;
+        }
+
+        Ok(RebasePlan {
+            onto_sha,
+            onto_branch: onto_ref,
+            commits,
+            current_idx: None,
+        })
+    }
+
+    pub fn generate_preview(plan: &RebasePlan) -> RebasePreview {
+        let mut estimated_result_commits = 0usize;
+        let mut squashed_into: HashMap<String, Vec<String>> = HashMap::new();
+        let mut removed_commits: Vec<String> = Vec::new();
+        let mut last_pick_sha: Option<String> = None;
+
+        for commit in &plan.commits {
+            match commit.action {
+                RebaseAction::Pick | RebaseAction::Reword | RebaseAction::Edit => {
+                    estimated_result_commits += 1;
+                    last_pick_sha = Some(commit.sha.clone());
+                }
+                RebaseAction::Squash | RebaseAction::Fixup => {
+                    if let Some(ref key) = last_pick_sha {
+                        squashed_into
+                            .entry(key.clone())
+                            .or_default()
+                            .push(commit.sha.clone());
+                    } else {
+                        // First commit is squash — treat as pick
+                        estimated_result_commits += 1;
+                        last_pick_sha = Some(commit.sha.clone());
+                    }
+                }
+                RebaseAction::Drop => {
+                    removed_commits.push(commit.sha.clone());
+                    last_pick_sha = None;
+                }
+            }
+        }
+
+        RebasePreview {
+            plan: plan.clone(),
+            estimated_result_commits,
+            squashed_into,
+            removed_commits,
+        }
+    }
+
+    pub fn apply_rebase(repo_path: &str, plan: &RebasePlan) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+
+        let head = repo.head()?;
+        let orig_branch_ref = if head.is_branch() {
+            head.name().map(|s| s.to_string())
+        } else {
+            None
+        };
+
+        let onto_oid = Oid::from_str(&plan.onto_sha)
+            .map_err(|_| GitError::Git(format!("Invalid SHA: {}", plan.onto_sha)))?;
+
+        let mut current_oid = onto_oid;
+        let mut has_pick = false;
+
+        for commit_plan in &plan.commits {
+            match commit_plan.action {
+                RebaseAction::Drop => continue,
+
+                RebaseAction::Pick | RebaseAction::Reword | RebaseAction::Edit => {
+                    current_oid = Self::cherry_pick_onto(
+                        &repo,
+                        &commit_plan.sha,
+                        current_oid,
+                        if matches!(commit_plan.action, RebaseAction::Reword) {
+                            Some(&commit_plan.message)
+                        } else {
+                            None
+                        },
+                    )?;
+                    has_pick = true;
+                }
+
+                RebaseAction::Squash | RebaseAction::Fixup => {
+                    if !has_pick {
+                        // Treat first squash/fixup as pick
+                        current_oid = Self::cherry_pick_onto(
+                            &repo,
+                            &commit_plan.sha,
+                            current_oid,
+                            None,
+                        )?;
+                        has_pick = true;
+                    } else {
+                        current_oid = Self::squash_onto(
+                            &repo,
+                            &commit_plan.sha,
+                            current_oid,
+                            matches!(commit_plan.action, RebaseAction::Squash),
+                        )?;
+                    }
+                }
+            }
+        }
+
+        // Point branch (or detached HEAD) at the final result
+        if let Some(ref ref_name) = orig_branch_ref {
+            let mut reference = repo.find_reference(ref_name)?;
+            reference.set_target(current_oid, "gitsu: interactive rebase")?;
+            repo.set_head(ref_name)?;
+        } else {
+            repo.set_head_detached(current_oid)?;
+        }
+
+        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
+        Ok(())
+    }
+
+    // Cherry-pick `commit_sha` on top of `onto_oid`.
+    // If `override_msg` is Some, the new commit uses that message instead.
+    fn cherry_pick_onto(
+        repo: &Repository,
+        commit_sha: &str,
+        onto_oid: Oid,
+        override_msg: Option<&str>,
+    ) -> GitResult<Oid> {
+        let commit_oid = Oid::from_str(commit_sha)
+            .map_err(|_| GitError::Git(format!("Invalid SHA: {}", commit_sha)))?;
+        let commit = repo.find_commit(commit_oid)?;
+        let onto = repo.find_commit(onto_oid)?;
+
+        let base_tree = Self::parent_tree(repo, &commit)?;
+        let commit_tree = commit.tree()?;
+        let onto_tree = onto.tree()?;
+
+        let mut idx = repo.merge_trees(&base_tree, &onto_tree, &commit_tree, None)?;
+
+        if idx.has_conflicts() {
+            return Err(GitError::Git(format!(
+                "Conflict cherry-picking {} — rebase aborted",
+                &commit_sha[..commit_sha.len().min(7)]
+            )));
+        }
+
+        let tree_oid = idx.write_tree_to(repo)?;
+        let tree = repo.find_tree(tree_oid)?;
+        let msg = override_msg
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| commit.message().unwrap_or("").to_string());
+
+        let new_oid = repo.commit(
+            None,
+            &commit.author(),
+            &commit.committer(),
+            &msg,
+            &tree,
+            &[&onto],
+        )?;
+        Ok(new_oid)
+    }
+
+    // Squash `commit_sha` into `current_oid`.
+    // The resulting commit replaces `current_oid` and has its parents.
+    fn squash_onto(
+        repo: &Repository,
+        commit_sha: &str,
+        current_oid: Oid,
+        append_message: bool,
+    ) -> GitResult<Oid> {
+        let commit_oid = Oid::from_str(commit_sha)
+            .map_err(|_| GitError::Git(format!("Invalid SHA: {}", commit_sha)))?;
+        let commit = repo.find_commit(commit_oid)?;
+        let current = repo.find_commit(current_oid)?;
+
+        // 3-way merge: base = commit's original parent, ours = current, theirs = commit
+        let base_tree = Self::parent_tree(repo, &commit)?;
+        let commit_tree = commit.tree()?;
+        let current_tree = current.tree()?;
+
+        let mut idx = repo.merge_trees(&base_tree, &current_tree, &commit_tree, None)?;
+
+        if idx.has_conflicts() {
+            return Err(GitError::Git(format!(
+                "Conflict squashing {} — rebase aborted",
+                &commit_sha[..commit_sha.len().min(7)]
+            )));
+        }
+
+        let tree_oid = idx.write_tree_to(repo)?;
+        let tree = repo.find_tree(tree_oid)?;
+
+        let current_msg = current.message().unwrap_or("").to_string();
+        let msg = if append_message {
+            format!(
+                "{}\n\n{}",
+                current_msg.trim_end(),
+                commit.message().unwrap_or("").trim_end()
+            )
+        } else {
+            current_msg
+        };
+
+        // New commit replaces current: same parents as current
+        let current_parents: Vec<git2::Commit<'_>> = current.parents().collect();
+        let parents_refs: Vec<&git2::Commit<'_>> = current_parents.iter().collect();
+
+        let new_oid = repo.commit(
+            None,
+            &current.author(),
+            &current.committer(),
+            &msg,
+            &tree,
+            &parents_refs,
+        )?;
+        Ok(new_oid)
+    }
+
+    fn parent_tree<'r>(repo: &'r Repository, commit: &git2::Commit<'r>) -> GitResult<git2::Tree<'r>> {
+        if commit.parent_count() > 0 {
+            Ok(commit.parent(0)?.tree()?)
+        } else {
+            // Root commit: use the empty tree
+            let empty_oid = repo.treebuilder(None)?.write()?;
+            Ok(repo.find_tree(empty_oid)?)
+        }
+    }
+}

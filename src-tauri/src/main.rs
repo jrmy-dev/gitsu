@@ -1,12 +1,27 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod commands;
 mod git;
+mod providers;
+pub mod repo_manager;
+mod workspace;
 
 use commands::*;
+use repo_manager::RepoManager;
+use std::sync::Mutex;
+
+pub struct AppState {
+    pub repo_manager: Mutex<RepoManager>,
+}
 
 fn main() {
+    let app_state = AppState {
+        repo_manager: Mutex::new(RepoManager::new()),
+    };
+
     tauri::Builder::default()
+        .manage(app_state)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
@@ -57,6 +72,59 @@ fn main() {
             // Pilier 2 — Reflog
             cmd_get_reflog,
             cmd_undo_last_operation,
+            // Pilier 3 — Conflicts
+            cmd_get_conflicts,
+            cmd_get_conflict_details,
+            cmd_resolve_conflict,
+            cmd_mark_conflict_resolved,
+            cmd_complete_merge,
+            cmd_abort_merge,
+            cmd_continue_rebase,
+            cmd_abort_rebase,
+            cmd_is_in_merge_state,
+            cmd_get_merge_head,
+            // Pilier 3 — Git Profiles
+            cmd_get_profiles,
+            cmd_save_profile,
+            cmd_delete_profile,
+            cmd_apply_profile,
+            // Pilier 3 — Providers
+            cmd_set_provider_token,
+            cmd_get_provider_user,
+            cmd_is_provider_authenticated,
+            cmd_provider_logout,
+            cmd_get_provider_settings_url,
+            cmd_list_prs,
+            cmd_create_pr,
+            cmd_get_commit_status,
+            // Pilier 6 — Multi-Repo Workspaces
+            cmd_create_workspace,
+            cmd_list_workspaces,
+            cmd_get_workspace,
+            cmd_rename_workspace,
+            cmd_delete_workspace,
+            cmd_add_repo_to_workspace,
+            cmd_remove_repo_from_workspace,
+            cmd_get_aggregated_commits,
+            cmd_get_workspace_stats,
+            // Pilier 4 — AI Superpowers
+            cmd_save_ai_settings,
+            cmd_get_ai_settings,
+            cmd_generate_commit_message,
+            cmd_generate_pr_summary,
+            cmd_generate_changelog,
+            // Pilier 7 — Interactive Rebase
+            cmd_prepare_rebase,
+            cmd_generate_rebase_preview,
+            cmd_apply_rebase,
+            // Pilier 8 — Multi-Repo Management
+            cmd_register_repo,
+            cmd_close_repo,
+            cmd_list_open_repos,
+            cmd_get_active_repo,
+            cmd_set_active_repo,
+            cmd_refresh_repo_status,
+            cmd_get_repo_info_by_id,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Gitsu");

@@ -783,6 +783,64 @@ impl GitEngine {
         Ok(String::from_utf8_lossy(&buf).to_string())
     }
 
+    pub fn get_staged_diff(repo_path: &str) -> GitResult<String> {
+        let repo = Repository::open(repo_path)?;
+        let mut index = repo.index()?;
+        index.read(false)?;
+
+        let head_tree = match repo.head() {
+            Ok(head) => Some(head.peel_to_commit()?.tree()?),
+            Err(_) => None,
+        };
+
+        let diff = repo.diff_tree_to_index(head_tree.as_ref(), Some(&index), None)?;
+        let mut buf: Vec<u8> = Vec::new();
+        diff.print(git2::DiffFormat::Patch, |_d, _h, line| {
+            match line.origin() {
+                '+' | '-' | ' ' => buf.push(line.origin() as u8),
+                _ => {}
+            }
+            buf.extend_from_slice(line.content());
+            true
+        })?;
+
+        Ok(String::from_utf8_lossy(&buf).to_string())
+    }
+
+    pub fn walk_commits_range(repo_path: &str, base_sha: &str, head_sha: &str) -> GitResult<Vec<CommitInfo>> {
+        let repo = Repository::open(repo_path)?;
+        let mut revwalk = repo.revwalk()?;
+        revwalk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+
+        let head_oid = git2::Oid::from_str(head_sha)
+            .map_err(|e| GitError::Git(format!("Invalid head SHA: {}", e.message())))?;
+        revwalk.push(head_oid)?;
+
+        let base_oid = git2::Oid::from_str(base_sha)
+            .map_err(|e| GitError::Git(format!("Invalid base SHA: {}", e.message())))?;
+        revwalk.hide(base_oid)?;
+
+        let mut commits = Vec::new();
+        for oid_result in revwalk {
+            let oid = oid_result?;
+            let commit = repo.find_commit(oid)?;
+            let parents = (0..commit.parent_count())
+                .filter_map(|i| commit.parent_id(i).ok().map(|p| p.to_string()))
+                .collect();
+            let author = commit.author();
+            commits.push(CommitInfo {
+                sha: oid.to_string(),
+                parents,
+                author: author.name().unwrap_or("Unknown").to_string(),
+                author_email: author.email().unwrap_or("").to_string(),
+                date: commit.time().seconds() as u64,
+                message: commit.message().unwrap_or("").to_string(),
+                message_short: commit.summary().unwrap_or("").to_string(),
+            });
+        }
+        Ok(commits)
+    }
+
     pub fn get_file_at_commit(repo_path: &str, sha: &str, path: &str) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
         let obj = repo.revparse_single(sha)?;

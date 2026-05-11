@@ -46,6 +46,22 @@ pub struct ConflictFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictDetails {
+    pub ours: String,
+    pub theirs: String,
+    pub base: Option<String>,
+    pub current: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum ConflictStrategy {
+    Ours,
+    Theirs,
+    Both,
+    Manual(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MergeResult {
     pub success: bool,
     pub conflicts: Vec<ConflictFile>,
@@ -155,3 +171,41 @@ impl From<git2::Error> for GitError {
 }
 
 pub type GitResult<T> = Result<T, GitError>;
+
+// ── Pilier 7 — Interactive Rebase ─────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum RebaseAction {
+    Pick,
+    Reword,
+    Edit,
+    Squash,
+    Fixup,
+    Drop,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebaseCommitPlan {
+    pub sha: String,
+    pub message: String,
+    pub author: String,
+    pub action: RebaseAction,
+    pub order: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebasePlan {
+    pub onto_sha: String,
+    pub onto_branch: String,
+    pub commits: Vec<RebaseCommitPlan>,
+    pub current_idx: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebasePreview {
+    pub plan: RebasePlan,
+    pub estimated_result_commits: usize,
+    pub squashed_into: std::collections::HashMap<String, Vec<String>>,
+    pub removed_commits: Vec<String>,
+}

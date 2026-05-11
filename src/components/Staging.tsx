@@ -5,6 +5,8 @@ import { Icon, Avatar } from '../icons';
 import { showToast } from './Toast';
 import type { StatusInfo, FileChange, FileStatusKind } from '../types';
 
+type CommitTemplate = 'conventional' | 'gitmoji' | 'freeform';
+
 function statLabel(s: FileStatusKind): string {
   if (s === 'Added') return 'A';
   if (s === 'Deleted') return 'D';
@@ -44,30 +46,32 @@ function FileRow(props: {
   );
 }
 
-export function Staging(props: { repoPath: string; onCommit?: () => void }): JSX.Element {
+export function Staging(props: { repoId: string; onCommit?: () => void }): JSX.Element {
   const [status, setStatus] = createSignal<StatusInfo | null>(null);
   const [sel, setSel] = createSignal<string | null>(null);
   const [msg, setMsg] = createSignal('');
   const [amend, setAmend] = createSignal(false);
   const [committing, setCommitting] = createSignal(false);
+  const [aiTemplate, setAiTemplate] = createSignal<CommitTemplate>('conventional');
+  const [aiLoading, setAiLoading] = createSignal(false);
 
   const refresh = async () => {
-    if (!props.repoPath) return;
+    if (!props.repoId) return;
     try {
-      const s = await invoke<StatusInfo>('cmd_get_status', { repoPath: props.repoPath });
+      const s = await invoke<StatusInfo>('cmd_get_status', { repoId: props.repoId });
       setStatus(s);
     } catch (e: unknown) { showToast(String(e), 'error'); }
   };
 
-  createEffect(() => { if (props.repoPath) refresh(); });
+  createEffect(() => { if (props.repoId) refresh(); });
 
   const stageFile = async (path: string) => {
-    try { await invoke('cmd_stage_file', { repoPath: props.repoPath, path }); await refresh(); }
+    try { await invoke('cmd_stage_file', { repoId: props.repoId, path }); await refresh(); }
     catch (e: unknown) { showToast(String(e), 'error'); }
   };
 
   const unstageFile = async (path: string) => {
-    try { await invoke('cmd_unstage_file', { repoPath: props.repoPath, path }); await refresh(); }
+    try { await invoke('cmd_unstage_file', { repoId: props.repoId, path }); await refresh(); }
     catch (e: unknown) { showToast(String(e), 'error'); }
   };
 
@@ -88,7 +92,7 @@ export function Staging(props: { repoPath: string; onCommit?: () => void }): JSX
     if (!msg().trim()) return;
     setCommitting(true);
     try {
-      await invoke('cmd_create_commit', { repoPath: props.repoPath, message: msg(), amend: amend(), sign: false });
+      await invoke('cmd_create_commit', { repoId: props.repoId, message: msg(), amend: amend(), sign: false });
       showToast('Commit created', 'success');
       setMsg('');
       await refresh();
@@ -97,8 +101,31 @@ export function Staging(props: { repoPath: string; onCommit?: () => void }): JSX
     finally { setCommitting(false); }
   };
 
+  const suggestCommitMessage = async () => {
+    setAiLoading(true);
+    try {
+      const suggestion = await invoke<string>('cmd_generate_commit_message', {
+        repoId: props.repoId,
+        template: aiTemplate(),
+      });
+      setMsg(suggestion);
+    } catch (e: unknown) {
+      showToast(String(e), 'error');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
   const staged = () => status()?.staged ?? [];
   const unstaged = () => status()?.unstaged ?? [];
+  const untrackedFiles = () =>
+    (status()?.untracked ?? []).map(p => ({
+      path: p,
+      status: 'Added' as FileStatusKind,
+      additions: 0,
+      deletions: 0,
+    }));
+  const allChanges = () => [...unstaged(), ...untrackedFiles()];
 
   return (
     <div class="right">
@@ -129,14 +156,14 @@ export function Staging(props: { repoPath: string; onCommit?: () => void }): JSX
       {/* Unstaged / Changes */}
       <div class="stage-head" style={{ "border-top": "1px solid var(--line)", "margin-top": "4px" }}>
         <span>Changes</span>
-        <span class="count">{unstaged().length}</span>
+        <span class="count">{allChanges().length}</span>
         <div class="actions">
-          <button onClick={stageAll} disabled={unstaged().length === 0}>Stage all</button>
+          <button onClick={stageAll} disabled={allChanges().length === 0}>Stage all</button>
           <button>Discard…</button>
         </div>
       </div>
       <div class="file-list" style={{ flex: "1", "overflow-y": "auto", "min-height": "0" }}>
-        <For each={unstaged()}>{(f) => (
+        <For each={allChanges()}>{(f) => (
           <FileRow
             f={f} staged={false}
             onToggle={() => stageFile(f.path)}
@@ -144,7 +171,7 @@ export function Staging(props: { repoPath: string; onCommit?: () => void }): JSX
             onSelect={() => setSel(f.path)}
           />
         )}</For>
-        <Show when={unstaged().length === 0 && staged().length === 0}>
+        <Show when={allChanges().length === 0 && staged().length === 0}>
           <div style={{ padding: "24px", "text-align": "center", color: "var(--fg-2)", "font-size": "12px" }}>
             All clean. Working tree matches HEAD.
           </div>
@@ -174,14 +201,24 @@ export function Staging(props: { repoPath: string; onCommit?: () => void }): JSX
         </div>
 
         <div class="ai-bar">
-          <button class="btn sm" style={{ flex: "1", "justify-content": "center", gap: "6px" }} disabled>
-            {Icon.spark(11)}
-            <span>Suggest with AI</span>
+          <button
+            class="btn sm"
+            style={{ flex: "1", "justify-content": "center", gap: "6px" }}
+            onClick={suggestCommitMessage}
+            disabled={aiLoading() || staged().length === 0}
+            title={staged().length === 0 ? 'Stage files first' : 'Generate commit message with AI'}
+          >
+            {aiLoading() ? Icon.spinner(11) : Icon.spark(11)}
+            <span>{aiLoading() ? 'Suggesting…' : 'Suggest with AI'}</span>
           </button>
-          <select>
-            <option value="sonnet">Claude Sonnet</option>
-            <option value="haiku">Claude Haiku</option>
-            <option value="gpt4">GPT-4o</option>
+          <select
+            value={aiTemplate()}
+            onChange={e => setAiTemplate(e.currentTarget.value as CommitTemplate)}
+            title="Commit message format"
+          >
+            <option value="conventional">Conventional</option>
+            <option value="gitmoji">Gitmoji</option>
+            <option value="freeform">Freeform</option>
           </select>
         </div>
 

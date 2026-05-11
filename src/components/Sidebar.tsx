@@ -3,6 +3,7 @@ import { createSignal, createEffect, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { Icon, GitsuMark, Avatar } from '../icons';
 import type { BranchInfo, TagInfo, StashInfo, RepoInfo } from '../types';
+import { workspaces, activeWorkspace, switchWorkspace } from '../stores/workspaceStore';
 
 const BRANCH_VARS = ['--br-0','--br-1','--br-2','--br-3','--br-4','--br-5'];
 
@@ -34,10 +35,12 @@ function Section(props: SectionProps): JSX.Element {
 }
 
 interface SidebarProps {
-  repoPath: string | null;
+  repoId: string | null;
   repoInfo: RepoInfo | null;
   onOpenRepo: () => void;
   onOpenSettings?: () => void;
+  onOpenWorkspace?: () => void;
+  onManageWorkspaces?: () => void;
 }
 
 export function Sidebar(props: SidebarProps): JSX.Element {
@@ -50,18 +53,18 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const toggle = (k: string) => setCollapsed(c => ({ ...c, [k]: !c[k] }));
 
   createEffect(() => {
-    const path = props.repoPath;
-    if (!path) return;
-    invoke<BranchInfo[]>('cmd_list_branches', { repoPath: path })
+    const id = props.repoId;
+    if (!id) return;
+    invoke<BranchInfo[]>('cmd_list_branches', { repoId: id })
       .then(branches => {
         setLocalBranches(branches.filter(b => b.is_local));
         setRemoteBranches(branches.filter(b => !b.is_local));
       })
       .catch(() => {});
-    invoke<TagInfo[]>('cmd_list_tags', { repoPath: path })
+    invoke<TagInfo[]>('cmd_list_tags', { repoId: id })
       .then(setTags)
       .catch(() => {});
-    invoke<StashInfo[]>('cmd_list_stashes', { repoPath: path })
+    invoke<StashInfo[]>('cmd_list_stashes', { repoId: id })
       .then(setStashes)
       .catch(() => {});
   });
@@ -73,6 +76,38 @@ export function Sidebar(props: SidebarProps): JSX.Element {
         <div class="name">gitsu<span class="dot">.</span></div>
         <div class="ver">0.5.0</div>
       </div>
+
+      <Show when={workspaces().length > 0}>
+        <div style={{ padding: '4px 8px', "border-bottom": '1px solid var(--line)', display: 'flex', "align-items": 'center', gap: '4px' }}>
+          <select
+            style={{ flex: 1, background: 'transparent', border: 'none', "font-size": '11px', color: 'var(--fg-1)', cursor: 'pointer', "min-width": 0, outline: 'none' }}
+            value={activeWorkspace()?.id ?? ''}
+            onChange={e => switchWorkspace(e.currentTarget.value)}
+          >
+            <For each={workspaces()}>{(ws) => (
+              <option value={ws.id}>{ws.name}</option>
+            )}</For>
+          </select>
+          <button
+            class="icon-btn-sm"
+            title="Workspace view"
+            onClick={props.onOpenWorkspace}
+            style={{ "flex-shrink": 0 }}
+          >
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/>
+            </svg>
+          </button>
+          <button
+            class="icon-btn-sm"
+            title="Manage workspaces"
+            onClick={props.onManageWorkspaces}
+            style={{ "flex-shrink": 0 }}
+          >
+            <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M11 2l3 3L5 14H2v-3L11 2z"/></svg>
+          </button>
+        </div>
+      </Show>
 
       <div class="sb-search">
         {Icon.search(11)}
