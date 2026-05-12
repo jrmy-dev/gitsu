@@ -2,22 +2,29 @@
 
 mod ai;
 mod commands;
+mod error;
 mod git;
 mod providers;
 pub mod repo_manager;
+mod settings;
+mod settings_manager;
+mod terminal;
 mod workspace;
 
 use commands::*;
 use repo_manager::RepoManager;
 use std::sync::Mutex;
+use terminal::TerminalManager;
 
 pub struct AppState {
     pub repo_manager: Mutex<RepoManager>,
+    pub terminal_manager: TerminalManager,
 }
 
 fn main() {
     let app_state = AppState {
         repo_manager: Mutex::new(RepoManager::new()),
+        terminal_manager: TerminalManager::new(),
     };
 
     tauri::Builder::default()
@@ -68,6 +75,7 @@ fn main() {
             cmd_push_tags,
             // Pilier 2 — Diff & content
             cmd_get_diff,
+            cmd_get_workdir_diff,
             cmd_get_file_at_commit,
             // Pilier 2 — Reflog
             cmd_get_reflog,
@@ -117,6 +125,10 @@ fn main() {
             cmd_prepare_rebase,
             cmd_generate_rebase_preview,
             cmd_apply_rebase,
+            // Settings
+            cmd_get_settings,
+            cmd_save_settings,
+            cmd_reset_settings,
             // Pilier 8 — Multi-Repo Management
             cmd_register_repo,
             cmd_close_repo,
@@ -125,6 +137,21 @@ fn main() {
             cmd_set_active_repo,
             cmd_refresh_repo_status,
             cmd_get_repo_info_by_id,
+            // Terminal
+            cmd_create_terminal,
+            cmd_terminal_input,
+            cmd_terminal_resize,
+            cmd_close_terminal,
+            // Worktrees
+            cmd_list_worktrees,
+            cmd_add_worktree,
+            cmd_remove_worktree,
+            cmd_prune_worktrees,
+            // Submodules
+            cmd_list_submodules,
+            cmd_init_submodules,
+            cmd_update_submodules,
+            cmd_sync_submodules,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Gitsu");

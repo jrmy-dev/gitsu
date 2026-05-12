@@ -4,6 +4,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { Icon, GitsuMark, Avatar } from '../icons';
 import type { BranchInfo, TagInfo, StashInfo, RepoInfo } from '../types';
 import { workspaces, activeWorkspace, switchWorkspace } from '../stores/workspaceStore';
+import { StashPanel } from './StashPanel';
+import { CommitFilter } from './CommitFilter';
+import { SemanticSearch } from './SemanticSearch';
 
 const BRANCH_VARS = ['--br-0','--br-1','--br-2','--br-3','--br-4','--br-5'];
 
@@ -49,6 +52,7 @@ export function Sidebar(props: SidebarProps): JSX.Element {
   const [remoteBranches, setRemoteBranches] = createSignal<BranchInfo[]>([]);
   const [tags, setTags] = createSignal<TagInfo[]>([]);
   const [stashes, setStashes] = createSignal<StashInfo[]>([]);
+  const [refreshKey, setRefreshKey] = createSignal(0);
 
   const toggle = (k: string) => setCollapsed(c => ({ ...c, [k]: !c[k] }));
 
@@ -116,6 +120,13 @@ export function Sidebar(props: SidebarProps): JSX.Element {
       </div>
 
       <div class="sb-scroll">
+        {/* Semantic search */}
+        <Show when={!!props.repoId}>
+          <div style={{ padding: '8px', 'border-bottom': '1px solid var(--line)' }}>
+            <SemanticSearch repoId={props.repoId ?? ''} />
+          </div>
+        </Show>
+
         <Section
           label="Local"
           count={localBranches().length}
@@ -166,19 +177,10 @@ export function Sidebar(props: SidebarProps): JSX.Element {
           )}</For>
         </Section>
 
-        <Section
-          label="Stashes"
-          count={stashes().length}
-          collapsed={!!collapsed().stash}
-          onToggle={() => toggle('stash')}
-        >
-          <For each={stashes()}>{(s) => (
-            <div class="sb-item">
-              <span class="ico">{Icon.stash(10)}</span>
-              <span class="name">{s.message}</span>
-            </div>
-          )}</For>
-        </Section>
+        {/* Stash Panel - replaces simple list */}
+        <div style={{ 'border-top': '1px solid var(--line)' }}>
+          <StashPanel repoId={props.repoId} refreshKey={refreshKey()} />
+        </div>
       </div>
 
       <div class="sb-actions">

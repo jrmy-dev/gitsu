@@ -1,6 +1,9 @@
 import { createSignal, createEffect, onMount, onCleanup, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import type { CommitInfo, CommitGraph, LayoutNode, BranchInfo } from '../types';
+import { NoCommits } from '../components/EmptyStates';
+import { CommitContextMenu } from './CommitContextMenu';
+import { CommitFilter } from './CommitFilter';
 
 const LANE_W = 18;
 const ROW_H = 26;
@@ -46,6 +49,7 @@ interface GraphProps {
   isDirty?: boolean;
   dirtyFileCount?: number;
   branches?: BranchInfo[];
+  onRefresh?: () => void;
 }
 
 export function Graph(props: GraphProps) {
@@ -63,6 +67,9 @@ export function Graph(props: GraphProps) {
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [containerH, setContainerH] = createSignal(600);
+  const [contextMenu, setContextMenu] = createSignal<{ commit: CommitInfo; x: number; y: number } | null>(null);
+  const [filteredCommits, setFilteredCommits] = createSignal<CommitInfo[]>([]);
+  const [filterCollapsed, setFilterCollapsed] = createSignal(true);
 
   const laneColWidth = () => {
     const nodes = layout();
@@ -72,7 +79,10 @@ export function Graph(props: GraphProps) {
   };
 
   const wipOffset = () => props.isDirty ? 1 : 0;
-  const totalRows = () => commits().length + wipOffset();
+  const totalRows = () => {
+    const commitList = filteredCommits().length > 0 ? filteredCommits() : commits();
+    return commitList.length + wipOffset();
+  };
 
   const firstVisible = () => Math.max(0, Math.floor(scrollTop() / ROW_H) - VIRTUAL_BUFFER);
   const lastVisible = () => Math.min(totalRows() - 1, Math.ceil((scrollTop() + containerH()) / ROW_H) + VIRTUAL_BUFFER);
@@ -109,7 +119,7 @@ export function Graph(props: GraphProps) {
   createEffect(() => {
     void props.refreshKey;
     const id = props.repoId;
-    if (id) loadGraph(id);
+    if (id) { setSelectedSha(null); loadGraph(id); }
   });
 
   // Mark canvas dirty when relevant state changes
@@ -215,16 +225,30 @@ export function Graph(props: GraphProps) {
       const ny = nodeY(node);
       const color = LANE_COLORS[node.color_index % LANE_COLORS.length];
       const isSel = node.sha === selectedSha();
-      ctx.beginPath();
-      ctx.arc(nx, ny, NODE_R, 0, Math.PI * 2);
-      ctx.fillStyle = isSel ? '#f8fafc' : color;
-      ctx.fill();
+      const radius = isSel ? NODE_R + 2 : NODE_R;
+
+      // Focus ring for selected node (GitKraken-style)
       if (isSel) {
-        ctx.strokeStyle = color;
+        ctx.beginPath();
+        ctx.arc(nx, ny, radius + 3, 0, Math.PI * 2);
+        ctx.strokeStyle = '#3b82f6' + '55'; // blue, semi-transparent
         ctx.lineWidth = 2;
         ctx.stroke();
-        ctx.lineWidth = 1.5;
       }
+
+      // Node fill
+      ctx.beginPath();
+      ctx.arc(nx, ny, radius, 0, Math.PI * 2);
+      ctx.fillStyle = isSel ? '#f8fafc' : color;
+      ctx.fill();
+
+      // Node border
+      if (isSel) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+      ctx.lineWidth = 1.5;
     }
 
     ctx.restore();
@@ -264,7 +288,8 @@ export function Graph(props: GraphProps) {
     const wip = wipOffset();
     const visStart = Math.max(0, firstVisible() - wip);
     const visEnd = Math.max(0, lastVisible() - wip);
-    return commits().slice(visStart, visEnd + 1).map((c, idx) => ({
+    const commitList = filteredCommits().length > 0 ? filteredCommits() : commits();
+    return commitList.slice(visStart, visEnd + 1).map((c, idx) => ({
       commit: c,
       index: visStart + idx,
     }));
@@ -274,15 +299,40 @@ export function Graph(props: GraphProps) {
 
   return (
     <div class="graph-wrap" style={{ display: 'flex', 'flex-direction': 'column', 'min-height': 0, flex: 1 }}>
-      <div class="graph-body">
-        {/* Left: canvas for branch lines + nodes */}
-        <div
-          ref={laneColRef}
-          class="graph-lane-col"
-          style={{ width: `${laneColWidth()}px` }}
-        >
-          <canvas ref={canvasRef} />
+      {/* Filter panel */}
+      <Show when={!filterCollapsed()}>
+        <div style={{ 'border-bottom': '1px solid var(--line)', padding: '8px', background: 'var(--bg-1)' }}>
+          <CommitFilter
+            commits={commits()}
+            branches={props.branches}
+            onFilter={setFilteredCommits}
+          />
         </div>
+      </Show>
+
+      <div style={{ display: 'flex', 'flex-direction': 'column', 'min-height': 0, flex: 1 }}>
+        <div style={{ padding: '4px', display: 'flex', gap: '4px', 'border-bottom': '1px solid var(--line)' }}>
+          <button
+            class="icon-btn-sm"
+            title={filterCollapsed() ? 'Show filter' : 'Hide filter'}
+            onClick={() => setFilterCollapsed(!filterCollapsed())}
+            style={{ color: 'var(--fg-2)' }}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 4h12M4 8h8M6 12h4"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="graph-body">
+          {/* Left: canvas for branch lines + nodes */}
+          <div
+            ref={laneColRef}
+            class="graph-lane-col"
+            style={{ width: `${laneColWidth()}px` }}
+          >
+            <canvas ref={canvasRef} />
+          </div>
 
         {/* Right: scrollable HTML rows */}
         <div
@@ -298,7 +348,7 @@ export function Graph(props: GraphProps) {
             <div
               class={`graph-row wip${selectedSha() === 'WIP' ? ' selected' : ''}`}
               style={{ height: `${ROW_H}px` }}
-              onClick={() => { setSelectedSha('WIP'); dirty = true; }}
+              onClick={() => { setSelectedSha('WIP'); dirty = true; props.onCommitSelect('WIP'); }}
             >
               <div class="cell msg">
                 <span class="kind wip">WIP</span>
@@ -331,6 +381,13 @@ export function Graph(props: GraphProps) {
                     props.onCommitSelect(commit.sha);
                     dirty = true;
                   }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setSelectedSha(commit.sha);
+                    props.onCommitSelect(commit.sha);
+                    dirty = true;
+                    setContextMenu({ commit, x: e.clientX, y: e.clientY });
+                  }}
                 >
                   <div class="cell msg">
                     <Show when={convType()}>
@@ -356,7 +413,22 @@ export function Graph(props: GraphProps) {
           {/* Bottom virtual spacer */}
           <div style={{ height: `${bottomPad()}px`, 'flex-shrink': 0 }} />
         </div>
+        </div>
       </div>
+
+      {/* Context menu */}
+      <Show when={contextMenu()}>
+        {(ctx) => (
+          <CommitContextMenu
+            commit={ctx().commit}
+            repoId={props.repoId!}
+            x={ctx().x}
+            y={ctx().y}
+            onClose={() => setContextMenu(null)}
+            onRefresh={() => { props.onRefresh?.(); setContextMenu(null); }}
+          />
+        )}
+      </Show>
 
       {/* Loading/error overlays */}
       <Show when={loading() && !commits().length}>
@@ -368,6 +440,9 @@ export function Graph(props: GraphProps) {
         <div style={{ padding: '12px', color: 'var(--rem)', 'font-size': '12px', 'font-family': 'var(--font-mono)' }}>
           {error()}
         </div>
+      </Show>
+      <Show when={!loading() && !error() && props.repoId && commits().length === 0}>
+        <NoCommits />
       </Show>
     </div>
   );

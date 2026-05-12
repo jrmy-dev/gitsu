@@ -1,5 +1,166 @@
 pub mod repo;
+
+// ── Terminal ──────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn cmd_create_terminal(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+) -> Result<String, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    state.terminal_manager.create_session(id.clone(), repo_path, app)?;
+    Ok(id)
+}
+
+#[tauri::command]
+pub async fn cmd_terminal_input(
+    state: tauri::State<'_, crate::AppState>,
+    session_id: String,
+    input: String,
+) -> Result<(), String> {
+    state.terminal_manager.write(&session_id, &input)
+}
+
+#[tauri::command]
+pub async fn cmd_terminal_resize(
+    state: tauri::State<'_, crate::AppState>,
+    session_id: String,
+    rows: u16,
+    cols: u16,
+) -> Result<(), String> {
+    state.terminal_manager.resize(&session_id, rows, cols)
+}
+
+#[tauri::command]
+pub async fn cmd_close_terminal(
+    state: tauri::State<'_, crate::AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state.terminal_manager.close(&session_id)
+}
+
+// ── Worktrees ─────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn cmd_list_worktrees(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+) -> Result<Vec<crate::git::worktrees::WorktreeInfo>, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::worktrees::WorktreeEngine::list_worktrees(&repo_path)
+}
+
+#[tauri::command]
+pub async fn cmd_add_worktree(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    path: String,
+    branch: String,
+    new_branch: bool,
+) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    if new_branch {
+        crate::git::worktrees::WorktreeEngine::add_worktree_new_branch(&repo_path, &path, &branch)
+    } else {
+        crate::git::worktrees::WorktreeEngine::add_worktree(&repo_path, &path, &branch)
+    }
+}
+
+#[tauri::command]
+pub async fn cmd_remove_worktree(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    path: String,
+    force: bool,
+) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::worktrees::WorktreeEngine::remove_worktree(&repo_path, &path, force)
+}
+
+#[tauri::command]
+pub async fn cmd_prune_worktrees(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::worktrees::WorktreeEngine::prune_worktrees(&repo_path)
+}
+
+// ── Submodules ────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn cmd_list_submodules(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+) -> Result<Vec<crate::git::submodules::SubmoduleInfo>, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::submodules::SubmoduleEngine::list_submodules(&repo_path)
+}
+
+#[tauri::command]
+pub async fn cmd_init_submodules(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    path: Option<String>,
+) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::submodules::SubmoduleEngine::init_submodules(&repo_path, path.as_deref())
+}
+
+#[tauri::command]
+pub async fn cmd_update_submodules(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    path: Option<String>,
+    recursive: bool,
+    init: bool,
+) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::submodules::SubmoduleEngine::update_submodules(&repo_path, path.as_deref(), recursive, init)
+}
+
+#[tauri::command]
+pub async fn cmd_sync_submodules(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    recursive: bool,
+) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::submodules::SubmoduleEngine::sync_submodules(&repo_path, recursive)
+}
 pub use repo::*;
+
+pub mod settings;
+pub use settings::*;
 
 use crate::git::{layout_dag, GitEngine, *};
 use crate::workspace::{WorkspaceEngine, Workspace, AggregatedCommit, WorkspaceStats};
@@ -71,6 +232,15 @@ pub async fn cmd_list_tags(state: tauri::State<'_, crate::AppState>, repo_id: St
     };
     let engine = GitEngine::open_repo(&repo_path).map_err(|e| e.to_string())?;
     engine.list_tags().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_list_remotes(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<Vec<(String, String)>, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    GitEngine::list_remotes(&repo_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -341,6 +511,15 @@ pub async fn cmd_get_diff(state: tauri::State<'_, crate::AppState>, repo_id: Str
         manager.get_repo(&repo_id)?.path.clone()
     };
     GitEngine::get_diff(&repo_path, &from_sha, &to_sha, path.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_get_workdir_diff(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<String, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    GitEngine::get_workdir_diff(&repo_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -802,4 +981,97 @@ pub async fn cmd_apply_rebase(state: tauri::State<'_, crate::AppState>, repo_id:
     };
     RebaseEngine::apply_rebase(&repo_path, &plan)
         .map_err(|e| e.to_string())
+}
+
+// ── Phase 3 — Blame & Bisect ──────────────────────────────────────────────────
+
+use std::collections::HashMap;
+use crate::git::blame::BlameLine;
+use crate::git::bisect::BisectStatus;
+
+#[tauri::command]
+pub async fn cmd_get_blame(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    file_path: String,
+    sha: Option<String>,
+) -> Result<HashMap<usize, BlameLine>, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::blame::get_blame(&repo_path, &file_path, sha.as_deref())
+}
+
+#[tauri::command]
+pub async fn cmd_start_bisect(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    bad_sha: String,
+    good_sha: String,
+) -> Result<BisectStatus, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::bisect::start_bisect(&repo_path, &bad_sha, &good_sha)
+}
+
+#[tauri::command]
+pub async fn cmd_bisect_good(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+) -> Result<BisectStatus, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::bisect::bisect_good(&repo_path)
+}
+
+#[tauri::command]
+pub async fn cmd_bisect_bad(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+) -> Result<BisectStatus, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::bisect::bisect_bad(&repo_path)
+}
+
+#[tauri::command]
+pub async fn cmd_abort_bisect(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    crate::git::bisect::abort_bisect(&repo_path)
+}
+
+#[tauri::command]
+pub async fn cmd_semantic_search(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    query: String,
+) -> Result<Vec<crate::ai::embeddings::SemanticSearchResult>, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+
+    let engine = GitEngine::open_repo(&repo_path).map_err(|e| e.to_string())?;
+    let commits = engine
+        .walk_commits(300)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| (c.sha, c.message_short, c.author, c.date))
+        .collect::<Vec<_>>();
+
+    let results = crate::ai::embeddings::semantic_search(&query, &commits);
+    Ok(results)
 }

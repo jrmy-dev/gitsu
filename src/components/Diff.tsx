@@ -3,6 +3,7 @@ import { createSignal, createEffect, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { Icon } from '../icons';
 import type { DiffMode } from '../App';
+import { BlameGutter } from './BlameGutter';
 
 // ─── Diff parser types ────────────────────────────────────────────────────────
 
@@ -121,6 +122,7 @@ export function Diff(props: DiffProps): JSX.Element {
   const [activeIdx, setActiveIdx] = createSignal(0);
   const [loading, setLoading] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const [showBlame, setShowBlame] = createSignal(false);
 
   createEffect(async () => {
     const commit = props.selectedCommit;
@@ -129,16 +131,27 @@ export function Diff(props: DiffProps): JSX.Element {
     setLoading(true); setError(null);
     try {
       let raw = '';
-      try {
-        raw = await invoke<string>('cmd_get_diff', { repoId, fromSha: `${commit}^`, toSha: commit });
-      } catch {
-        raw = await invoke<string>('cmd_get_diff', { repoId, fromSha: '', toSha: commit });
+      if (commit === 'WIP') {
+        raw = await invoke<string>('cmd_get_workdir_diff', { repoId });
+      } else {
+        try {
+          raw = await invoke<string>('cmd_get_diff', { repoId, fromSha: `${commit}^`, toSha: commit });
+        } catch {
+          raw = await invoke<string>('cmd_get_diff', { repoId, fromSha: '', toSha: commit });
+        }
       }
+      if (props.repoId !== repoId || props.selectedCommit !== commit) return;
       const parsed = parseDiff(raw);
       setFiles(parsed);
       setActiveIdx(0);
     } catch (e: unknown) {
-      setError(String(e));
+      if (props.repoId !== repoId || props.selectedCommit !== commit) return;
+      const msg = String(e);
+      if (msg.includes('revspec') || msg.toLowerCase().includes('object not found')) {
+        setFiles([]);
+      } else {
+        setError(msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -179,6 +192,18 @@ export function Diff(props: DiffProps): JSX.Element {
               style={{ background: props.mode === 'split' ? 'var(--bg-3)' : 'transparent', color: props.mode === 'split' ? 'var(--fg-0)' : 'var(--fg-1)', border: 0, padding: '3px 9px', 'font-size': '11.5px', 'border-radius': '4px', cursor: 'pointer' }}
             >Split</button>
           </div>
+          <button
+            class="icon-btn-sm"
+            title="Toggle blame"
+            onClick={() => setShowBlame(!showBlame())}
+            style={{ color: showBlame() ? 'var(--accent)' : 'var(--fg-2)' }}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <rect x="2" y="2" width="12" height="12" rx="1"/>
+              <line x1="6" y1="2" x2="6" y2="14"/>
+              <line x1="2" y1="6" x2="14" y2="6"/>
+            </svg>
+          </button>
           <button class="icon-btn-sm" title="More">{Icon.more(13)}</button>
         </div>
       </div>
@@ -208,22 +233,52 @@ export function Diff(props: DiffProps): JSX.Element {
                   <span class="ctx">{hunk.ctx}</span>
                 </div>
                 <Show when={props.mode === 'inline'}>
-                  <div class="diff-inline">
-                    <For each={hunk.lines}>{(ln) => (
-                      <DiffLineRow line={ln} mode="inline"/>
-                    )}</For>
+                  <div style={{ display: 'flex' }}>
+                    <Show when={showBlame() && f() && props.selectedCommit && props.selectedCommit !== 'WIP'}>
+                      <BlameGutter
+                        repoId={props.repoId}
+                        filePath={f().path + f().name}
+                        sha={props.selectedCommit ?? undefined}
+                        lineCount={Math.max(...hunk.lines.map(l => l.bNum || l.aNum || 0), 0)}
+                      />
+                    </Show>
+                    <div class="diff-inline">
+                      <For each={hunk.lines}>{(ln) => (
+                        <DiffLineRow line={ln} mode="inline"/>
+                      )}</For>
+                    </div>
                   </div>
                 </Show>
                 <Show when={props.mode === 'split'}>
                   <div class="diff-split">
                     <div class="pane">
-                      <div class="diff-inline" style={{ "grid-template-columns": "44px 22px 1fr" }}>
-                        <For each={hunk.lines}>{(ln) => <DiffLineRow line={ln} mode="split" side="left"/>}</For>
+                      <div style={{ display: 'flex' }}>
+                        <Show when={showBlame() && f() && props.selectedCommit && props.selectedCommit !== 'WIP'}>
+                          <BlameGutter
+                            repoId={props.repoId}
+                            filePath={f().path + f().name}
+                            sha={props.selectedCommit ?? undefined}
+                            lineCount={Math.max(...hunk.lines.map(l => l.aNum || 0), 0)}
+                          />
+                        </Show>
+                        <div class="diff-inline" style={{ "grid-template-columns": "44px 22px 1fr" }}>
+                          <For each={hunk.lines}>{(ln) => <DiffLineRow line={ln} mode="split" side="left"/>}</For>
+                        </div>
                       </div>
                     </div>
                     <div class="pane">
-                      <div class="diff-inline" style={{ "grid-template-columns": "44px 22px 1fr" }}>
-                        <For each={hunk.lines}>{(ln) => <DiffLineRow line={ln} mode="split" side="right"/>}</For>
+                      <div style={{ display: 'flex' }}>
+                        <Show when={showBlame() && f() && props.selectedCommit && props.selectedCommit !== 'WIP'}>
+                          <BlameGutter
+                            repoId={props.repoId}
+                            filePath={f().path + f().name}
+                            sha={props.selectedCommit ?? undefined}
+                            lineCount={Math.max(...hunk.lines.map(l => l.bNum || 0), 0)}
+                          />
+                        </Show>
+                        <div class="diff-inline" style={{ "grid-template-columns": "44px 22px 1fr" }}>
+                          <For each={hunk.lines}>{(ln) => <DiffLineRow line={ln} mode="split" side="right"/>}</For>
+                        </div>
                       </div>
                     </div>
                   </div>

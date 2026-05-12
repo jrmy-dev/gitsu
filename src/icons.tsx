@@ -50,9 +50,13 @@ export const Icon = {
     </svg>
   ),
   settings: (s = 14): JSX.Element => (
-    <svg {...S(s)} stroke-width="1.4">
-      <circle cx="8" cy="8" r="2"/>
-      <path d="M8 1v2M8 13v2M14.5 8h-2M3.5 8h-2M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4M12.6 12.6l-1.4-1.4M4.8 4.8L3.4 3.4"/>
+    <svg {...S(s)} stroke-width="1.5">
+      <line x1="3" y1="5" x2="13" y2="5"/>
+      <line x1="3" y1="8" x2="13" y2="8"/>
+      <line x1="3" y1="11" x2="13" y2="11"/>
+      <circle cx="6" cy="5" r="1.5" fill="currentColor" stroke="none"/>
+      <circle cx="10" cy="8" r="1.5" fill="currentColor" stroke="none"/>
+      <circle cx="6" cy="11" r="1.5" fill="currentColor" stroke="none"/>
     </svg>
   ),
   folder: (s = 14): JSX.Element => (

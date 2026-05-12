@@ -24,9 +24,6 @@ export function StatusBar(props: { repoInfo: RepoInfo | null }): JSX.Element {
       </div>
       <div class="right">
         <span class="item">
-          <span style={{ color: "var(--fg-3)" }}>Tauri 2 · Solid 1.9</span>
-        </span>
-        <span class="item">
           <span class="dot"/>
           <span>idle</span>
         </span>

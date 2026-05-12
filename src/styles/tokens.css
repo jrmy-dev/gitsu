@@ -325,6 +325,10 @@ input, textarea, select { font-family: inherit; color: inherit; }
   background: var(--accent);
   color: var(--accent-fg);
 }
+.action-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
 
 .actionbar .right-zone {
   display: flex; align-items: center; gap: 6px;
@@ -1422,3 +1426,107 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .graph-row .kind.docs { color: oklch(0.84 0.10 220); border-color: oklch(0.4 0.05 220); background: oklch(0.26 0.04 220 / 0.6); }
 .graph-row .kind.refactor { color: oklch(0.84 0.10 290); border-color: oklch(0.4 0.05 290); background: oklch(0.26 0.04 290 / 0.6); }
 .graph-row .kind.wip { color: var(--accent); border-color: var(--accent-line); background: var(--accent-soft); }
+
+/* ============================================================
+   Light theme
+   Applied when <html data-theme="light"> via settingsStore.ts
+   ============================================================ */
+
+[data-theme="light"] {
+  --bg-0: oklch(0.97 0.003 60);
+  --bg-1: oklch(0.93 0.004 60);
+  --bg-2: oklch(0.88 0.005 60);
+  --bg-3: oklch(0.83 0.005 60);
+  --bg-4: oklch(0.78 0.005 60);
+
+  --line: oklch(0.76 0.005 60 / 1);
+  --line-soft: oklch(0.76 0.005 60 / 0.5);
+
+  --fg-0: oklch(0.11 0.005 60);
+  --fg-1: oklch(0.26 0.005 60);
+  --fg-2: oklch(0.42 0.005 60);
+  --fg-3: oklch(0.58 0.005 60);
+
+  --shadow-pop: 0 1px 0 oklch(1 0 0 / 0.7) inset, 0 24px 48px oklch(0 0 0 / 0.10), 0 2px 8px oklch(0 0 0 / 0.06);
+  --shadow-card: 0 1px 0 oklch(1 0 0 / 0.5) inset, 0 8px 24px oklch(0 0 0 / 0.06);
+}
+
+/* Titlebar has a hardcoded bg — override it */
+[data-theme="light"] .titlebar {
+  background: oklch(0.90 0.004 60);
+}
+[data-theme="light"] .titlebar .right-cluster .icon-btn .badge {
+  border-color: oklch(0.90 0.004 60);
+}
+[data-theme="light"] .tab.active {
+  background: oklch(0.97 0.003 60);
+}
+[data-theme="light"] .tab.active::after {
+  background: oklch(0.97 0.003 60);
+}
+
+/* Scrollbar */
+[data-theme="light"] ::-webkit-scrollbar-thumb {
+  background: oklch(0.72 0.005 60);
+}
+[data-theme="light"] ::-webkit-scrollbar-thumb:hover {
+  background: oklch(0.60 0.005 60);
+}
+
+/* Graph rows */
+[data-theme="light"] .graph-row {
+  border-bottom: 1px solid oklch(0.83 0.005 60 / 0.6);
+}
+[data-theme="light"] .graph-row.wip {
+  background: oklch(0.91 0.008 60);
+}
+
+/* Diff */
+[data-theme="light"] .diff-hunk-head {
+  background: oklch(0.89 0.004 60);
+  color: var(--fg-2);
+}
+[data-theme="light"] .diff-inline .row.add > * {
+  background: oklch(0.88 0.07 150 / 0.35);
+}
+[data-theme="light"] .diff-inline .row.add .code {
+  color: oklch(0.28 0.12 150);
+}
+[data-theme="light"] .diff-inline .row.rem > * {
+  background: oklch(0.88 0.07 25 / 0.35);
+}
+[data-theme="light"] .diff-inline .row.rem .code {
+  color: oklch(0.28 0.12 25);
+}
+
+/* Syntax highlight — darken for legibility on light bg */
+[data-theme="light"] .tk-kw  { color: oklch(0.38 0.18 290); }
+[data-theme="light"] .tk-fn  { color: oklch(0.34 0.18 220); }
+[data-theme="light"] .tk-str { color: oklch(0.36 0.14 80); }
+[data-theme="light"] .tk-num { color: oklch(0.36 0.16 30); }
+[data-theme="light"] .tk-typ { color: oklch(0.34 0.14 150); }
+
+/* Toast */
+[data-theme="light"] .toast {
+  background: oklch(0.93 0.004 60 / 0.94);
+  border-color: var(--line);
+}
+
+/* Skeleton shimmer */
+[data-theme="light"] .sk::after {
+  background: linear-gradient(90deg, transparent, oklch(0.84 0.005 60 / 0.7), transparent);
+}
+
+/* Conventional commit kind badges */
+[data-theme="light"] .graph-row .kind.feat {
+  color: oklch(0.34 0.14 150); border-color: oklch(0.66 0.10 150); background: oklch(0.88 0.06 150 / 0.5);
+}
+[data-theme="light"] .graph-row .kind.fix {
+  color: oklch(0.34 0.14 25); border-color: oklch(0.66 0.10 25); background: oklch(0.88 0.06 25 / 0.5);
+}
+[data-theme="light"] .graph-row .kind.docs {
+  color: oklch(0.34 0.12 220); border-color: oklch(0.66 0.08 220); background: oklch(0.88 0.05 220 / 0.5);
+}
+[data-theme="light"] .graph-row .kind.refactor {
+  color: oklch(0.34 0.12 290); border-color: oklch(0.66 0.08 290); background: oklch(0.88 0.05 290 / 0.5);
+}

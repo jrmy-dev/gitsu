@@ -18,9 +18,21 @@ import { GitProfileManager } from './components/GitProfileManager';
 import { WorkspaceManager } from './components/WorkspaceManager';
 import { AggregatedGraph } from './components/AggregatedGraph';
 import { InteractiveRebaseModal } from './components/InteractiveRebaseModal';
+import { PullRequestPanel } from './components/PullRequestPanel';
+import { BisectUI } from './components/BisectUI';
 import { initWorkspaces } from './stores/workspaceStore';
 import { openRepo as storeOpenRepo, initRepos, getActiveRepo } from './stores/repoStore';
+import { loadSettings } from './stores/settingsStore';
+import { initOnboarding } from './stores/onboardingStore';
 import { useActiveRepo } from './hooks/useActiveRepo';
+import { SettingsPanel } from './components/SettingsPanel';
+import { ConfirmProvider } from './components/ConfirmDialog';
+import { OnboardingModal } from './components/OnboardingModal';
+import { parseProviderInfo } from './utils/gitUtils';
+
+import { IntegratedTerminal } from './components/IntegratedTerminal';
+import { WorktreeManager } from './components/WorktreeManager';
+import { SubmoduleManager } from './components/SubmoduleManager';
 
 // Modal imports
 import { RepoPicker } from './components/modals/RepoPicker';
@@ -38,6 +50,8 @@ export default function App() {
   const [diffMode, setDiffMode] = createSignal<DiffMode>('inline');
   const [filter, setFilter] = createSignal('');
   const [commitCount, setCommitCount] = createSignal(0);
+  const [showPR, setShowPR] = createSignal(false);
+  const [gitHubInfo, setGitHubInfo] = createSignal<{ owner: string; name: string } | null>(null);
 
   // Sync view avec l'état des repos
   createEffect(() => {
@@ -54,6 +68,29 @@ export default function App() {
   };
 
   const activeRepoId = () => getActiveRepo()?.id ?? null;
+
+  createEffect(() => { activeRepoId(); setSelectedSha(null); });
+
+  // Detect GitHub repo info from remotes
+  createEffect(() => {
+    const id = activeRepoId();
+    if (!id) {
+      setGitHubInfo(null);
+      return;
+    }
+    invoke<Array<[string, string]>>('cmd_list_remotes', { repoId: id })
+      .then((remotes) => {
+        for (const [_name, url] of remotes) {
+          const info = parseProviderInfo(url);
+          if (info?.provider === 'github') {
+            setGitHubInfo({ owner: info.owner, name: info.name });
+            return;
+          }
+        }
+        setGitHubInfo(null);
+      })
+      .catch(() => setGitHubInfo(null));
+  });
 
   const [conflicts, { refetch: refetchConflicts }] = createResource<ConflictFile[], string | null>(
     activeRepoId,
@@ -72,12 +109,30 @@ export default function App() {
   const [showSettings, setShowSettings] = createSignal(false);
   const [showWorkspaceManager, setShowWorkspaceManager] = createSignal(false);
   const [showRebaseModal, setShowRebaseModal] = createSignal(false);
+  const [showBisectModal, setShowBisectModal] = createSignal(false);
+  const [showWorktreeManager, setShowWorktreeManager] = createSignal(false);
+  const [showSubmoduleManager, setShowSubmoduleManager] = createSignal(false);
+  const [showTerminal, setShowTerminal] = createSignal(false);
   const [dragOver, setDragOver] = createSignal(false);
 
   let unlistenDrop: (() => void) | undefined;
   onCleanup(() => unlistenDrop?.());
 
+  // Keyboard shortcut: Ctrl+` to toggle terminal
+  onMount(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key === '`') {
+        e.preventDefault();
+        setShowTerminal(v => !v);
+      }
+    };
+    window.addEventListener('keydown', handler);
+    onCleanup(() => window.removeEventListener('keydown', handler));
+  });
+
   onMount(async () => {
+    await loadSettings();
+    initOnboarding();
     initWorkspaces();
     initRepos().then(() => {
       if (getActiveRepo()) setView('main');
@@ -138,6 +193,7 @@ export default function App() {
   };
 
   return (
+    <ConfirmProvider>
     <div class="app">
       <Show when={dragOver()}>
         <div style={{ position: 'fixed', inset: 0, "z-index": 200, background: 'oklch(0.15 0.03 260 / 0.85)', display: 'flex', "align-items": 'center', "justify-content": 'center', "pointer-events": 'none', border: '2px solid var(--accent)', "border-radius": '8px' }}>
@@ -153,8 +209,13 @@ export default function App() {
         onPush={handlePush}
         onOpenRepo={() => setView('repo')}
         onConflict={() => {/* future */}}
-        onShowPR={() => {/* future */}}
+        onShowPR={() => setShowPR(v => !v)}
         onInteractiveRebase={() => setShowRebaseModal(true)}
+        onBisect={() => setShowBisectModal(true)}
+        onWorktrees={() => setShowWorktreeManager(true)}
+        onSubmodules={() => setShowSubmoduleManager(true)}
+        onTerminal={() => setShowTerminal(v => !v)}
+        terminalActive={showTerminal()}
       />
 
       {/* Main workspace */}
@@ -216,6 +277,7 @@ export default function App() {
                 onCommitSelect={sha => setSelectedSha(sha)}
                 refreshKey={refreshKey()}
                 onLoad={setCommitCount}
+                onRefresh={bump}
                 isDirty={!!(state().status && (
                   state().status!.staged.length > 0 ||
                   state().status!.unstaged.length > 0 ||
@@ -237,6 +299,28 @@ export default function App() {
             repoId={activeRepoId() ?? ''}
             onCommit={bump}
           />
+
+          {/* Integrated terminal — bottom panel */}
+          <Show when={showTerminal() && !!activeRepoId()}>
+            <div style={{
+              position: 'absolute', bottom: 0, left: 0, right: 0,
+              height: '280px', 'z-index': 30,
+              background: '#0a0a0f', 'border-top': '1px solid #1f2937',
+              display: 'flex', 'flex-direction': 'column',
+            }}>
+              <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', padding: '2px 8px', background: '#111827', 'border-bottom': '1px solid #1f2937', 'flex-shrink': 0 }}>
+                <span style={{ 'font-size': '10px', color: '#4b5563', 'font-family': 'var(--font-mono)', 'text-transform': 'uppercase', 'letter-spacing': '0.05em' }}>Terminal</span>
+                <button
+                  onClick={() => setShowTerminal(false)}
+                  style={{ background: 'none', border: 'none', color: '#4b5563', cursor: 'pointer', 'font-size': '14px', padding: '0 4px', 'line-height': 1 }}
+                  title="Close terminal (Ctrl+`)"
+                >✕</button>
+              </div>
+              <div style={{ flex: 1, 'min-height': 0 }}>
+                <IntegratedTerminal repoId={activeRepoId()!} isVisible={showTerminal()} />
+              </div>
+            </div>
+          </Show>
         </div>
       </Show>
 
@@ -268,10 +352,39 @@ export default function App() {
               </button>
             </div>
             <div style={{ flex: 1, "overflow-y": 'auto' }}>
-              <ProviderSettings />
-              <div style={{ "border-top": '1px solid var(--line)', "margin-top": '8px' }}>
-                <GitProfileManager repoPath={getActiveRepo()?.path ?? ''} />
-              </div>
+              <SettingsPanel />
+            </div>
+          </div>
+        </div>
+      </Show>
+
+      {/* Pull Requests panel — right sidebar */}
+      <Show when={showPR() && gitHubInfo() && !!activeRepoId()}>
+        <div style={{ position: 'fixed', inset: 0, "z-index": 100, background: 'oklch(0 0 0 / 0.5)', display: 'flex', "align-items": 'flex-start', "justify-content": 'flex-end' }} onClick={() => setShowPR(false)}>
+          <div
+            style={{ width: '480px', height: '100%', background: 'var(--bg-1)', "border-left": '1px solid var(--line)', display: 'flex', "flex-direction": 'column', "box-shadow": 'var(--shadow-pop)', animation: 'slide-in 0.2s ease-out' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', "align-items": 'center', "justify-content": 'space-between', padding: '14px 18px', "border-bottom": '1px solid var(--line)', "flex-shrink": 0 }}>
+              <span style={{ "font-size": '14px', "font-weight": 600, "letter-spacing": '-0.01em', color: 'var(--fg-0)' }}>Pull Requests</span>
+              <button
+                onClick={() => setShowPR(false)}
+                class="icon-btn-sm"
+                title="Close"
+              >
+                <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                  <path d="M2 2l12 12M14 2L2 14"/>
+                </svg>
+              </button>
+            </div>
+            <div style={{ flex: 1, "overflow-y": 'auto' }}>
+              <Show when={gitHubInfo() && activeRepoId()}>
+                <PullRequestPanel
+                  repoId={activeRepoId()!}
+                  repoOwner={gitHubInfo()!.owner}
+                  repoName={gitHubInfo()!.name}
+                />
+              </Show>
             </div>
           </div>
         </div>
@@ -279,15 +392,26 @@ export default function App() {
 
       {/* Modals */}
       <Show when={showWorkspaceManager()}><WorkspaceManager onClose={() => setShowWorkspaceManager(false)}/></Show>
+      <Show when={showWorktreeManager() && !!activeRepoId()}>
+        <WorktreeManager repoId={activeRepoId()!} onClose={() => setShowWorktreeManager(false)} />
+      </Show>
+      <Show when={showSubmoduleManager() && !!activeRepoId()}>
+        <SubmoduleManager repoId={activeRepoId()!} onClose={() => setShowSubmoduleManager(false)} />
+      </Show>
       <Show when={showRebaseModal() && !!activeRepoId()}>
         <InteractiveRebaseModal repoId={activeRepoId()!} onClose={() => { setShowRebaseModal(false); bump(); }}/>
+      </Show>
+      <Show when={showBisectModal() && !!activeRepoId()}>
+        <BisectUI repoId={activeRepoId()!} onComplete={() => { setShowBisectModal(false); bump(); }}/>
       </Show>
       <Show when={view() === 'repo'}><RepoPicker onClose={() => setView(getActiveRepo() ? 'main' : 'empty')} onOpen={openRepo}/></Show>
       <Show when={view() === 'ai'}><AISettings onClose={() => setView('main')}/></Show>
       <Show when={view() === 'details'}><CommitDetails sha={selectedSha()} repoId={activeRepoId() ?? ''} onClose={() => setView('main')}/></Show>
 
       <ToastContainer/>
+      <OnboardingModal />
     </div>
+    </ConfirmProvider>
   );
 }
 

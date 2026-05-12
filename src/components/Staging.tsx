@@ -3,6 +3,7 @@ import { createSignal, createEffect, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { Icon, Avatar } from '../icons';
 import { showToast } from './Toast';
+import { NoChanges } from '../components/EmptyStates';
 import type { StatusInfo, FileChange, FileStatusKind } from '../types';
 
 type CommitTemplate = 'conventional' | 'gitmoji' | 'freeform';
@@ -172,9 +173,7 @@ export function Staging(props: { repoId: string; onCommit?: () => void }): JSX.E
           />
         )}</For>
         <Show when={allChanges().length === 0 && staged().length === 0}>
-          <div style={{ padding: "24px", "text-align": "center", color: "var(--fg-2)", "font-size": "12px" }}>
-            All clean. Working tree matches HEAD.
-          </div>
+          <NoChanges />
         </Show>
       </div>
 

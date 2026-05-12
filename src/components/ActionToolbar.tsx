@@ -12,6 +12,11 @@ interface ActionToolbarProps {
   onConflict: () => void;
   onShowPR: () => void;
   onInteractiveRebase?: () => void;
+  onBisect?: () => void;
+  onWorktrees?: () => void;
+  onSubmodules?: () => void;
+  onTerminal?: () => void;
+  terminalActive?: boolean;
 }
 
 export function ActionToolbar(props: ActionToolbarProps): JSX.Element {
@@ -81,6 +86,16 @@ export function ActionToolbar(props: ActionToolbarProps): JSX.Element {
             <path d="M4 4.5v7M5.5 8H10.5"/>
           </svg>
         </button>
+        <button
+          class="action-btn"
+          title="Bisect"
+          disabled={!props.repoInfo}
+          onClick={props.onBisect}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 8h12M8 2v12M5.5 5.5l3 3 3-3"/>
+          </svg>
+        </button>
         <button class="action-btn" title="Cherry-pick" disabled>
           <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8 3v3M8 6c-2 0-4 1.5-4 4s1.8 3 4 3 4-1 4-3-2-4-4-4zM10 4c-1 1-2 1-2 2"/>
@@ -110,6 +125,46 @@ export function ActionToolbar(props: ActionToolbarProps): JSX.Element {
         </button>
         <button class="action-btn" title="Pull Requests" disabled onClick={props.onShowPR}>
           {Icon.pr(15)}
+        </button>
+
+        <div class="ab-divider"/>
+
+        {/* Worktrees / Submodules / Terminal */}
+        <button
+          class="action-btn"
+          title="Worktrees"
+          disabled={!props.repoInfo}
+          onClick={props.onWorktrees}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="2" width="5" height="5" rx="1"/>
+            <rect x="9" y="2" width="5" height="5" rx="1"/>
+            <rect x="2" y="9" width="5" height="5" rx="1"/>
+            <path d="M9 11.5h5M11.5 9v5"/>
+          </svg>
+        </button>
+        <button
+          class="action-btn"
+          title="Submodules"
+          disabled={!props.repoInfo}
+          onClick={props.onSubmodules}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="4" width="12" height="9" rx="1.5"/>
+            <path d="M5 4V3a1 1 0 011-1h4a1 1 0 011 1v1"/>
+            <path d="M5 9h6M5 11.5h4"/>
+          </svg>
+        </button>
+        <button
+          class={`action-btn${props.terminalActive ? ' active' : ''}`}
+          title="Terminal (Ctrl+`)"
+          onClick={props.onTerminal}
+        >
+          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/>
+            <path d="M4 6l2.5 2.5L4 11"/>
+            <path d="M9 11h3"/>
+          </svg>
         </button>
       </div>
 

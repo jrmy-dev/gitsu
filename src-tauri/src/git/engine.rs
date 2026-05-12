@@ -638,6 +638,24 @@ impl GitEngine {
         Ok(())
     }
 
+    pub fn list_remotes(repo_path: &str) -> GitResult<Vec<(String, String)>> {
+        let repo = Repository::open(repo_path)?;
+        let remotes = repo.remotes()?;
+        let mut result = vec![];
+
+        for name in remotes.iter() {
+            if let Some(name_str) = name {
+                if let Ok(remote) = repo.find_remote(name_str) {
+                    if let Some(url) = remote.url() {
+                        result.push((name_str.to_string(), url.to_string()));
+                    }
+                }
+            }
+        }
+
+        Ok(result)
+    }
+
     pub fn push_tags(repo_path: &str, remote: &str) -> GitResult<()> {
         use crate::git::auth;
         let repo = Repository::open(repo_path)?;
@@ -780,6 +798,31 @@ impl GitEngine {
             true
         })?;
 
+        Ok(String::from_utf8_lossy(&buf).to_string())
+    }
+
+    pub fn get_workdir_diff(repo_path: &str) -> GitResult<String> {
+        let repo = Repository::open(repo_path)?;
+        let head_tree = match repo.head() {
+            Ok(head) => Some(head.peel_to_commit()?.tree()?),
+            Err(_) => None,
+        };
+        let mut opts = DiffOptions::new();
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .show_untracked_content(true)
+            .ignore_submodules(true);
+        let diff = repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
+        let mut buf: Vec<u8> = Vec::new();
+        diff.print(git2::DiffFormat::Patch, |_d, _h, line| {
+            let origin = line.origin();
+            match origin {
+                '+' | '-' | ' ' => buf.push(origin as u8),
+                _ => {}
+            }
+            buf.extend_from_slice(line.content());
+            true
+        })?;
         Ok(String::from_utf8_lossy(&buf).to_string())
     }
 

@@ -1,6 +1,6 @@
 {
   "name": "gitsu-app",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Gitsu — ultra-fast Git desktop client",
   "scripts": {
     "dev": "vite",
@@ -33,6 +33,8 @@
     "@tauri-apps/plugin-dialog": "^2",
     "@tauri-apps/plugin-shell": "^2",
     "geist": "^1.7.0",
-    "solid-js": "^1.8.0"
+    "solid-js": "^1.8.0",
+    "xterm": "^5.3.0",
+    "xterm-addon-fit": "^0.8.0"
   }
 }
