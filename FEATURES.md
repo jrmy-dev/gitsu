@@ -156,6 +156,15 @@ This document serves as the single source of truth for all features in Gitsu. Up
   - Completed: PRSummaryGenerator.tsx with copy-to-clipboard
   - Status: ✅ Complete
 
+## Landing Page (web/)
+
+- [x] **Marketing Landing Page** — Single-page French-language landing site for Gitsu
+  - Added May 13 | Stack: Vite 5 + React 18 + TypeScript strict
+  - Fonts: Geist + Geist Mono via @fontsource (bundled, no Google)
+  - Sections: Nav, Hero, HeroDag (animated commit graph), LogosStrip, Features (8 cards), AI, Showcase, Stats, Compare, FAQ, FinalCTA, Footer
+  - Animations: DAG commit reveal loop, AI composer typing animation, scroll reveal, marquee
+  - Status: ✅ Complete — `web/` directory, deploy-ready static build
+
 ## Bug Fixes & Stabilization (v1-Polish Branch)
 
 - [x] **Settings Icon Fix** — Changed sun pattern to proper gear icon

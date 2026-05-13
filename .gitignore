@@ -3,3 +3,6 @@ dist
 .idea
 design_gitsu/
 docs/superpowers/
+design_handoff_landing
+web/dist
+web/node_modules
