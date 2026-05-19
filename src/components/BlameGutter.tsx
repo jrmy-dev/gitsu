@@ -64,13 +64,13 @@ export function BlameGutter(props: BlameGutterProps) {
       'flex-direction': 'column',
       'font-size': '11px',
       'font-family': 'var(--font-mono)',
-      background: 'var(--bg-1)',
-      'border-right': '1px solid var(--line)',
+      background: 'var(--bg-2)',
+      'border-right': '1px solid var(--border-strong)',
       'user-select': 'none',
       'min-width': '140px',
     }}>
       <Show when={!loading()} fallback={
-        <div style={{ padding: '8px', color: 'var(--fg-3)', 'text-align': 'center' }}>
+        <div style={{ padding: '8px', color: 'var(--fg-4)', 'text-align': 'center' }}>
           Loading blame…
         </div>
       }>
@@ -86,9 +86,9 @@ export function BlameGutter(props: BlameGutterProps) {
                   padding: '2px 6px',
                   height: '20px',
                   'align-items': 'center',
-                  'border-bottom': '1px solid var(--line)',
+                  'border-bottom': '1px solid var(--border-strong)',
                   background: hoveredLine() === lineNum ? 'var(--bg-2)' : 'transparent',
-                  color: hoveredLine() === lineNum ? 'var(--accent)' : 'var(--fg-3)',
+                  color: hoveredLine() === lineNum ? 'var(--accent)' : 'var(--fg-4)',
                   'white-space': 'nowrap',
                   overflow: 'hidden',
                   'text-overflow': 'ellipsis',
@@ -107,7 +107,7 @@ export function BlameGutter(props: BlameGutterProps) {
                       <span style={{ 'min-width': '18px' }}>
                         {getAuthorInitials(line().author)}
                       </span>
-                      <span style={{ color: hoveredLine() === lineNum ? 'var(--accent)' : 'var(--fg-2)' }}>
+                      <span style={{ color: hoveredLine() === lineNum ? 'var(--accent)' : 'var(--fg-3)' }}>
                         {formatDate(line().date)}
                       </span>
                     </>

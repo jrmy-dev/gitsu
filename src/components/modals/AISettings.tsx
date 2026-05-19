@@ -1,14 +1,14 @@
-import type { JSX } from 'solid-js';
 import { createSignal, createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { Icon } from '../../icons';
+import { ModalFrame } from './ModalFrame';
+import { closeModal } from '../../stores/appStore';
 import { showToast } from '../Toast';
 
 const PROVIDERS = [
-  { id: 'openrouter', nm: 'OpenRouter',  desc: '300+ models · BYO key' },
-  { id: 'anthropic',  nm: 'Anthropic',   desc: 'Claude Sonnet · Haiku' },
-  { id: 'openai',     nm: 'OpenAI',      desc: 'GPT-4o · GPT-4 Turbo' },
-  { id: 'ollama',     nm: 'Ollama',      desc: 'local · llama3 · mistral' },
+  { id: 'openrouter', nm: 'OpenRouter',  desc: '300+ models · BYO key',       color: '#7a5cd9' },
+  { id: 'anthropic',  nm: 'Anthropic',   desc: 'Claude Sonnet · Haiku',        color: '#d97757' },
+  { id: 'openai',     nm: 'OpenAI',      desc: 'GPT-4o · GPT-4 Turbo',        color: '#1a7f64' },
+  { id: 'ollama',     nm: 'Ollama',      desc: 'local · llama3 · mistral',     color: '#3b82f6' },
 ] as const;
 
 type ProviderId = typeof PROVIDERS[number]['id'];
@@ -41,7 +41,7 @@ interface AISettingsData {
   has_key: boolean;
 }
 
-export function AISettings(props: { onClose: () => void }): JSX.Element {
+export function AISettings(props: { onClose?: () => void }) {
   const [saved, { refetch }] = createResource<AISettingsData>(() =>
     invoke<AISettingsData>('cmd_get_ai_settings').catch(() => ({
       provider: 'openrouter', model: 'openai/gpt-4o-mini',
@@ -55,6 +55,7 @@ export function AISettings(props: { onClose: () => void }): JSX.Element {
   const [apiKey, setApiKey] = createSignal('');
   const [template, setTemplate] = createSignal('conventional');
   const [saving, setSaving] = createSignal(false);
+  const [testMsg, setTestMsg] = createSignal('');
 
   // Populate from loaded config
   createResource(() => saved(), (data) => {
@@ -71,6 +72,18 @@ export function AISettings(props: { onClose: () => void }): JSX.Element {
   });
 
   const effectiveModel = () => model() === '__custom__' ? customModel() : model();
+  const currentProvider = () => PROVIDERS.find(p => p.id === provider())!;
+
+  const testConnection = async () => {
+    setTestMsg('Testing…');
+    const start = Date.now();
+    try {
+      await invoke('cmd_test_ai_connection', { provider: provider(), model: effectiveModel() });
+      setTestMsg(`✓ ${currentProvider().nm} reachable · ${Date.now() - start}ms`);
+    } catch {
+      setTestMsg('✗ Connection failed');
+    }
+  };
 
   const handleSave = async () => {
     const m = effectiveModel().trim();
@@ -95,121 +108,124 @@ export function AISettings(props: { onClose: () => void }): JSX.Element {
   };
 
   return (
-    <div class="scrim" onClick={props.onClose}>
-      <div class="modal" style={{ width: '680px', "max-height": '88vh' }} onClick={e => e.stopPropagation()}>
-        <div class="head">
-          <div>
-            <h2>Settings · AI</h2>
-            <div class="sub">commit-message generation &amp; PR summaries</div>
-          </div>
-          <button class="x" onClick={props.onClose}>{Icon.cross(13)}</button>
-        </div>
-
-        <div class="body" style={{ display: 'flex', "flex-direction": 'column', gap: '20px' }}>
-
-          {/* Provider */}
-          <div class="field">
-            <label>Provider</label>
-            <div class="provider-grid">
-              <For each={[...PROVIDERS]}>{(p) => (
-                <div
-                  class={`provider-card${provider() === p.id ? ' active' : ''}`}
-                  onClick={() => {
-                    setProvider(p.id);
-                    setModel(MODELS[p.id][0]);
-                    setCustomModel('');
-                  }}
-                >
-                  <div class="nm">{p.nm}</div>
-                  <div class="desc">{p.desc}</div>
-                </div>
-              )}</For>
-            </div>
-          </div>
-
-          {/* API key */}
-          <Show when={provider() !== 'ollama'}>
-            <div class="field">
-              <label>API key</label>
-              <div style={{ display: 'flex', gap: '6px' }}>
-                <input
-                  class="input mono"
-                  type="password"
-                  placeholder={saved()?.has_key ? '••••••••  (key saved — paste new to update)' : 'sk-…'}
-                  value={apiKey()}
-                  onInput={e => setApiKey(e.currentTarget.value)}
-                  style={{ flex: 1 }}
-                />
-                <button
-                  class="btn sm"
-                  onClick={() => window.open(TOKEN_URLS[provider()], '_blank')}
-                  title="Open token settings page"
-                >
-                  Get key ↗
-                </button>
-              </div>
-              <Show when={saved()?.has_key}>
-                <div class="hint" style={{ color: 'var(--ok)' }}>✓ Key saved in OS keychain</div>
-              </Show>
-              <Show when={!saved()?.has_key}>
-                <div class="hint">Stored in OS keychain — never logged or transmitted.</div>
-              </Show>
-            </div>
-          </Show>
-
-          {/* Model */}
-          <div class="field">
-            <label>Model</label>
-            <select
-              class="select"
-              value={model()}
-              onChange={e => setModel(e.currentTarget.value)}
-            >
-              <For each={MODELS[provider()]}>{m => <option value={m}>{m}</option>}</For>
-              <option value="__custom__">Custom…</option>
-            </select>
-            <Show when={model() === '__custom__'}>
-              <input
-                class="input mono"
-                type="text"
-                placeholder="e.g. openai/gpt-4o or llama3:70b"
-                value={customModel()}
-                onInput={e => setCustomModel(e.currentTarget.value)}
-                style={{ "margin-top": '6px' }}
-              />
-            </Show>
-          </div>
-
-          {/* Template */}
-          <div class="field">
-            <label>Commit message template</label>
-            <div class="template-grid">
-              <For each={TEMPLATES}>{(t) => (
-                <div
-                  class={`template-card${template() === t.id ? ' active' : ''}`}
-                  onClick={() => setTemplate(t.id)}
-                >
-                  <div class="nm">{t.nm}</div>
-                  <div class="ex">{t.ex}</div>
-                </div>
-              )}</For>
-            </div>
-          </div>
-
-        </div>
-
-        <div class="foot">
-          <div class="spacer"/>
-          <button class="btn ghost" onClick={props.onClose}>Cancel</button>
+    <ModalFrame
+      title="AI Settings"
+      width={680}
+      onClose={props.onClose}
+      footer={
+        <>
+          <button class="btn-secondary" style="margin-right:auto" onClick={testConnection}>
+            Test connection
+          </button>
+          <span style="font-size:12px;color:var(--fg-3)">{testMsg()}</span>
+          <button class="btn-secondary" onClick={() => { props.onClose?.(); closeModal(); }}>Cancel</button>
           <button
-            class="btn primary"
+            class="btn-primary"
             onClick={handleSave}
             disabled={saving() || (provider() !== 'ollama' && !saved()?.has_key && !apiKey().trim())}
           >
             {saving() ? 'Saving…' : 'Save'}
           </button>
+        </>
+      }
+    >
+      <div style="display:flex;flex-direction:column;gap:20px">
+
+        {/* Provider */}
+        <div class="modal-form">
+          <label class="form-label">Provider</label>
+          <div class="ai-provider-grid">
+            <For each={[...PROVIDERS]}>{(p) => (
+              <div
+                class="ai-provider-card"
+                classList={{ active: provider() === p.id }}
+                style={provider() === p.id ? `border-color:${p.color};background:${p.color}1a` : ''}
+                onClick={() => {
+                  setProvider(p.id);
+                  setModel(MODELS[p.id][0]);
+                  setCustomModel('');
+                }}
+              >
+                <span class="provider-card-dot" style={`background:${p.color}`} />
+                <span class="provider-card-name">{p.nm}</span>
+                <span class="provider-card-count">{p.desc}</span>
+              </div>
+            )}</For>
+          </div>
         </div>
+
+        {/* API key */}
+        <Show when={provider() !== 'ollama'}>
+          <div class="modal-form">
+            <label class="form-label">API key</label>
+            <div style="display:flex;gap:6px">
+              <input
+                class="form-input mono"
+                type="password"
+                placeholder={saved()?.has_key ? '••••••••  (key saved — paste new to update)' : 'sk-…'}
+                value={apiKey()}
+                onInput={e => setApiKey(e.currentTarget.value)}
+                style="flex:1"
+              />
+              <button
+                class="btn-secondary"
+                onClick={() => window.open(TOKEN_URLS[provider()], '_blank')}
+                title="Open token settings page"
+              >
+                Get key ↗
+              </button>
+            </div>
+            <Show when={saved()?.has_key}>
+              <div style="font-size:11px;color:var(--feat);margin-top:4px">✓ Key saved in OS keychain</div>
+            </Show>
+            <Show when={!saved()?.has_key}>
+              <div style="font-size:11px;color:var(--fg-4);margin-top:4px">Stored in OS keychain — never logged or transmitted.</div>
+            </Show>
+          </div>
+        </Show>
+
+        {/* Model */}
+        <div class="modal-form">
+          <label class="form-label">Model</label>
+          <select
+            class="form-input"
+            value={model()}
+            onChange={e => setModel(e.currentTarget.value)}
+          >
+            <For each={MODELS[provider()]}>{m => <option value={m}>{m}</option>}</For>
+            <option value="__custom__">Custom…</option>
+          </select>
+          <Show when={model() === '__custom__'}>
+            <input
+              class="form-input mono"
+              type="text"
+              placeholder="e.g. openai/gpt-4o or llama3:70b"
+              value={customModel()}
+              onInput={e => setCustomModel(e.currentTarget.value)}
+              style="margin-top:6px"
+            />
+          </Show>
+        </div>
+
+        {/* Template */}
+        <div class="modal-form">
+          <label class="form-label">Commit message template</label>
+          <div style="display:flex;gap:8px">
+            <For each={TEMPLATES}>{(t) => (
+              <div
+                class="ai-provider-card"
+                classList={{ active: template() === t.id }}
+                onClick={() => setTemplate(t.id)}
+                style="flex:1"
+              >
+                <span class="provider-card-name">{t.nm}</span>
+                <span class="provider-card-count" style="font-family:'Geist Mono',monospace;font-size:10px">{t.ex}</span>
+              </div>
+            )}</For>
+          </div>
+        </div>
+
       </div>
-    </div>
+    </ModalFrame>
   );
 }

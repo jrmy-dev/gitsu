@@ -1,150 +1,104 @@
-import type { JSX } from 'solid-js';
-import { createSignal, Show, For } from 'solid-js';
-import { open } from '@tauri-apps/plugin-dialog';
-import { Icon } from '../../icons';
+import { createSignal, For } from 'solid-js';
+import { open as dialogOpen } from '@tauri-apps/plugin-dialog';
+import { invoke } from '@tauri-apps/api/core';
+import { ModalFrame } from './ModalFrame';
+import { closeModal } from '../../stores/appStore';
+import { openRepo, loadRecentRepos } from '../../stores/repoStore';
+import { showToast } from '../Toast';
 
-interface RecentRepo { name: string; path: string; branch: string; when: string; }
+export function RepoPicker(props: { onClose?: () => void; onOpen?: (path: string) => void }) {
+  const [filter, setFilter] = createSignal('');
+  const [cloneUrl, setCloneUrl] = createSignal('');
+  const [isDrop, setIsDrop] = createSignal(false);
+  const recent = loadRecentRepos();
 
-const RECENT_KEY = 'gitsu:recent-repos';
-
-function loadRecent(): RecentRepo[] {
-  try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? '[]'); } catch { return []; }
-}
-
-export function saveRecent(path: string, branch: string) {
-  const normalized = path.replace(/\\/g, '/');
-  const name = normalized.split('/').pop() ?? path;
-  const existing = loadRecent().filter(r => r.path !== path);
-  const entry: RecentRepo = { name, path, branch, when: 'just now' };
-  localStorage.setItem(RECENT_KEY, JSON.stringify([entry, ...existing].slice(0, 10)));
-}
-
-export function RepoPicker(props: { onClose: () => void; onOpen: (path: string) => void }): JSX.Element {
-  const [tab, setTab] = createSignal<'recent' | 'browse' | 'clone' | 'init'>('recent');
-  const [active, setActive] = createSignal<number | null>(null);
-  const [recentList, setRecentList] = createSignal<RecentRepo[]>(loadRecent());
-
-  const browse = async () => {
-    const selected = await open({ directory: true, multiple: false, title: 'Open Git Repository' });
-    if (selected && typeof selected === 'string') {
-      props.onOpen(selected);
-      props.onClose();
+  async function browse() {
+    try {
+      const path = await dialogOpen({ directory: true });
+      if (typeof path === 'string') {
+        await openRepo(path);
+        props.onOpen?.(path);
+        closeModal();
+      }
+    } catch (e: any) {
+      showToast(e?.message ?? 'Could not open repository', 'error');
     }
-  };
+  }
 
-  const openRecent = (r: RecentRepo) => {
-    props.onOpen(r.path);
-    props.onClose();
-  };
+  async function handleDrop(e: DragEvent) {
+    e.preventDefault(); setIsDrop(false);
+    const path = (e.dataTransfer?.files[0] as any)?.path;
+    if (!path) return;
+    try {
+      await openRepo(path);
+      closeModal();
+    } catch (e: any) {
+      showToast(e?.message ?? 'Could not open repository', 'error');
+    }
+  }
 
-  const TABS = [
-    ['recent', 'Recent'], ['browse', 'Browse…'], ['clone', 'Clone URL'], ['init', 'Init new'],
-  ] as const;
+  const filtered = () => {
+    return recent.filter((repo) =>
+      repo.name.toLowerCase().includes(filter().toLowerCase()) ||
+      repo.path.toLowerCase().includes(filter().toLowerCase())
+    );
+  };
 
   return (
-    <div class="scrim" onClick={props.onClose}>
-      <div class="modal" style={{ width: "660px", "max-height": "84vh" }} onClick={e => e.stopPropagation()}>
-        <div class="head">
-          <div>
-            <h2>Open repository</h2>
-            <div class="sub">recent · browse · clone</div>
-          </div>
-          <button class="x" onClick={props.onClose}>{Icon.cross(13)}</button>
-        </div>
-        <div class="body" style={{ display: "flex", "flex-direction": "column", gap: "12px", padding: 0 }}>
-          <div style={{ padding: "0 18px", display: "flex", gap: "4px", "border-bottom": "1px solid var(--line)" }}>
-            <For each={TABS}>{([id, lbl]) => (
-              <button
-                onClick={() => setTab(id)}
-                style={{
-                  background: "transparent", border: 0,
-                  padding: "8px 12px", "font-family": "var(--font-ui)", "font-size": "12.5px",
-                  color: tab() === id ? "var(--fg-0)" : "var(--fg-2)",
-                  "border-bottom": "2px solid " + (tab() === id ? "var(--accent)" : "transparent"),
-                  position: "relative", top: "1px", cursor: "pointer",
-                }}
-              >{lbl}</button>
-            )}</For>
-          </div>
+    <ModalFrame title="Open Repository" width={620} onClose={props.onClose}>
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <input
+          class="form-input"
+          autofocus
+          placeholder="Filter recent repos…"
+          value={filter()}
+          onInput={e => setFilter(e.currentTarget.value)}
+        />
 
-          <div style={{ padding: "0 14px 14px" }}>
-            <Show when={tab() === 'recent'}>
-              <Show when={recentList().length === 0}>
-                <div style={{ padding: "24px", "text-align": "center", color: "var(--fg-3)", "font-size": "12px" }}>
-                  No recent repositories.
-                </div>
-              </Show>
-              <div class="repo-list">
-                <For each={recentList()}>{(r, i) => (
-                  <div
-                    class={`repo-row${active() === i() ? ' active' : ''}`}
-                    onClick={() => { setActive(i()); }}
-                    onDblClick={() => openRecent(r)}
-                  >
-                    <div class="icon">{Icon.folder(14)}</div>
-                    <div>
-                      <div class="name">{r.name}</div>
-                      <div class="path">{r.path}</div>
-                    </div>
-                    <div class="branch">↪ {r.branch}</div>
-                    <div class="when">{r.when}</div>
-                  </div>
-                )}</For>
-              </div>
-            </Show>
-            <Show when={tab() === 'browse'}>
-              <div class="empty-state" style={{ padding: "40px" }}>
-                <div class="glyph">{Icon.folder(24)}</div>
-                <h3>Choose a folder</h3>
-                <p>Browse to a directory containing a .git/ folder.</p>
-                <button class="btn primary" style={{ "margin-top": "8px" }} onClick={browse}>Open finder…</button>
-              </div>
-            </Show>
-            <Show when={tab() === 'clone'}>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "12px", padding: "12px 4px" }}>
-                <div class="field">
-                  <label>Remote URL</label>
-                  <input class="input mono" placeholder="https://github.com/owner/repo.git or git@…"/>
-                </div>
-                <div class="field">
-                  <label>Local path</label>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <input class="input mono" value="~/code/" style={{ flex: "1" }}/>
-                    <button class="btn">Browse…</button>
-                  </div>
-                </div>
-              </div>
-            </Show>
-            <Show when={tab() === 'init'}>
-              <div style={{ display: "flex", "flex-direction": "column", gap: "12px", padding: "12px 4px" }}>
-                <div class="field">
-                  <label>Folder</label>
-                  <div style={{ display: "flex", gap: "6px" }}>
-                    <input class="input mono" placeholder="~/code/my-project" style={{ flex: "1" }}/>
-                    <button class="btn">Browse…</button>
-                  </div>
-                </div>
-                <div class="field">
-                  <label>Initial branch</label>
-                  <input class="input mono" value="main"/>
-                </div>
-              </div>
-            </Show>
-          </div>
+        <div
+          class="repo-picker-drop"
+          classList={{ dropping: isDrop() }}
+          onDragOver={e => { e.preventDefault(); setIsDrop(true); }}
+          onDragLeave={() => setIsDrop(false)}
+          onDrop={handleDrop}
+        >
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+            <path d="M3 10v6a1 1 0 001 1h12a1 1 0 001-1v-6M10 3v10M7 6l3-3 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <span>Drop a folder anywhere</span>
+          <button class="btn-secondary" style="padding:4px 12px;font-size:12px" onClick={browse}>Browse…</button>
         </div>
-        <div class="foot">
-          <button class="btn ghost" onClick={props.onClose}>Cancel</button>
-          <div class="spacer"/>
+
+        <div style="display:flex;gap:6px">
+          <input
+            class="form-input mono"
+            placeholder="Clone from URL…"
+            style="flex:1"
+            value={cloneUrl()}
+            onInput={e => setCloneUrl(e.currentTarget.value)}
+          />
           <button
-            class="btn primary"
-            disabled={tab() === 'recent' && active() === null}
-            onClick={() => {
-              if (tab() === 'recent' && active() !== null) openRecent(recentList()[active()!]);
-              else if (tab() === 'browse') browse();
-            }}
-          >Open</button>
+            class="btn-secondary"
+            disabled={!cloneUrl()}
+            onClick={() => invoke('cmd_clone', { url: cloneUrl() })}
+          >Clone</button>
         </div>
+
+        <For each={filtered()}>
+          {(repo) => (
+            <div
+              class="recent-repo-row"
+              onClick={async () => { try { await openRepo(repo.path); closeModal(); } catch (e: any) { showToast(e?.message ?? 'Could not open repository', 'error'); } }}
+            >
+              <div class="recent-repo-tile" />
+              <div style="flex:1;min-width:0">
+                <div class="recent-repo-name">{repo.name}</div>
+                <div class="recent-repo-path">{repo.path}</div>
+              </div>
+            </div>
+          )}
+        </For>
       </div>
-    </div>
+    </ModalFrame>
   );
 }

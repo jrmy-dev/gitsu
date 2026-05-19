@@ -56,7 +56,7 @@ export function RepoManager(props: { onClose: () => void }): JSX.Element {
     "font-weight": tab() === t ? 600 : 400,
     cursor: 'pointer',
     background: tab() === t ? 'var(--accent-soft)' : 'transparent',
-    color: tab() === t ? 'var(--fg-0)' : 'var(--fg-2)',
+    color: tab() === t ? 'var(--fg)' : 'var(--fg-3)',
     transition: 'background 0.1s, color 0.1s',
   });
 
@@ -79,8 +79,8 @@ export function RepoManager(props: { onClose: () => void }): JSX.Element {
         style={{
           width: '480px',
           "max-width": '95vw',
-          background: 'var(--bg-1)',
-          border: '1px solid var(--line)',
+          background: 'var(--bg-2)',
+          border: '1px solid var(--border-strong)',
           "border-radius": '10px',
           "box-shadow": 'var(--shadow-pop)',
           display: 'flex',
@@ -96,11 +96,11 @@ export function RepoManager(props: { onClose: () => void }): JSX.Element {
             "align-items": 'center',
             "justify-content": 'space-between',
             padding: '12px 16px',
-            "border-bottom": '1px solid var(--line)',
+            "border-bottom": '1px solid var(--border-strong)',
             "flex-shrink": 0,
           }}
         >
-          <span style={{ "font-size": '13px', "font-weight": 600, "letter-spacing": '-0.01em', color: 'var(--fg-0)' }}>
+          <span style={{ "font-size": '13px', "font-weight": 600, "letter-spacing": '-0.01em', color: 'var(--fg)' }}>
             Open Repository
           </span>
           <button
@@ -118,7 +118,7 @@ export function RepoManager(props: { onClose: () => void }): JSX.Element {
             display: 'flex',
             gap: '2px',
             padding: '8px 12px',
-            "border-bottom": '1px solid var(--line)',
+            "border-bottom": '1px solid var(--border-strong)',
             "flex-shrink": 0,
           }}
         >
@@ -142,7 +142,7 @@ export function RepoManager(props: { onClose: () => void }): JSX.Element {
             <Show
               when={recent.length > 0}
               fallback={
-                <div style={{ color: 'var(--fg-3)', "font-size": '12px', padding: '32px 0', "text-align": 'center' }}>
+                <div style={{ color: 'var(--fg-4)', "font-size": '12px', padding: '32px 0', "text-align": 'center' }}>
                   No recent repositories
                 </div>
               }
@@ -163,8 +163,8 @@ export function RepoManager(props: { onClose: () => void }): JSX.Element {
                     onMouseEnter={(e) => { (e.currentTarget as HTMLDivElement).style.background = 'var(--bg-2)'; }}
                     onMouseLeave={(e) => { (e.currentTarget as HTMLDivElement).style.background = 'transparent'; }}
                   >
-                    <span style={{ "font-size": '12.5px', "font-weight": 500, color: 'var(--fg-0)' }}>{r.name}</span>
-                    <span style={{ "font-size": '11px', color: 'var(--fg-3)', "font-family": 'var(--font-mono)', overflow: 'hidden', "text-overflow": 'ellipsis', "white-space": 'nowrap' }}>
+                    <span style={{ "font-size": '12.5px', "font-weight": 500, color: 'var(--fg)' }}>{r.name}</span>
+                    <span style={{ "font-size": '11px', color: 'var(--fg-4)', "font-family": 'var(--font-mono)', overflow: 'hidden', "text-overflow": 'ellipsis', "white-space": 'nowrap' }}>
                       {r.path}
                     </span>
                   </div>
@@ -221,7 +221,7 @@ export function RepoManager(props: { onClose: () => void }): JSX.Element {
             "justify-content": 'flex-end',
             gap: '6px',
             padding: '10px 14px',
-            "border-top": '1px solid var(--line)',
+            "border-top": '1px solid var(--border-strong)',
             "flex-shrink": 0,
           }}
         >

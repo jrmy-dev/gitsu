@@ -14,6 +14,7 @@ mod workspace;
 use commands::*;
 use repo_manager::RepoManager;
 use std::sync::Mutex;
+
 use terminal::TerminalManager;
 
 pub struct AppState {
@@ -43,7 +44,9 @@ fn main() {
             // Pilier 2 — Status & Staging
             cmd_get_status,
             cmd_stage_file,
+            cmd_stage_all,
             cmd_unstage_file,
+            cmd_unstage_all,
             cmd_discard_changes,
             cmd_stage_hunk,
             cmd_stage_lines,
@@ -74,6 +77,7 @@ fn main() {
             cmd_delete_tag,
             cmd_push_tags,
             // Pilier 2 — Diff & content
+            cmd_get_commit_hunks,
             cmd_get_diff,
             cmd_get_workdir_diff,
             cmd_get_file_at_commit,
@@ -118,9 +122,11 @@ fn main() {
             // Pilier 4 — AI Superpowers
             cmd_save_ai_settings,
             cmd_get_ai_settings,
+            cmd_test_ai_connection,
             cmd_generate_commit_message,
             cmd_generate_pr_summary,
             cmd_generate_changelog,
+            cmd_clone,
             // Pilier 7 — Interactive Rebase
             cmd_prepare_rebase,
             cmd_generate_rebase_preview,
@@ -152,6 +158,14 @@ fn main() {
             cmd_init_submodules,
             cmd_update_submodules,
             cmd_sync_submodules,
+            // Bisect
+            cmd_start_bisect,
+            cmd_bisect_good,
+            cmd_bisect_bad,
+            cmd_abort_bisect,
+            // Blame & semantic search
+            cmd_get_blame,
+            cmd_semantic_search,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Gitsu");

@@ -1,125 +1,115 @@
-import { createSignal, onMount, onCleanup, createEffect, Show } from 'solid-js';
-import { invoke } from '@tauri-apps/api/core';
-import { listen } from '@tauri-apps/api/event';
+import { onMount, onCleanup } from 'solid-js';
 import { Terminal } from 'xterm';
 import { FitAddon } from 'xterm-addon-fit';
 import 'xterm/css/xterm.css';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { getActiveRepo } from '../stores/repoStore';
+import { setTerminalOpen } from '../stores/appStore';
 
-interface IntegratedTerminalProps {
-  repoId: string;
-  isVisible: boolean;
+function isLightTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'light';
 }
 
-export function IntegratedTerminal(props: IntegratedTerminalProps) {
-  let termRef: HTMLDivElement | undefined;
-  let terminal: Terminal | undefined;
-  let fitAddon: FitAddon | undefined;
-  const [sessionId, setSessionId] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<string | null>(null);
+function makeTheme(light: boolean) {
+  return light
+    ? {
+        background:  '#f5f3ef',
+        foreground:  '#1a1714',
+        cursor:      '#1a1714',
+        selectionBackground: 'rgba(0,0,0,0.15)',
+        black:       '#1a1714',
+        brightBlack: '#6b6560',
+      }
+    : {
+        background:  '#1a1714',
+        foreground:  '#f0eee9',
+        cursor:      '#f0eee9',
+        selectionBackground: 'rgba(255,255,255,0.15)',
+        black:       '#231f1a',
+        brightBlack: '#5a5450',
+      };
+}
+
+export function IntegratedTerminal() {
+  let containerRef!: HTMLDivElement;
+  let term: Terminal;
+  let fitAddon: FitAddon;
+  let unlisten: (() => void) | null = null;
+  let sessionId: string | null = null;
 
   onMount(async () => {
-    if (!termRef) return;
+    const light = isLightTheme();
 
-    terminal = new Terminal({
+    term = new Terminal({
+      theme: makeTheme(light),
+      fontFamily: "'Geist Mono', monospace",
+      fontSize:   13,
+      lineHeight: 1.5,
       cursorBlink: true,
-      fontFamily: 'Geist Mono, Consolas, monospace',
-      fontSize: 13,
-      theme: {
-        background: '#0a0a0f',
-        foreground: '#e2e8f0',
-        cursor: '#60a5fa',
-        selectionBackground: '#1e3a5f',
-        black: '#1e1e2e',
-        red: '#f38ba8',
-        green: '#a6e3a1',
-        yellow: '#f9e2af',
-        blue: '#89b4fa',
-        magenta: '#cba6f7',
-        cyan: '#89dceb',
-        white: '#cdd6f4',
-      },
     });
 
     fitAddon = new FitAddon();
-    terminal.loadAddon(fitAddon);
-    terminal.open(termRef);
+    term.loadAddon(fitAddon);
+    term.open(containerRef);
     fitAddon.fit();
 
+    const repoId = getActiveRepo()?.id;
+    if (!repoId) { term.writeln('\x1b[33mNo repository open.\x1b[0m'); return; }
+
     try {
-      const id = await invoke<string>('cmd_create_terminal', { repoId: props.repoId });
-      setSessionId(id);
-
-      // Listen for terminal output events
-      const unlisten = await listen<string>(`terminal-data-${id}`, (event) => {
-        terminal?.write(event.payload);
-      });
-
-      // Send keyboard input to backend
-      terminal.onData(async (data) => {
-        const sid = sessionId();
-        if (!sid) return;
-        try {
-          await invoke('cmd_terminal_input', { sessionId: sid, input: data });
-        } catch (e) {
-          console.error('Terminal input error:', e);
-        }
-      });
-
-      // Handle resize
-      const ro = new ResizeObserver(() => {
-        if (!fitAddon || !props.isVisible) return;
-        try {
-          fitAddon.fit();
-          const sid = sessionId();
-          if (sid) {
-            invoke('cmd_terminal_resize', {
-              sessionId: sid,
-              rows: terminal!.rows,
-              cols: terminal!.cols,
-            }).catch(() => {});
-          }
-        } catch {}
-      });
-      if (termRef) ro.observe(termRef);
-
-      onCleanup(async () => {
-        unlisten();
-        ro.disconnect();
-        const sid = sessionId();
-        if (sid) {
-          await invoke('cmd_close_terminal', { sessionId: sid }).catch(() => {});
-        }
-        terminal?.dispose();
-      });
+      sessionId = await invoke<string>('cmd_create_terminal', { repoId });
     } catch (e) {
-      setError(String(e));
-      terminal?.write(`\r\n\x1b[31mFailed to start terminal: ${e}\x1b[0m\r\n`);
+      term.writeln(`\x1b[31mFailed to start terminal: ${e}\x1b[0m`);
+      return;
     }
-  });
 
-  // Fit when visibility changes
-  createEffect(() => {
-    if (props.isVisible && fitAddon && terminal) {
-      setTimeout(() => {
-        try { fitAddon!.fit(); } catch {}
-      }, 50);
-    }
+    try {
+      unlisten = await listen<string>(`terminal-data-${sessionId}`, (e) => {
+        term.write(e.payload);
+      });
+    } catch {}
+
+    term.onData(data => {
+      if (sessionId) invoke('cmd_terminal_input', { sessionId, input: data }).catch(() => {});
+    });
+    term.onResize(({ cols, rows }) => {
+      if (sessionId) invoke('cmd_terminal_resize', { sessionId, rows, cols }).catch(() => {});
+    });
+
+    const observer = new ResizeObserver(() => { try { fitAddon.fit(); } catch {} });
+    observer.observe(containerRef);
+
+    onCleanup(() => {
+      observer.disconnect();
+      unlisten?.();
+      if (sessionId) invoke('cmd_close_terminal', { sessionId }).catch(() => {});
+      term.dispose();
+    });
   });
 
   return (
-    <div style={{ display: 'flex', 'flex-direction': 'column', width: '100%', height: '100%', background: '#0a0a0f' }}>
-      {/* Terminal header */}
-      <div style={{ display: 'flex', 'align-items': 'center', padding: '4px 12px', background: '#111827', 'border-bottom': '1px solid #1f2937' }}>
-        <span style={{ 'font-size': '11px', color: '#6b7280', 'font-family': 'var(--font-mono)' }}>
-          TERMINAL
-        </span>
-        <Show when={sessionId()}>
-          <span style={{ 'font-size': '10px', color: '#374151', 'margin-left': '8px', 'font-family': 'var(--font-mono)' }}>
-            {sessionId()!.slice(0, 8)}
-          </span>
-        </Show>
+    <div class="terminal-panel">
+      <div class="terminal-tab-strip">
+        <button class="terminal-tab active">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="12" height="10" rx="1"/><path d="m5 7 2 1.5L5 10M9 10.5h2.5"/>
+          </svg>
+          Terminal
+        </button>
+        <button class="terminal-new-tab">
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M8 3v10M3 8h10"/>
+          </svg>
+        </button>
+        <span style="flex:1" />
+        <button class="terminal-new-tab" onClick={() => setTerminalOpen(false)}>
+          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+            <path d="M3 6l5 5 5-5"/>
+          </svg>
+        </button>
       </div>
-      <div ref={termRef} style={{ flex: 1, overflow: 'hidden' }} />
+      <div class="terminal-body" ref={el => containerRef = el} />
     </div>
   );
 }

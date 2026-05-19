@@ -3,11 +3,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Icon } from '../icons';
 import { showToast } from './Toast';
-import {
-  workspaces, activeWorkspaceId, activeWorkspace,
-  createWorkspace, deleteWorkspace, renameWorkspace,
-  switchWorkspace, addRepo, removeRepo,
-} from '../stores/workspaceStore';
+// workspaceStore removed — stubs until workspace feature is reimplemented
+import type { Workspace } from '../types';
+const workspaces = () => [] as Workspace[];
+const activeWorkspaceId = () => null as string | null;
+const activeWorkspace = () => null as Workspace | null;
+async function createWorkspace(_name: string): Promise<Workspace> { throw new Error('not implemented'); }
+async function deleteWorkspace(_id: string) {}
+async function renameWorkspace(_id: string, _name: string) {}
+function switchWorkspace(_id: string) {}
+async function addRepo(_workspaceId: string, _repoPath: string) {}
+async function removeRepo(_workspaceId: string, _repoPath: string) {}
 
 export function WorkspaceManager(props: { onClose: () => void }) {
   const [newName, setNewName] = createSignal('');
@@ -91,7 +97,7 @@ export function WorkspaceManager(props: { onClose: () => void }) {
         <div class="body" style={{ display: 'flex', gap: '16px', "min-height": 0, overflow: 'hidden' }}>
           {/* Left: workspace list */}
           <div style={{ width: '200px', "flex-shrink": 0, display: 'flex', "flex-direction": 'column', gap: '4px' }}>
-            <div style={{ "font-size": '10px', "font-weight": 600, "letter-spacing": '0.08em', "text-transform": 'uppercase', color: 'var(--fg-3)', "margin-bottom": '4px' }}>
+            <div style={{ "font-size": '10px', "font-weight": 600, "letter-spacing": '0.08em', "text-transform": 'uppercase', color: 'var(--fg-4)', "margin-bottom": '4px' }}>
               Workspaces
             </div>
 
@@ -108,7 +114,7 @@ export function WorkspaceManager(props: { onClose: () => void }) {
                 >
                   <Show when={editingId() === ws.id} fallback={
                     <>
-                      <span style={{ flex: 1, "font-size": '12.5px', overflow: 'hidden', "text-overflow": 'ellipsis', "white-space": 'nowrap', color: 'var(--fg-0)' }}>
+                      <span style={{ flex: 1, "font-size": '12.5px', overflow: 'hidden', "text-overflow": 'ellipsis', "white-space": 'nowrap', color: 'var(--fg)' }}>
                         {ws.name}
                       </span>
                       <button
@@ -145,7 +151,7 @@ export function WorkspaceManager(props: { onClose: () => void }) {
             </div>
 
             {/* Create new */}
-            <div style={{ "border-top": '1px solid var(--line)', "padding-top": '8px', "margin-top": '4px' }}>
+            <div style={{ "border-top": '1px solid var(--border-strong)', "padding-top": '8px', "margin-top": '4px' }}>
               <div style={{ display: 'flex', gap: '4px' }}>
                 <input
                   class="input"
@@ -169,14 +175,14 @@ export function WorkspaceManager(props: { onClose: () => void }) {
           {/* Right: active workspace repos */}
           <div style={{ flex: 1, "min-width": 0, display: 'flex', "flex-direction": 'column', gap: '8px' }}>
             <Show when={activeWorkspace()} fallback={
-              <div style={{ color: 'var(--fg-3)', "font-size": '12px', padding: '24px 0', "text-align": 'center' }}>
+              <div style={{ color: 'var(--fg-4)', "font-size": '12px', padding: '24px 0', "text-align": 'center' }}>
                 Select a workspace to manage its repos
               </div>
             }>
               {(ws) => (
                 <>
                   <div style={{ display: 'flex', "align-items": 'center', "justify-content": 'space-between' }}>
-                    <span style={{ "font-size": '10px', "font-weight": 600, "letter-spacing": '0.08em', "text-transform": 'uppercase', color: 'var(--fg-3)' }}>
+                    <span style={{ "font-size": '10px', "font-weight": 600, "letter-spacing": '0.08em', "text-transform": 'uppercase', color: 'var(--fg-4)' }}>
                       Repos — {ws().name}
                     </span>
                     <button class="btn xs" onClick={handleAddRepo} disabled={adding()}>
@@ -185,7 +191,7 @@ export function WorkspaceManager(props: { onClose: () => void }) {
                   </div>
 
                   <Show when={ws().repos.length === 0}>
-                    <div style={{ color: 'var(--fg-3)', "font-size": '12px', padding: '16px 0', "text-align": 'center' }}>
+                    <div style={{ color: 'var(--fg-4)', "font-size": '12px', padding: '16px 0', "text-align": 'center' }}>
                       No repos yet — click "+ Add repo" to get started
                     </div>
                   </Show>
@@ -197,10 +203,10 @@ export function WorkspaceManager(props: { onClose: () => void }) {
                         padding: '6px 10px', background: 'var(--bg-2)',
                         "border-radius": '6px', "border-left": `3px solid ${repo.color}`,
                       }}>
-                        <span style={{ flex: 1, "font-family": 'var(--font-mono)', "font-size": '12px', overflow: 'hidden', "text-overflow": 'ellipsis', "white-space": 'nowrap', color: 'var(--fg-0)' }}>
+                        <span style={{ flex: 1, "font-family": 'var(--font-mono)', "font-size": '12px', overflow: 'hidden', "text-overflow": 'ellipsis', "white-space": 'nowrap', color: 'var(--fg)' }}>
                           {repo.name}
                         </span>
-                        <span style={{ "font-size": '10.5px', color: 'var(--fg-3)', "font-family": 'var(--font-mono)', overflow: 'hidden', "text-overflow": 'ellipsis', "max-width": '120px', "white-space": 'nowrap' }}>
+                        <span style={{ "font-size": '10.5px', color: 'var(--fg-4)', "font-family": 'var(--font-mono)', overflow: 'hidden', "text-overflow": 'ellipsis', "max-width": '120px', "white-space": 'nowrap' }}>
                           {repo.path}
                         </span>
                         <button

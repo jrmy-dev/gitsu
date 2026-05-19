@@ -72,19 +72,75 @@ impl GitEngine {
     }
 
     pub fn list_stashes(&mut self) -> GitResult<Vec<StashInfo>> {
-        let mut result = Vec::new();
-
+        let mut raw: Vec<(usize, String, String)> = Vec::new();
         self.repo
-            .stash_foreach(|index, message, _oid| {
-                result.push(StashInfo { index, message: message.to_string() });
+            .stash_foreach(|index, message, oid| {
+                raw.push((index, message.to_string(), oid.to_string()));
                 true
             })
             .map_err(|e| GitError::Git(e.message().to_string()))?;
 
+        let mut result = Vec::new();
+        for (index, message, sha) in raw {
+            let parent_sha = git2::Oid::from_str(&sha)
+                .ok()
+                .and_then(|oid| self.repo.find_commit(oid).ok())
+                .and_then(|c| c.parent(0).ok())
+                .map(|p| p.id().to_string());
+            result.push(StashInfo { index, message, sha, parent_sha });
+        }
         Ok(result)
     }
 
     pub fn walk_commits(&self, limit: usize) -> GitResult<Vec<CommitInfo>> {
+        // Build SHA → refs map from all branches and tags
+        let mut ref_map: std::collections::HashMap<String, Vec<RefInfo>> =
+            std::collections::HashMap::new();
+
+        if let Ok(branches) = self.repo.branches(None) {
+            for item in branches.flatten() {
+                let (branch, branch_type) = item;
+                if let Ok(commit) = branch.get().peel_to_commit() {
+                    let sha = commit.id().to_string();
+                    let name = branch.name().ok().flatten().unwrap_or("").to_string();
+                    let kind = match branch_type {
+                        BranchType::Local  => "branch",
+                        BranchType::Remote => "remote",
+                    };
+                    let is_head = branch.is_head();
+                    ref_map.entry(sha).or_default().push(RefInfo {
+                        name,
+                        kind: kind.to_string(),
+                        is_head,
+                    });
+                }
+            }
+        }
+
+        if let Ok(tags) = self.repo.references_glob("refs/tags/*") {
+            for tag in tags.flatten() {
+                if let Ok(commit) = tag.peel_to_commit() {
+                    let sha = commit.id().to_string();
+                    let name = tag.shorthand().unwrap_or("").to_string();
+                    ref_map.entry(sha).or_default().push(RefInfo {
+                        name,
+                        kind: "tag".to_string(),
+                        is_head: false,
+                    });
+                }
+            }
+        }
+
+        // Sort refs per commit: HEAD first, then branches, then remotes, then tags
+        for refs in ref_map.values_mut() {
+            refs.sort_by_key(|r| {
+                if r.is_head { 0 }
+                else if r.kind == "branch" { 1 }
+                else if r.kind == "remote" { 2 }
+                else { 3 }
+            });
+        }
+
         let mut revwalk = self.repo
             .revwalk()
             .map_err(|e| GitError::Git(e.message().to_string()))?;
@@ -99,7 +155,37 @@ impl GitEngine {
             .set_sorting(Sort::TIME | Sort::TOPOLOGICAL)
             .map_err(|e| GitError::Git(e.message().to_string()))?;
 
-        let mut commits = Vec::with_capacity(limit.min(4096));
+        // Prepend WIP pseudo-commit if repo has uncommitted changes
+        let mut commits = Vec::with_capacity(limit.min(4096) + 1);
+        let head_sha = self.repo.head().ok()
+            .and_then(|h| h.target())
+            .map(|id| id.to_string())
+            .unwrap_or_default();
+
+        let is_dirty = {
+            let mut opts = git2::StatusOptions::new();
+            opts.include_untracked(true).include_ignored(false);
+            self.repo.statuses(Some(&mut opts))
+                .map(|s| !s.is_empty())
+                .unwrap_or(false)
+        };
+
+        if is_dirty {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            commits.push(CommitInfo {
+                sha:           "WIP".to_string(),
+                parents:       vec![head_sha],
+                author:        String::new(),
+                author_email:  String::new(),
+                date:          now,
+                message:       "WIP".to_string(),
+                message_short: "WIP".to_string(),
+                refs:          vec![],
+            });
+        }
 
         for oid_result in revwalk.take(limit) {
             let oid = oid_result.map_err(|e| GitError::Git(e.message().to_string()))?;
@@ -112,15 +198,18 @@ impl GitEngine {
                 .collect();
 
             let author = commit.author();
+            let sha_str = oid.to_string();
+            let refs = ref_map.remove(&sha_str).unwrap_or_default();
 
             commits.push(CommitInfo {
-                sha: oid.to_string(),
+                sha:           sha_str,
                 parents,
-                author: author.name().unwrap_or("Unknown").to_string(),
-                author_email: author.email().unwrap_or("").to_string(),
-                date: commit.time().seconds() as u64,
-                message: commit.message().unwrap_or("").to_string(),
+                author:        author.name().unwrap_or("Unknown").to_string(),
+                author_email:  author.email().unwrap_or("").to_string(),
+                date:          commit.time().seconds() as u64,
+                message:       commit.message().unwrap_or("").to_string(),
                 message_short: commit.summary().unwrap_or("").to_string(),
+                refs,
             });
         }
 
@@ -153,9 +242,31 @@ impl GitEngine {
             .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
             .map_err(|e| GitError::Git(e.message().to_string()))?;
 
+        // Collect per-file line stats
+        let mut file_stats: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
+        let _ = diff.foreach(
+            &mut |_, _| true,
+            None,
+            None,
+            Some(&mut |delta, _, line| {
+                let path = delta
+                    .new_file().path()
+                    .or_else(|| delta.old_file().path())
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let entry = file_stats.entry(path).or_insert((0, 0));
+                match line.origin() {
+                    '+' => entry.0 += 1,
+                    '-' => entry.1 += 1,
+                    _ => {}
+                }
+                true
+            }),
+        );
+
         let mut changed_files: Vec<FileChange> = Vec::new();
 
-        // First pass: collect file paths and statuses
         for delta in diff.deltas() {
             let path = delta
                 .new_file()
@@ -186,14 +297,8 @@ impl GitEngine {
                 _ => FileStatus::Unknown,
             };
 
-            changed_files.push(FileChange { path, status, additions: 0, deletions: 0 });
-        }
-
-        // Second pass: line stats via foreach
-        let stats = diff.stats().ok();
-        if let Some(s) = stats {
-            // stats() gives totals only; per-file counts kept at 0 for MVP
-            let _ = s.insertions();
+            let (additions, deletions) = file_stats.get(&path).copied().unwrap_or((0, 0));
+            changed_files.push(FileChange { path, status, additions, deletions });
         }
 
         Ok(CommitDetailsInfo {
@@ -206,6 +311,67 @@ impl GitEngine {
             message_short: commit.summary().unwrap_or("").to_string(),
             changed_files,
         })
+    }
+
+    pub fn get_commit_hunks(&self, sha: &str, path: &str) -> GitResult<Vec<HunkJson>> {
+        let oid = git2::Oid::from_str(sha)
+            .map_err(|e| GitError::Git(format!("Invalid SHA '{}': {}", sha, e.message())))?;
+        let commit = self.repo.find_commit(oid)
+            .map_err(|e| GitError::Git(e.message().to_string()))?;
+
+        let tree = commit.tree().map_err(|e| GitError::Git(e.message().to_string()))?;
+        let parent_tree = if commit.parent_count() > 0 {
+            let parent = commit.parent(0).map_err(|e| GitError::Git(e.message().to_string()))?;
+            Some(parent.tree().map_err(|e| GitError::Git(e.message().to_string()))?)
+        } else {
+            None
+        };
+
+        let mut opts = DiffOptions::new();
+        opts.pathspec(path);
+
+        let diff = self.repo
+            .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))
+            .map_err(|e| GitError::Git(e.message().to_string()))?;
+
+        let hunks: std::cell::RefCell<Vec<HunkJson>> = std::cell::RefCell::new(Vec::new());
+        let current_hunk: std::cell::RefCell<Option<HunkJson>> = std::cell::RefCell::new(None);
+
+        diff.foreach(
+            &mut |_, _| true,
+            None,
+            Some(&mut |_, hunk| {
+                if let Some(h) = current_hunk.borrow_mut().take() {
+                    hunks.borrow_mut().push(h);
+                }
+                let header = std::str::from_utf8(hunk.header())
+                    .unwrap_or("")
+                    .trim_end()
+                    .to_string();
+                *current_hunk.borrow_mut() = Some(HunkJson { header, lines: Vec::new(), staged: false });
+                true
+            }),
+            Some(&mut |_, _, line| {
+                let content = std::str::from_utf8(line.content())
+                    .unwrap_or("")
+                    .to_string();
+                let kind = match line.origin() {
+                    '+' => Some("add".to_string()),
+                    '-' => Some("del".to_string()),
+                    _ => None,
+                };
+                if let Some(ref mut h) = *current_hunk.borrow_mut() {
+                    h.lines.push(LineJson { content, kind });
+                }
+                true
+            }),
+        ).map_err(|e| GitError::Git(e.message().to_string()))?;
+
+        if let Some(h) = current_hunk.into_inner() {
+            hunks.borrow_mut().push(h);
+        }
+
+        Ok(hunks.into_inner())
     }
 
     pub fn get_status(repo_path: &str) -> GitResult<StatusInfo> {
@@ -292,6 +458,27 @@ impl GitEngine {
         }
         let head = repo.head()?.peel_to_commit()?;
         repo.reset_default(Some(head.as_object()), [path])?;
+        Ok(())
+    }
+
+    pub fn stage_all(repo_path: &str) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        let mut index = repo.index()?;
+        index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)?;
+        index.write()?;
+        Ok(())
+    }
+
+    pub fn unstage_all(repo_path: &str) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        if repo.head().is_err() {
+            let mut index = repo.index()?;
+            index.clear()?;
+            index.write()?;
+            return Ok(());
+        }
+        let head = repo.head()?.peel_to_commit()?;
+        repo.reset_default(Some(head.as_object()), std::iter::empty::<&str>())?;
         Ok(())
     }
 
@@ -638,6 +825,7 @@ impl GitEngine {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn list_remotes(repo_path: &str) -> GitResult<Vec<(String, String)>> {
         let repo = Repository::open(repo_path)?;
         let remotes = repo.remotes()?;
@@ -879,6 +1067,7 @@ impl GitEngine {
                 date: commit.time().seconds() as u64,
                 message: commit.message().unwrap_or("").to_string(),
                 message_short: commit.summary().unwrap_or("").to_string(),
+                refs: vec![],
             });
         }
         Ok(commits)

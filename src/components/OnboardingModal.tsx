@@ -79,7 +79,7 @@ export function OnboardingModal() {
       >
         <div
           style={{
-            background: 'var(--bg-1)', border: '1px solid var(--line)',
+            background: 'var(--bg-2)', border: '1px solid var(--border-strong)',
             'border-radius': '12px', padding: '40px 32px 28px',
             'max-width': '480px', width: '100%',
             'box-shadow': 'var(--shadow-pop)',
@@ -93,14 +93,14 @@ export function OnboardingModal() {
           {/* Title */}
           <h2 style={{
             margin: '0', 'font-size': '18px', 'font-weight': '700',
-            color: 'var(--fg-0)', 'text-align': 'center',
+            color: 'var(--fg)', 'text-align': 'center',
           }}>
             {step().title}
           </h2>
 
           {/* Description */}
           <p style={{
-            margin: '0', 'font-size': '13px', color: 'var(--fg-2)',
+            margin: '0', 'font-size': '13px', color: 'var(--fg-3)',
             'text-align': 'center', 'line-height': '1.6',
             'white-space': 'pre-line', 'max-width': '360px',
           }}>
@@ -116,7 +116,7 @@ export function OnboardingModal() {
                     width: i() === onboardingStep() ? '16px' : '6px',
                     height: '6px',
                     'border-radius': '3px',
-                    background: i() <= onboardingStep() ? 'var(--accent)' : 'var(--line)',
+                    background: i() <= onboardingStep() ? 'var(--accent)' : 'var(--border-strong)',
                     transition: 'all 0.2s',
                   }}
                 />
@@ -130,8 +130,8 @@ export function OnboardingModal() {
               <button
                 onClick={handlePrev}
                 style={{
-                  padding: '7px 16px', background: 'var(--bg-2)', border: '1px solid var(--line)',
-                  'border-radius': '5px', color: 'var(--fg-1)', 'font-size': '13px', cursor: 'pointer',
+                  padding: '7px 16px', background: 'var(--bg-2)', border: '1px solid var(--border-strong)',
+                  'border-radius': '5px', color: 'var(--fg-2)', 'font-size': '13px', cursor: 'pointer',
                 }}
               >
                 Back
@@ -141,8 +141,8 @@ export function OnboardingModal() {
             <button
               onClick={skipOnboarding}
               style={{
-                padding: '7px 16px', background: 'none', border: '1px solid var(--line)',
-                'border-radius': '5px', color: 'var(--fg-3)', 'font-size': '13px', cursor: 'pointer',
+                padding: '7px 16px', background: 'none', border: '1px solid var(--border-strong)',
+                'border-radius': '5px', color: 'var(--fg-4)', 'font-size': '13px', cursor: 'pointer',
               }}
             >
               Skip
@@ -161,7 +161,7 @@ export function OnboardingModal() {
           </div>
 
           {/* Step counter */}
-          <p style={{ margin: '0', 'font-size': '11px', color: 'var(--fg-3)' }}>
+          <p style={{ margin: '0', 'font-size': '11px', color: 'var(--fg-4)' }}>
             {onboardingStep() + 1} / {STEPS.length}
           </p>
         </div>

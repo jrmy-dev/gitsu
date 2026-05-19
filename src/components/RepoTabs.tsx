@@ -16,8 +16,8 @@ export function RepoTabs(): JSX.Element {
           height: '36px',
           "min-height": '36px',
           "max-height": '36px',
-          background: 'var(--bg-1)',
-          "border-bottom": '1px solid var(--line)',
+          background: 'var(--bg-2)',
+          "border-bottom": '1px solid var(--border-strong)',
           "overflow-x": 'auto',
           "overflow-y": 'hidden',
           "flex-shrink": 0,
@@ -45,7 +45,7 @@ export function RepoTabs(): JSX.Element {
                   "user-select": 'none',
                   background: isActive() ? 'var(--accent-soft)' : 'transparent',
                   "border-left": isActive() ? '2px solid var(--accent)' : '2px solid transparent',
-                  color: isActive() ? 'var(--fg-0)' : 'var(--fg-2)',
+                  color: isActive() ? 'var(--fg)' : 'var(--fg-3)',
                   transition: 'background 0.12s, color 0.12s',
                 }}
               >
@@ -88,13 +88,13 @@ export function RepoTabs(): JSX.Element {
                     "border-radius": '3px',
                     border: 'none',
                     background: 'transparent',
-                    color: 'var(--fg-3)',
+                    color: 'var(--fg-4)',
                     cursor: 'pointer',
                     padding: 0,
                     "flex-shrink": 0,
                   }}
                   onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'var(--rem-soft, oklch(0.3 0.05 20))'; (e.currentTarget as HTMLButtonElement).style.color = 'var(--rem)'; }}
-                  onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.color = 'var(--fg-3)'; }}
+                  onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.color = 'var(--fg-4)'; }}
                 >
                   {Icon.cross(9)}
                 </button>
@@ -116,13 +116,13 @@ export function RepoTabs(): JSX.Element {
             "border-radius": '5px',
             border: 'none',
             background: 'transparent',
-            color: 'var(--fg-3)',
+            color: 'var(--fg-4)',
             cursor: 'pointer',
             "flex-shrink": 0,
             "margin-left": '2px',
           }}
-          onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'var(--bg-2)'; (e.currentTarget as HTMLButtonElement).style.color = 'var(--fg-1)'; }}
-          onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.color = 'var(--fg-3)'; }}
+          onMouseEnter={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'var(--bg-2)'; (e.currentTarget as HTMLButtonElement).style.color = 'var(--fg-2)'; }}
+          onMouseLeave={(e) => { (e.currentTarget as HTMLButtonElement).style.background = 'transparent'; (e.currentTarget as HTMLButtonElement).style.color = 'var(--fg-4)'; }}
         >
           {Icon.plus(13)}
         </button>

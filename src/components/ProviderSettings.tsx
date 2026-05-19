@@ -45,7 +45,7 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
   return (
     <div style={{
       background: 'var(--bg-2)',
-      border: '1px solid var(--line)',
+      border: '1px solid var(--border-strong)',
       "border-radius": '8px',
       padding: '12px 14px',
       display: 'flex',
@@ -54,8 +54,8 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
     }}>
       <div style={{ display: 'flex', "align-items": 'center', gap: '10px' }}>
         <div style={{ flex: 1 }}>
-          <div style={{ "font-size": '13px', "font-weight": 600, color: 'var(--fg-0)' }}>{props.label}</div>
-          <div style={{ "font-size": '11px', color: 'var(--fg-3)', "font-family": 'var(--font-mono)', "margin-top": '1px' }}>{props.desc}</div>
+          <div style={{ "font-size": '13px', "font-weight": 600, color: 'var(--fg)' }}>{props.label}</div>
+          <div style={{ "font-size": '11px', color: 'var(--fg-4)', "font-family": 'var(--font-mono)', "margin-top": '1px' }}>{props.desc}</div>
         </div>
         <Show when={user()}>
           {(u) => (
@@ -74,7 +74,7 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
           )}
         </Show>
         <Show when={!user.loading && !user()}>
-          <span style={{ "font-size": '11px', color: 'var(--fg-3)' }}>Not connected</span>
+          <span style={{ "font-size": '11px', color: 'var(--fg-4)' }}>Not connected</span>
         </Show>
       </div>
 
@@ -115,13 +115,13 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
 export function ProviderSettings() {
   return (
     <div style={{ padding: '16px 18px', display: 'flex', "flex-direction": 'column', gap: '8px' }}>
-      <div style={{ "font-size": '10px', "font-weight": 600, "letter-spacing": '0.08em', "text-transform": 'uppercase', color: 'var(--fg-3)', "margin-bottom": '4px' }}>
+      <div style={{ "font-size": '10px', "font-weight": 600, "letter-spacing": '0.08em', "text-transform": 'uppercase', color: 'var(--fg-4)', "margin-bottom": '4px' }}>
         Provider connections
       </div>
       <For each={PROVIDERS}>
         {(p) => <ProviderRow {...p} />}
       </For>
-      <p style={{ "font-size": '11px', color: 'var(--fg-3)', margin: '4px 0 0', "line-height": 1.5 }}>
+      <p style={{ "font-size": '11px', color: 'var(--fg-4)', margin: '4px 0 0', "line-height": 1.5 }}>
         Tokens are stored securely in your OS keychain and never leave your machine.
       </p>
     </div>

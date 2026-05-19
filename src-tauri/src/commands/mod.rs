@@ -234,6 +234,7 @@ pub async fn cmd_list_tags(state: tauri::State<'_, crate::AppState>, repo_id: St
     engine.list_tags().map_err(|e| e.to_string())
 }
 
+#[allow(dead_code)]
 #[tauri::command]
 pub async fn cmd_list_remotes(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<Vec<(String, String)>, String> {
     let repo_path = {
@@ -263,6 +264,16 @@ pub async fn cmd_get_commit_details(state: tauri::State<'_, crate::AppState>, re
     engine.get_commit_details(&sha).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+pub async fn cmd_get_commit_hunks(state: tauri::State<'_, crate::AppState>, repo_id: String, sha: String, path: String) -> Result<Vec<HunkJson>, String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    let engine = GitEngine::open_repo(&repo_path).map_err(|e| e.to_string())?;
+    engine.get_commit_hunks(&sha, &path).map_err(|e| e.to_string())
+}
+
 // ── Pilier 2 ──────────────────────────────────────────────
 
 #[tauri::command]
@@ -290,6 +301,24 @@ pub async fn cmd_unstage_file(state: tauri::State<'_, crate::AppState>, repo_id:
         manager.get_repo(&repo_id)?.path.clone()
     };
     GitEngine::unstage_file(&repo_path, &path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_stage_all(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    GitEngine::stage_all(&repo_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn cmd_unstage_all(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
+    let repo_path = {
+        let manager = state.repo_manager.lock().unwrap();
+        manager.get_repo(&repo_id)?.path.clone()
+    };
+    GitEngine::unstage_all(&repo_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -338,21 +367,21 @@ pub async fn cmd_fetch(state: tauri::State<'_, crate::AppState>, repo_id: String
 }
 
 #[tauri::command]
-pub async fn cmd_pull(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>, rebase: bool) -> Result<(), String> {
+pub async fn cmd_pull(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>, rebase: Option<bool>) -> Result<(), String> {
     let repo_path = {
         let manager = state.repo_manager.lock().unwrap();
         manager.get_repo(&repo_id)?.path.clone()
     };
-    GitEngine::pull(&repo_path, remote.as_deref(), rebase).map_err(|e| e.to_string())
+    GitEngine::pull(&repo_path, remote.as_deref(), rebase.unwrap_or(false)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn cmd_push(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>, branch: Option<String>, force: bool) -> Result<(), String> {
+pub async fn cmd_push(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>, branch: Option<String>, force: Option<bool>) -> Result<(), String> {
     let repo_path = {
         let manager = state.repo_manager.lock().unwrap();
         manager.get_repo(&repo_id)?.path.clone()
     };
-    GitEngine::push(&repo_path, remote.as_deref(), branch.as_deref(), force).map_err(|e| e.to_string())
+    GitEngine::push(&repo_path, remote.as_deref(), branch.as_deref(), force.unwrap_or(false)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1074,4 +1103,40 @@ pub async fn cmd_semantic_search(
 
     let results = crate::ai::embeddings::semantic_search(&query, &commits);
     Ok(results)
+}
+
+#[tauri::command]
+pub async fn cmd_test_ai_connection(provider: String, model: String) -> Result<String, String> {
+    let p = AIProvider::from_str(&provider)?;
+    let api_key = get_key(&p)?.ok_or("No API key stored for this provider")?;
+    let cfg = crate::ai::config::AIConfigFile {
+        provider: p,
+        model: model.clone(),
+        base_url: None,
+        template: "conventional".to_string(),
+    };
+    let client = AIClient::new(&cfg, api_key);
+    // Minimal prompt to verify connectivity
+    client.complete("You are a test.", "Reply with OK.", 5).await.map_err(|e| e.to_string())?;
+    Ok(format!("Connected · {}", model))
+}
+
+#[tauri::command]
+pub async fn cmd_clone(
+    state: tauri::State<'_, crate::AppState>,
+    url: String,
+    dest: Option<String>,
+) -> Result<crate::repo_manager::ManagedRepo, String> {
+    // Derive destination from repo name in URL if not supplied
+    let dest_path = dest.unwrap_or_else(|| {
+        url.trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("repo")
+            .trim_end_matches(".git")
+            .to_string()
+    });
+    git2::Repository::clone(&url, &dest_path).map_err(|e| e.to_string())?;
+    let manager = state.repo_manager.lock().unwrap();
+    manager.open_repo(dest_path)
 }

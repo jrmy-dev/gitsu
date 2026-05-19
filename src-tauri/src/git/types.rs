@@ -1,14 +1,22 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefInfo {
+    pub name:    String,
+    pub kind:    String, // "branch", "remote", "tag"
+    pub is_head: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CommitInfo {
-    pub sha: String,
-    pub parents: Vec<String>,
-    pub author: String,
-    pub author_email: String,
-    pub date: u64,
-    pub message: String,
+    pub sha:           String,
+    pub parents:       Vec<String>,
+    pub author:        String,
+    pub author_email:  String,
+    pub date:          u64,
+    pub message:       String,
     pub message_short: String,
+    pub refs:          Vec<RefInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82,6 +90,19 @@ pub struct ReflogEntry {
     pub timestamp: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LineJson {
+    pub content: String,
+    pub kind: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HunkJson {
+    pub header: String,
+    pub lines: Vec<LineJson>,
+    pub staged: bool,
+}
+
 #[allow(dead_code)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HunkInfo {
@@ -127,8 +148,10 @@ pub struct TagInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StashInfo {
-    pub index: usize,
-    pub message: String,
+    pub index:      usize,
+    pub message:    String,
+    pub sha:        String,
+    pub parent_sha: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -1,11 +1,12 @@
 export interface CommitInfo {
-  sha: string;
-  parents: string[];
-  author: string;
-  author_email: string;
-  date: number;
-  message: string;
+  sha:           string;
+  parents:       string[];
+  author:        string;
+  author_email:  string;
+  date:          number;
+  message:       string;
   message_short: string;
+  refs:          RefLabel[];
 }
 
 export type FileStatusKind =
@@ -48,8 +49,26 @@ export interface TagInfo {
 }
 
 export interface StashInfo {
-  index: number;
-  message: string;
+  index:      number;
+  message:    string;
+  sha:        string;
+  parent_sha: string | null;
+}
+
+export interface WorktreeInfo {
+  path:        string;
+  branch:      string;
+  head_sha:    string;
+  is_main:     boolean;
+  is_prunable: boolean;
+  is_detached: boolean;
+  is_locked:   boolean;
+}
+
+export interface RefLabel {
+  name:    string;
+  kind:    'branch' | 'remote' | 'tag';
+  is_head: boolean;
 }
 
 export interface RepoInfo {
@@ -245,4 +264,86 @@ export interface AISettingsInfo {
   base_url: string | null;
   template: string;
   has_key: boolean;
+}
+
+// ── Handoff DTOs — match data.jsx shapes for IPC return values ────────────────
+
+export type CommitType = 'feat' | 'fix' | 'chore' | 'docs' | 'refactor' | 'test' | 'style' | 'perf' | 'ci' | 'build' | 'revert' | 'WIP' | null;
+
+export interface CommitDTO {
+  id:           string;
+  type:         CommitType;
+  subject:      string;
+  author:       string;
+  hash:         string;
+  time:         string;
+  refs:         RefDTO[];
+  filesChanged?: number;
+  lane:         number;
+  parents?:     string[];
+  stats?: { added: number; removed: number; files: number };
+}
+
+export type RefKind = 'HEAD' | 'local' | 'remote' | 'tag';
+
+export interface RefDTO {
+  name:   string;
+  kind:   RefKind;
+  color?: string;
+}
+
+export interface BranchDTO {
+  name:       string;
+  head:       boolean;
+  color:      string;
+  ahead?:     number;
+  behind?:    number;
+  upstream?:  string;
+  dirty?:     boolean;
+  lastCommit?: string;
+}
+
+export interface FileChangeDTO {
+  path:      string;
+  status:    'M' | 'A' | 'D' | 'R' | '?';
+  staged:    boolean;
+  additions: number;
+  deletions: number;
+  isBinary:  boolean;
+}
+
+export interface PRDTO {
+  number:    number;
+  title:     string;
+  branch:    string;
+  base:      string;
+  author:    string;
+  state:     'open' | 'merged' | 'closed';
+  draft:     boolean;
+  comments:  number;
+  additions: number;
+  deletions: number;
+  checks:    'success' | 'failure' | 'pending' | null;
+  reviewer?: string;
+  body?:     string;
+}
+
+export interface LineDTO {
+  n1?:     number;
+  n2?:     number;
+  content: string;
+  kind?:   'add' | 'del';
+}
+
+export interface HunkDTO {
+  header: string;
+  lines:  LineDTO[];
+  staged: boolean;
+}
+
+export interface BlameLineDTO {
+  sha:     string;
+  author:  string;
+  age:     string;
+  subject: string;
 }

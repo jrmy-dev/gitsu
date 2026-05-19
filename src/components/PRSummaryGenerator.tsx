@@ -50,7 +50,7 @@ export function PRSummaryGenerator(props: PRSummaryGeneratorProps): JSX.Element 
   };
 
   return (
-    <div style={{ padding: '12px', 'border-bottom': '1px solid var(--line)' }}>
+    <div style={{ padding: '12px', 'border-bottom': '1px solid var(--border-strong)' }}>
       <div style={{ display: 'flex', gap: '8px', 'margin-bottom': '12px' }}>
         <button
           class="btn sm primary"
@@ -73,7 +73,7 @@ export function PRSummaryGenerator(props: PRSummaryGeneratorProps): JSX.Element 
       </Show>
 
       <Show when={summary()}>
-        <div style={{ 'font-size': '12px', 'line-height': 1.5, 'max-height': '400px', 'overflow-y': 'auto', padding: '8px', background: 'var(--bg-0)', 'border-radius': '4px', 'border': '1px solid var(--line)' }}>
+        <div style={{ 'font-size': '12px', 'line-height': 1.5, 'max-height': '400px', 'overflow-y': 'auto', padding: '8px', background: 'var(--bg)', 'border-radius': '4px', 'border': '1px solid var(--border-strong)' }}>
           <div style={{ 'white-space': 'pre-wrap', 'word-break': 'break-word' }}>
             {summary()}
           </div>

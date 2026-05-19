@@ -1,143 +1,138 @@
-import { createSignal, createEffect, For, Show } from 'solid-js';
+import { createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { ConflictDetails, ConflictFile, ConflictStrategy } from '../types';
+import { ModalFrame } from './modals/ModalFrame';
+import { closeModal } from '../stores/appStore';
+import { getActiveRepo } from '../stores/repoStore';
+import type { ConflictFile } from '../types';
 
-interface Props {
-  repoId: string;
-  conflicts: ConflictFile[];
-  onAllResolved: () => void;
-}
+type Resolution = 'ours' | 'theirs' | 'both' | 'manual' | null;
 
-export function ConflictResolver(props: Props) {
-  const [selected, setSelected] = createSignal<string | null>(
-    props.conflicts[0]?.path ?? null
-  );
-  const [details, setDetails] = createSignal<ConflictDetails | null>(null);
-  const [loading, setLoading] = createSignal(false);
-  const [resolved, setResolved] = createSignal<Set<string>>(new Set());
+export function ConflictResolver() {
+  const [files,       setFiles]       = createSignal<ConflictFile[]>([]);
+  const [activeFile,  setActiveFile]  = createSignal<string | null>(null);
+  const [resolutions, setResolutions] = createSignal<Record<string, Record<number, Resolution>>>({});
 
-  createEffect(async () => {
-    const path = selected();
-    if (!path) return;
-    setLoading(true);
-    try {
-      const d = await invoke<ConflictDetails>('cmd_get_conflict_details', {
-        repoId: props.repoId,
-        path,
-      });
-      setDetails(d);
-    } catch (e) {
-      console.error('conflict details error', e);
-    } finally {
-      setLoading(false);
+  invoke<ConflictFile[]>('cmd_get_conflicts', { repoId: getActiveRepo()?.id })
+    .then(f => { setFiles(f); if (f.length) setActiveFile(f[0].path); })
+    .catch(() => {});
+
+  function setHunkResolution(path: string, hunkIndex: number, res: Resolution) {
+    setResolutions(prev => ({
+      ...prev,
+      [path]: { ...(prev[path] ?? {}), [hunkIndex]: res },
+    }));
+  }
+
+  const activeConflict = () => files().find(f => f.path === activeFile());
+  const unresolvedCount = () => {
+    let n = 0;
+    for (const f of files()) {
+      const res = resolutions()[f.path] ?? {};
+      if (!Object.values(res).some(v => v !== null)) n++;
     }
-  });
-
-  const resolve = async (strategy: ConflictStrategy) => {
-    const path = selected();
-    if (!path) return;
-    setLoading(true);
-    try {
-      await invoke('cmd_resolve_conflict', {
-        repoId: props.repoId,
-        path,
-        strategy: typeof strategy === 'string' ? strategy : JSON.stringify(strategy),
-      });
-      const next = new Set(resolved());
-      next.add(path);
-      setResolved(next);
-      const remaining = props.conflicts.map((c) => c.path).filter((p) => !next.has(p));
-      if (remaining.length === 0) {
-        props.onAllResolved();
-      } else {
-        setSelected(remaining[0]);
-      }
-    } catch (e) {
-      console.error('resolve error', e);
-    } finally {
-      setLoading(false);
-    }
+    return n;
   };
 
+  async function continueMerge() {
+    await invoke('cmd_complete_merge', { repoId: getActiveRepo()?.id });
+    closeModal();
+  }
+
+  async function abortMerge() {
+    await invoke('cmd_abort_merge', { repoId: getActiveRepo()?.id });
+    closeModal();
+  }
+
+  const CHIPS: { label: string; value: Resolution }[] = [
+    { label: 'Ours',   value: 'ours' },
+    { label: 'Theirs', value: 'theirs' },
+    { label: 'Both',   value: 'both' },
+    { label: 'Manual', value: 'manual' },
+  ];
+
   return (
-    <div class="flex h-full bg-gray-900">
-      {/* File list */}
-      <div class="w-56 border-r border-gray-700 flex flex-col">
-        <div class="p-3 border-b border-gray-700 text-yellow-400 font-semibold text-sm">
-          Conflicts ({props.conflicts.length})
+    <ModalFrame
+      title="Resolve Conflicts"
+      subtitle="Choose Ours, Theirs, Both, or edit manually for each hunk"
+      width="1140px"
+      footer={
+        <>
+          <button class="btn-danger" onClick={abortMerge}>Abort merge</button>
+          <div style="flex:1;font-size:12px;color:var(--fg-3)">
+            {unresolvedCount() > 0
+              ? <span style="color:var(--removed)">{unresolvedCount()} unresolved · cannot continue</span>
+              : <span style="color:var(--feat)">All conflicts resolved</span>}
+          </div>
+          <button class="btn-primary" disabled={unresolvedCount() > 0} onClick={continueMerge}>
+            Continue merge
+          </button>
+        </>
+      }
+    >
+      <div class="conflict-resolver">
+        <div class="conflict-file-list">
+          <For each={files()}>
+            {(f) => {
+              const res = () => resolutions()[f.path] ?? {};
+              const resolved = () => Object.values(res()).some(v => v !== null);
+              return (
+                <div
+                  class="conflict-file-row"
+                  classList={{ active: activeFile() === f.path }}
+                  onClick={() => setActiveFile(f.path)}
+                >
+                  <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
+                    <Show when={resolved()}>
+                      <path d="M2.5 6.5l2.5 2.5 5-5" stroke="var(--feat)" stroke-width="1.3" stroke-linecap="round"/>
+                    </Show>
+                    <Show when={!resolved()}>
+                      <path d="M6.5 3v4M6.5 9v1" stroke="var(--removed)" stroke-width="1.3" stroke-linecap="round"/>
+                    </Show>
+                  </svg>
+                  <span class="conflict-file-name">{f.path.split('/').pop()}</span>
+                </div>
+              );
+            }}
+          </For>
         </div>
-        <For each={props.conflicts}>
-          {(f) => (
-            <button
-              onClick={() => setSelected(f.path)}
-              class={`text-left px-3 py-2 text-xs truncate border-b border-gray-800 ${
-                selected() === f.path
-                  ? 'bg-yellow-900 text-yellow-300'
-                  : 'text-gray-300 hover:bg-gray-800'
-              } ${resolved().has(f.path) ? 'line-through text-gray-500' : ''}`}
-            >
-              {f.path}
-            </button>
-          )}
-        </For>
-      </div>
 
-      {/* Detail */}
-      <div class="flex-1 flex flex-col min-w-0">
-        <Show when={!loading() && details()}>
-          {(d) => (
-            <>
-              {/* 3-way diff */}
-              <div class={`grid gap-2 p-3 flex-1 overflow-auto ${d().base ? 'grid-cols-3' : 'grid-cols-2'}`}>
-                <Show when={d().base}>
-                  {(base) => (
-                    <div class="flex flex-col min-h-0">
-                      <div class="text-gray-400 text-xs uppercase mb-1 font-semibold">Base</div>
-                      <pre class="flex-1 bg-gray-800 rounded p-2 text-xs text-gray-300 overflow-auto">{base()}</pre>
-                    </div>
-                  )}
-                </Show>
-                <div class="flex flex-col min-h-0">
-                  <div class="text-blue-400 text-xs uppercase mb-1 font-semibold">Ours (HEAD)</div>
-                  <pre class="flex-1 bg-blue-950 rounded p-2 text-xs text-gray-200 overflow-auto">{d().ours}</pre>
-                </div>
-                <div class="flex flex-col min-h-0">
-                  <div class="text-red-400 text-xs uppercase mb-1 font-semibold">Theirs (incoming)</div>
-                  <pre class="flex-1 bg-red-950 rounded p-2 text-xs text-gray-200 overflow-auto">{d().theirs}</pre>
+        <div class="conflict-hunks">
+          <Show when={activeConflict()}>
+            <div class="conflict-hunk-card">
+              <div class="conflict-hunk-header">
+                <span class="conflict-hunk-label">Hunk 1</span>
+                <div class="conflict-chips">
+                  <For each={CHIPS}>
+                    {(chip) => (
+                      <button
+                        class="conflict-chip"
+                        classList={{ active: resolutions()[activeFile()!]?.[0] === chip.value }}
+                        onClick={() => setHunkResolution(activeFile()!, 0, chip.value)}
+                      >
+                        {chip.label}
+                      </button>
+                    )}
+                  </For>
                 </div>
               </div>
-
-              {/* Action buttons */}
-              <div class="flex gap-2 p-3 border-t border-gray-700">
-                <button
-                  onClick={() => resolve('ours')}
-                  disabled={loading()}
-                  class="flex-1 py-2 bg-blue-700 hover:bg-blue-600 disabled:opacity-40 text-white text-sm rounded font-medium"
-                >
-                  Accept Ours
-                </button>
-                <button
-                  onClick={() => resolve('theirs')}
-                  disabled={loading()}
-                  class="flex-1 py-2 bg-red-700 hover:bg-red-600 disabled:opacity-40 text-white text-sm rounded font-medium"
-                >
-                  Accept Theirs
-                </button>
-                <button
-                  onClick={() => resolve('both')}
-                  disabled={loading()}
-                  class="flex-1 py-2 bg-purple-700 hover:bg-purple-600 disabled:opacity-40 text-white text-sm rounded font-medium"
-                >
-                  Keep Both
-                </button>
+              <div class="conflict-three-pane">
+                <div class="conflict-pane">
+                  <div class="conflict-pane-header" style="color:var(--feat)">Ours · {getActiveRepo()?.branch}</div>
+                  <pre class="conflict-pane-code">{activeConflict()!.ours}</pre>
+                </div>
+                <div class="conflict-pane" style="border-left:1px solid var(--border);border-right:1px solid var(--border)">
+                  <div class="conflict-pane-header" style="color:var(--fg-3)">Base</div>
+                  <pre class="conflict-pane-code">{activeConflict()!.base ?? ''}</pre>
+                </div>
+                <div class="conflict-pane">
+                  <div class="conflict-pane-header" style="color:#7a5cd9">Theirs</div>
+                  <pre class="conflict-pane-code">{activeConflict()!.theirs}</pre>
+                </div>
               </div>
-            </>
-          )}
-        </Show>
-        <Show when={loading()}>
-          <div class="flex-1 flex items-center justify-center text-gray-500 text-sm">Loading…</div>
-        </Show>
+            </div>
+          </Show>
+        </div>
       </div>
-    </div>
+    </ModalFrame>
   );
 }

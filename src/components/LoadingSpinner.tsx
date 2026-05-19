@@ -20,7 +20,7 @@ export function LoadingSpinner(props: SpinnerProps): JSX.Element {
         width: size(),
         height: size(),
         'border-radius': '50%',
-        border: '2px solid var(--line)',
+        border: '2px solid var(--border-strong)',
         'border-top-color': 'var(--accent)',
         animation: 'spin 0.8s linear infinite',
         'flex-shrink': 0,

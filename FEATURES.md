@@ -1,8 +1,25 @@
 # Gitsu Features Registry
 
-**Last Updated**: 2026-05-12 | **Status**: v1.0.0 RELEASED — All Core Features Complete ✅
+**Last Updated**: 2026-05-19 | **Status**: All features wired + design conformance pass ✅
 
 This document serves as the single source of truth for all features in Gitsu. Update this file whenever you add, modify, or remove a feature.
+
+## Redesign — GitKraken-Parity Pass (2026-05)
+
+### G4 Overlays
+- ✅ G4 Overlays: ModalFrame, NewBranch, Stash, CommitDetails, RepoPicker, SemanticSearch, InteractiveRebase, AISettings, Bisect modal + Banner, PR slide-over, xterm.js terminal, ConflictResolver, SettingsPanel — 2026-05-18
+
+### G3 Working Tree
+- ✅ G3 Working tree: CodeMirror 6 diff viewer, per-hunk staging, staging panel DnD, commit composer (Conventional/Gitmoji/Freeform + AI streaming) — 2026-05-18
+
+### G2 History
+- ✅ G2 History: virtualized commit list, TypeBadge/RefChip, graph lane allocator, DnD engine, radial menu — 2026-05-18
+
+### G1 Shell
+- ✅ G1 Shell: 6-band layout, multi-repo tabs, toolbar w/tooltips, sidebar 7 sections w/collapse, statusbar — 2026-05-18
+  - Files: App.tsx, App.css, Titlebar.tsx, ActionToolbar.tsx, Sidebar.tsx, StatusBar.tsx, stores/appStore.ts, styles/tokens.css
+  - appStore.ts fully implemented: modal system, panel toggles, recentAction flash, AppSettings w/ theme/density/git identity
+  - CommitFilter.tsx rewritten as store-driven zero-props component
 
 ## Core Features
 
@@ -166,6 +183,41 @@ This document serves as the single source of truth for all features in Gitsu. Up
   - Status: ✅ Complete — `web/` directory, deploy-ready static build
 
 ## Bug Fixes & Stabilization (v1-Polish Branch)
+
+### Design Conformance + Feature Wiring Pass — 2026-05-19
+- ✅ **6 missing backend commands registered** in invoke_handler: `cmd_start_bisect`, `cmd_bisect_good`, `cmd_bisect_bad`, `cmd_abort_bisect`, `cmd_get_blame`, `cmd_semantic_search`
+- ✅ **5 modals wired** in App.tsx: `merge`, `cherry-pick`, `new-tag`, `rebase`, `add-worktree`
+- ✅ **3 new modal components** created: `MergeModal.tsx`, `CherryPickModal.tsx`, `NewTag.tsx`
+- ✅ **StashActions modal** created and wired — stash pop/apply/drop from sidebar
+- ✅ **SemanticSearch** field mismatch fixed: `subject` → `message`
+- ✅ **BisectModal** now reads returned `BisectStatus` (currentSha, remainingCount, testedCount)
+- ✅ **BisectBanner** Good/Bad/Skip buttons update state from returned status; fixed icon
+- ✅ **DnD wired** on commit rows (Graph.tsx), branch rows (Sidebar.tsx), file rows (Staging.tsx)
+- ✅ **PR panel** moved inside `app-main` with `position:absolute` — no longer covers titlebar+toolbar
+- ✅ **Terminal tab strip** redesigned: `0 4px` padding, `11.5px` font, active tab `margin-top:-1px`, terminal icon, close chevron
+- ✅ **Modal card** background corrected to `var(--bg)` (was `var(--bg-2)`)
+- ✅ **Modal close button** resized to `28×28` (was `24×24`)
+- ✅ **Modal footer** gap corrected to `10px` (was `8px`)
+- ✅ **Bisect banner** gap `12px`, progress bar background matches design, button sizes/weights corrected
+- ✅ **Bisect meta** color corrected to `var(--fg-2)` (was `var(--fg-3)`)
+
+### Foundation Rewrite — 2026-05-18
+- ✅ Design tokens renamed to match handoff (`--bg`, `--fg`, `--accent-soft`, etc.)
+- ✅ New semantic tokens: `--feat`, `--fix`, `--chore`, `--added`, `--removed`, `--row-h`, `--radius-*`, `--shadow-*`
+- ✅ New keyframe animations: `gitsu-fadein`, `gitsu-slideover`, `gitsu-pulse`, `gitsu-spin`, `gitsu-shimmer`, `gitsu-dashflow`
+- ✅ `appStore.ts`: merged settings + workspace globals + modal/toast state
+- ✅ `repoStore.ts`: rewritten with per-tab UI state (diffMode, blameOn, bisect, commitDraft, sidebarSections)
+- ✅ `dragStore.ts`: new DnD state store
+- ✅ `types.ts`: new DTO types (CommitDTO, BranchDTO, FileChangeDTO, PRDTO, HunkDTO, BlameLineDTO)
+- ✅ `@tanstack/solid-virtual` added to dependencies
+- ⚠️ WorkspaceManager operations (create/rename/delete workspace) temporarily stubbed — will be reimplemented in future task
+
+- [x] **UI Polish — Search bars consolidation + design token restyling** — May 13
+  - Removed 2 dead search bars (Sidebar "Find anything…" + ActionToolbar global search)
+  - SemanticSearch moved into collapsible "AI Search" Section in sidebar
+  - Fixed stash error on repo open: `cmd_list_stashes` was called with wrong param `repoId` instead of `repo_id`, duplicate call removed (StashPanel handles it)
+  - StashPanel, GitProfileManager, CommitFilter fully restyled with design tokens (removed Tailwind classes)
+  - Kept: GraphToolbar filter (works), SemanticSearch (works, now collapsible)
 
 - [x] **Settings Icon Fix** — Changed sun pattern to proper gear icon
   - Fixed May 12 (2621)

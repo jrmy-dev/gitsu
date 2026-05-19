@@ -62,24 +62,24 @@ export function ConfirmProvider(props: ParentProps) {
           >
             <div
               style={{
-                background: 'var(--bg-1)', border: '1px solid var(--line)',
+                background: 'var(--bg-2)', border: '1px solid var(--border-strong)',
                 'border-radius': '8px', padding: '24px', 'max-width': '380px', width: '100%',
                 'box-shadow': 'var(--shadow-pop)',
               }}
               onClick={(e) => e.stopPropagation()}
             >
-              <h3 style={{ margin: '0 0 8px', 'font-size': '14px', 'font-weight': 600, color: 'var(--fg-0)' }}>
+              <h3 style={{ margin: '0 0 8px', 'font-size': '14px', 'font-weight': 600, color: 'var(--fg)' }}>
                 {p().title}
               </h3>
-              <p style={{ margin: '0 0 20px', 'font-size': '12px', color: 'var(--fg-2)', 'line-height': '1.5' }}>
+              <p style={{ margin: '0 0 20px', 'font-size': '12px', color: 'var(--fg-3)', 'line-height': '1.5' }}>
                 {p().message}
               </p>
               <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
                 <button
                   onClick={handleCancel}
                   style={{
-                    padding: '6px 14px', background: 'var(--bg-2)', border: '1px solid var(--line)',
-                    'border-radius': '4px', color: 'var(--fg-1)', 'font-size': '12px', cursor: 'pointer',
+                    padding: '6px 14px', background: 'var(--bg-2)', border: '1px solid var(--border-strong)',
+                    'border-radius': '4px', color: 'var(--fg-2)', 'font-size': '12px', cursor: 'pointer',
                   }}
                 >
                   Cancel

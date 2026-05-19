@@ -100,22 +100,22 @@ export function PullRequestPanel(props: Props) {
 
       {/* PR Summary Generator */}
       <Show when={showSummaryGenerator()}>
-        <div style={{ padding: '8px', background: 'var(--bg-0)', 'border-bottom': '1px solid var(--line)' }}>
-          <div style={{ 'font-size': '11px', color: 'var(--fg-2)', 'margin-bottom': '6px', 'font-weight': 500 }}>Generate PR Summary</div>
+        <div style={{ padding: '8px', background: 'var(--bg)', 'border-bottom': '1px solid var(--border-strong)' }}>
+          <div style={{ 'font-size': '11px', color: 'var(--fg-3)', 'margin-bottom': '6px', 'font-weight': 500 }}>Generate PR Summary</div>
           <div style={{ display: 'flex', gap: '4px', 'margin-bottom': '6px' }}>
             <input
               type="text"
               placeholder="Base SHA"
               value={baseSha()}
               onInput={(e) => setBaseSha(e.currentTarget.value)}
-              style={{ flex: 1, 'font-size': '11px', padding: '4px 6px', background: 'var(--bg-1)', border: '1px solid var(--line)', 'border-radius': '4px', color: 'var(--fg-1)' }}
+              style={{ flex: 1, 'font-size': '11px', padding: '4px 6px', background: 'var(--bg-2)', border: '1px solid var(--border-strong)', 'border-radius': '4px', color: 'var(--fg-2)' }}
             />
             <input
               type="text"
               placeholder="Head SHA"
               value={headSha()}
               onInput={(e) => setHeadSha(e.currentTarget.value)}
-              style={{ flex: 1, 'font-size': '11px', padding: '4px 6px', background: 'var(--bg-1)', border: '1px solid var(--line)', 'border-radius': '4px', color: 'var(--fg-1)' }}
+              style={{ flex: 1, 'font-size': '11px', padding: '4px 6px', background: 'var(--bg-2)', border: '1px solid var(--border-strong)', 'border-radius': '4px', color: 'var(--fg-2)' }}
             />
           </div>
           <PRSummaryGenerator

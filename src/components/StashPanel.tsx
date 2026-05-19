@@ -17,18 +17,15 @@ export function StashPanel(props: Props) {
   const [stashMessage, setStashMessage] = createSignal('');
   const [includeUntracked, setIncludeUntracked] = createSignal(true);
   const [loading, setLoading] = createSignal(false);
+  const [collapsed, setCollapsed] = createSignal(false);
 
-  const [stashes] = createResource(
+  const [stashes, { refetch }] = createResource(
     () => ({ repoId: props.repoId, key: props.refreshKey }),
     async ({ repoId }) => {
       if (!repoId) return [];
       try {
-        const result = await invoke<StashInfo[]>('cmd_list_stashes', {
-          repo_id: repoId,
-        });
-        return result;
-      } catch (e) {
-        showToast(`Failed to load stashes: ${e}`, 'error');
+        return await invoke<StashInfo[]>('cmd_list_stashes', { repo_id: repoId });
+      } catch {
         return [];
       }
     }
@@ -38,7 +35,6 @@ export function StashPanel(props: Props) {
     const msg = stashMessage().trim() || undefined;
     const repoId = props.repoId;
     if (!repoId) return;
-
     setLoading(true);
     try {
       await invoke('cmd_stash_create', {
@@ -49,10 +45,7 @@ export function StashPanel(props: Props) {
       showToast('Stash created', 'success');
       setShowCreateModal(false);
       setStashMessage('');
-      // Reload stashes
-      setTimeout(() => {
-        // Trigger refresh via refreshKey update in parent
-      }, 100);
+      refetch();
     } catch (e) {
       showToast(`Failed to create stash: ${e}`, 'error');
     } finally {
@@ -63,14 +56,11 @@ export function StashPanel(props: Props) {
   const handlePopStash = async (index: number) => {
     const repoId = props.repoId;
     if (!repoId) return;
-
     setLoading(true);
     try {
-      await invoke('cmd_stash_pop', {
-        repo_id: repoId,
-        index,
-      });
+      await invoke('cmd_stash_pop', { repo_id: repoId, index });
       showToast('Stash popped', 'success');
+      refetch();
     } catch (e) {
       showToast(`Failed to pop stash: ${e}`, 'error');
     } finally {
@@ -81,14 +71,11 @@ export function StashPanel(props: Props) {
   const handleApplyStash = async (index: number) => {
     const repoId = props.repoId;
     if (!repoId) return;
-
     setLoading(true);
     try {
-      await invoke('cmd_stash_apply', {
-        repo_id: repoId,
-        index,
-      });
+      await invoke('cmd_stash_apply', { repo_id: repoId, index });
       showToast('Stash applied', 'success');
+      refetch();
     } catch (e) {
       showToast(`Failed to apply stash: ${e}`, 'error');
     } finally {
@@ -99,16 +86,12 @@ export function StashPanel(props: Props) {
   const handleDropStash = async (index: number) => {
     const repoId = props.repoId;
     if (!repoId) return;
-
     if (!confirm(`Delete stash ${index}?`)) return;
-
     setLoading(true);
     try {
-      await invoke('cmd_stash_drop', {
-        repo_id: repoId,
-        index,
-      });
+      await invoke('cmd_stash_drop', { repo_id: repoId, index });
       showToast('Stash dropped', 'success');
+      refetch();
     } catch (e) {
       showToast(`Failed to drop stash: ${e}`, 'error');
     } finally {
@@ -117,101 +100,121 @@ export function StashPanel(props: Props) {
   };
 
   return (
-    <div class="flex flex-col h-full bg-gray-900 border-r border-gray-700">
-      {/* Header */}
-      <div class="flex items-center justify-between px-3 py-2 border-b border-gray-700 bg-gray-800">
-        <span class="text-xs font-bold text-gray-300 uppercase tracking-wider">Stashes</span>
+    <div class={`sb-section${collapsed() ? ' collapsed' : ''}`}>
+      <div class="head" onClick={() => setCollapsed(c => !c)}>
+        <span class="chev">
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
+            <path d="M2 3.5l3 3 3-3" stroke="currentColor" stroke-width="1.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span>Stashes</span>
+        <Show when={(stashes()?.length ?? 0) > 0}>
+          <span class="count">{stashes()!.length}</span>
+        </Show>
         <button
-          onClick={() => setShowCreateModal(!showCreateModal())}
+          class="icon-btn-sm"
+          title="Create stash"
           disabled={!props.repoId}
-          class="px-2 py-1 text-xs bg-green-600 hover:bg-green-700 disabled:bg-gray-600 text-white rounded"
-          title="Create new stash"
+          style={{ "margin-left": 'auto', "flex-shrink": 0 }}
+          onClick={(e) => { e.stopPropagation(); setShowCreateModal(s => !s); }}
         >
-          +
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+            <path d="M5 2v6M2 5h6"/>
+          </svg>
         </button>
       </div>
 
-      {/* Create Stash Modal */}
-      <Show when={showCreateModal()}>
-        <div class="p-3 border-b border-gray-700 bg-gray-800 space-y-2">
-          <input
-            type="text"
-            value={stashMessage()}
-            onInput={(e) => setStashMessage(e.currentTarget.value)}
-            placeholder="Stash message (optional)"
-            class="w-full text-xs bg-gray-900 border border-gray-600 rounded px-2 py-1 text-white placeholder-gray-500"
-          />
-          <label class="flex items-center gap-2 text-xs text-gray-300">
+      <div class="body">
+        <Show when={showCreateModal()}>
+          <div style={{ padding: '8px', 'border-bottom': '1px solid var(--border-strong)', display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
             <input
-              type="checkbox"
-              checked={includeUntracked()}
-              onChange={(e) => setIncludeUntracked(e.currentTarget.checked)}
-              class="w-3 h-3"
+              type="text"
+              value={stashMessage()}
+              onInput={(e) => setStashMessage(e.currentTarget.value)}
+              placeholder="Message (optional)"
+              style={{ background: 'var(--bg-2)', border: '1px solid var(--border-strong)', 'border-radius': '4px', padding: '4px 8px', color: 'var(--fg)', 'font-size': '11px', width: '100%' }}
             />
-            Include untracked files
-          </label>
-          <div class="flex gap-2">
-            <button
-              onClick={handleCreateStash}
-              disabled={loading()}
-              class="flex-1 py-1 bg-green-600 hover:bg-green-700 disabled:bg-gray-600 text-white text-xs rounded"
-            >
-              {loading() ? 'Creating...' : 'Create'}
-            </button>
-            <button
-              onClick={() => setShowCreateModal(false)}
-              class="flex-1 py-1 bg-gray-700 hover:bg-gray-600 text-white text-xs rounded"
-            >
-              Cancel
-            </button>
+            <label style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'font-size': '11px', color: 'var(--fg-3)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={includeUntracked()}
+                onChange={(e) => setIncludeUntracked(e.currentTarget.checked)}
+              />
+              Include untracked
+            </label>
+            <div style={{ display: 'flex', gap: '6px' }}>
+              <button
+                class="btn sm primary"
+                onClick={handleCreateStash}
+                disabled={loading()}
+                style={{ flex: 1 }}
+              >
+                {loading() ? 'Creating…' : 'Create'}
+              </button>
+              <button
+                class="btn sm"
+                onClick={() => setShowCreateModal(false)}
+                style={{ flex: 1 }}
+              >
+                Cancel
+              </button>
+            </div>
           </div>
-        </div>
-      </Show>
+        </Show>
 
-      {/* Stash List */}
-      <div class="flex-1 overflow-auto">
-        <Show when={stashes() && stashes()!.length > 0} fallback={
-          <div class="p-3 text-xs text-gray-500 text-center">
+        <Show when={!stashes.loading && (stashes()?.length ?? 0) === 0}>
+          <div style={{ padding: '8px 12px', 'font-size': '11px', color: 'var(--fg-4)' }}>
             {props.repoId ? 'No stashes' : 'Open a repository'}
           </div>
-        }>
-          <For each={stashes()}>
-            {(stash) => (
-              <div class="px-3 py-2 border-b border-gray-800 hover:bg-gray-800 transition">
-                <div class="flex items-center justify-between gap-2 mb-1">
-                  <span class="text-xs font-mono text-gray-400">stash@{'{' + stash.index + '}'}</span>
-                  <div class="flex gap-1">
-                    <button
-                      onClick={() => handleApplyStash(stash.index)}
-                      disabled={loading()}
-                      class="px-2 py-0.5 text-xs bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white rounded"
-                      title="Apply (keep stash)"
-                    >
-                      Apply
-                    </button>
-                    <button
-                      onClick={() => handlePopStash(stash.index)}
-                      disabled={loading()}
-                      class="px-2 py-0.5 text-xs bg-green-700 hover:bg-green-600 disabled:opacity-50 text-white rounded"
-                      title="Pop (apply and delete)"
-                    >
-                      Pop
-                    </button>
-                    <button
-                      onClick={() => handleDropStash(stash.index)}
-                      disabled={loading()}
-                      class="px-2 py-0.5 text-xs bg-red-700 hover:bg-red-600 disabled:opacity-50 text-white rounded"
-                      title="Delete"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                </div>
-                <p class="text-xs text-gray-300 truncate">{stash.message}</p>
-              </div>
-            )}
-          </For>
         </Show>
+
+        <For each={stashes()}>
+          {(stash) => (
+            <div class="sb-item" style={{ 'flex-direction': 'column', 'align-items': 'flex-start', gap: '4px', padding: '6px 10px' }}>
+              <div style={{ display: 'flex', 'align-items': 'center', width: '100%', gap: '4px' }}>
+                <span style={{ 'font-family': 'var(--font-mono)', 'font-size': '10px', color: 'var(--fg-4)', flex: 1, overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
+                  stash@{'{' + stash.index + '}'}
+                </span>
+                <button
+                  class="icon-btn-sm"
+                  title="Apply (keep stash)"
+                  disabled={loading()}
+                  onClick={() => handleApplyStash(stash.index)}
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 8h8M9 5l3 3-3 3"/>
+                  </svg>
+                </button>
+                <button
+                  class="icon-btn-sm"
+                  title="Pop (apply + delete)"
+                  disabled={loading()}
+                  onClick={() => handlePopStash(stash.index)}
+                  style={{ color: 'var(--ok)' }}
+                >
+                  <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 3v7M5 7l3 3 3-3"/><path d="M4 13h8"/>
+                  </svg>
+                </button>
+                <button
+                  class="icon-btn-sm"
+                  title="Drop stash"
+                  disabled={loading()}
+                  onClick={() => handleDropStash(stash.index)}
+                  style={{ color: 'var(--rem)' }}
+                >
+                  <svg width="10" height="10" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                    <path d="M4 4l8 8M12 4l-8 8"/>
+                  </svg>
+                </button>
+              </div>
+              <span style={{ 'font-size': '11px', color: 'var(--fg-2)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', width: '100%' }}>
+                {stash.message}
+              </span>
+            </div>
+          )}
+        </For>
       </div>
     </div>
   );

@@ -103,11 +103,11 @@ export function BisectUI(props: BisectUIProps): JSX.Element {
   return (
     <div style={{
       padding: '16px',
-      background: 'var(--bg-1)',
+      background: 'var(--bg-2)',
       'border-radius': '8px',
-      'border': '1px solid var(--line)',
+      'border': '1px solid var(--border-strong)',
     }}>
-      <h3 style={{ margin: '0 0 12px 0', 'font-size': '14px', color: 'var(--fg-0)' }}>
+      <h3 style={{ margin: '0 0 12px 0', 'font-size': '14px', color: 'var(--fg)' }}>
         Binary Search for Bad Commit
       </h3>
 
@@ -128,11 +128,11 @@ export function BisectUI(props: BisectUIProps): JSX.Element {
         <div>
           <div style={{
             padding: '12px',
-            background: 'var(--bg-0)',
+            background: 'var(--bg)',
             'border-radius': '4px',
             'margin-bottom': '12px',
           }}>
-            <div style={{ 'font-size': '12px', color: 'var(--fg-2)', 'margin-bottom': '8px' }}>
+            <div style={{ 'font-size': '12px', color: 'var(--fg-3)', 'margin-bottom': '8px' }}>
               Current Commit:
             </div>
             <code style={{
@@ -143,7 +143,7 @@ export function BisectUI(props: BisectUIProps): JSX.Element {
             }}>
               {status()!.current_sha.slice(0, 12)}
             </code>
-            <div style={{ 'font-size': '11px', color: 'var(--fg-3)', 'margin-top': '8px' }}>
+            <div style={{ 'font-size': '11px', color: 'var(--fg-4)', 'margin-top': '8px' }}>
               Remaining commits: {status()!.remaining_count}
             </div>
           </div>
@@ -208,10 +208,10 @@ export function BisectUI(props: BisectUIProps): JSX.Element {
             style={{
               'font-size': '12px',
               padding: '8px',
-              background: 'var(--bg-0)',
-              border: '1px solid var(--line)',
+              background: 'var(--bg)',
+              border: '1px solid var(--border-strong)',
               'border-radius': '4px',
-              color: 'var(--fg-1)',
+              color: 'var(--fg-2)',
               'font-family': 'var(--font-mono)',
             }}
           />
@@ -223,10 +223,10 @@ export function BisectUI(props: BisectUIProps): JSX.Element {
             style={{
               'font-size': '12px',
               padding: '8px',
-              background: 'var(--bg-0)',
-              border: '1px solid var(--line)',
+              background: 'var(--bg)',
+              border: '1px solid var(--border-strong)',
               'border-radius': '4px',
-              color: 'var(--fg-1)',
+              color: 'var(--fg-2)',
               'font-family': 'var(--font-mono)',
             }}
           />

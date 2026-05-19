@@ -60,22 +60,15 @@ export function SemanticSearch(props: SemanticSearchProps): JSX.Element {
   const getScoreColor = (score: number): string => {
     if (score > 0.7) return 'var(--add)';
     if (score > 0.4) return 'var(--accent)';
-    return 'var(--fg-2)';
+    return 'var(--fg-3)';
   };
 
   return (
     <div style={{
       display: 'flex',
       'flex-direction': 'column',
-      gap: '12px',
-      padding: '12px',
-      background: 'var(--bg-1)',
-      'border-radius': '8px',
+      gap: '8px',
     }}>
-      <h3 style={{ margin: '0 0 8px 0', 'font-size': '13px', color: 'var(--fg-0)', 'font-weight': 600 }}>
-        🔍 Semantic Search
-      </h3>
-
       <div style={{ display: 'flex', gap: '6px' }}>
         <input
           type="text"
@@ -89,10 +82,10 @@ export function SemanticSearch(props: SemanticSearchProps): JSX.Element {
             flex: 1,
             'font-size': '12px',
             padding: '8px',
-            background: 'var(--bg-0)',
-            border: '1px solid var(--line)',
+            background: 'var(--bg)',
+            border: '1px solid var(--border-strong)',
             'border-radius': '4px',
-            color: 'var(--fg-1)',
+            color: 'var(--fg-2)',
           }}
         />
         <button
@@ -117,7 +110,7 @@ export function SemanticSearch(props: SemanticSearchProps): JSX.Element {
       </Show>
 
       <Show when={searched() && results().length > 0}>
-        <div style={{ 'font-size': '11px', color: 'var(--fg-3)', 'margin-bottom': '4px' }}>
+        <div style={{ 'font-size': '11px', color: 'var(--fg-4)', 'margin-bottom': '4px' }}>
           Found {results().length} matching commit{results().length !== 1 ? 's' : ''}
         </div>
       </Show>
@@ -134,7 +127,7 @@ export function SemanticSearch(props: SemanticSearchProps): JSX.Element {
             <div
               style={{
                 padding: '8px',
-                background: 'var(--bg-0)',
+                background: 'var(--bg)',
                 'border-left': `3px solid ${getScoreColor(result.similarity_score)}`,
                 'border-radius': '4px',
                 cursor: 'pointer',
@@ -144,7 +137,7 @@ export function SemanticSearch(props: SemanticSearchProps): JSX.Element {
                 (e.currentTarget as HTMLElement).style.background = 'var(--bg-2)';
               }}
               onMouseLeave={(e) => {
-                (e.currentTarget as HTMLElement).style.background = 'var(--bg-0)';
+                (e.currentTarget as HTMLElement).style.background = 'var(--bg)';
               }}
               onClick={() => props.onSelectCommit?.(result.sha)}
             >
@@ -167,7 +160,7 @@ export function SemanticSearch(props: SemanticSearchProps): JSX.Element {
               <p style={{
                 margin: '0 0 4px 0',
                 'font-size': '11px',
-                color: 'var(--fg-1)',
+                color: 'var(--fg-2)',
                 'line-height': 1.3,
               }}>
                 {result.message}
@@ -176,7 +169,7 @@ export function SemanticSearch(props: SemanticSearchProps): JSX.Element {
                 display: 'flex',
                 'justify-content': 'space-between',
                 'font-size': '10px',
-                color: 'var(--fg-3)',
+                color: 'var(--fg-4)',
               }}>
                 <span>{result.author}</span>
                 <span>{formatDate(result.date)}</span>
@@ -184,7 +177,7 @@ export function SemanticSearch(props: SemanticSearchProps): JSX.Element {
               <Show when={result.reason}>
                 <div style={{
                   'font-size': '10px',
-                  color: 'var(--fg-2)',
+                  color: 'var(--fg-3)',
                   'margin-top': '4px',
                   'font-style': 'italic',
                 }}>
