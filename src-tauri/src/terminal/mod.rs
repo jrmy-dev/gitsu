@@ -5,8 +5,8 @@ use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
 
 pub struct TerminalSession {
-    pub id: String,
-    pub cwd: String,
+    #[allow(dead_code)] pub id: String,
+    #[allow(dead_code)] pub cwd: String,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
 }

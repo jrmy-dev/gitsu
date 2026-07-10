@@ -42,24 +42,24 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
     props.onClose();
   };
 
-  const revert = () => run(() => invoke('cmd_revert', { repoId: props.repoId, sha: props.commit.sha }));
+  const revert = () => run(() => invoke('cmd_revert', { repoId: props.repoId, commitSha: props.commit.sha }));
 
-  const cherryPick = () => run(() => invoke('cmd_cherry_pick', { repoId: props.repoId, sha: props.commit.sha }));
+  const cherryPick = () => run(() => invoke('cmd_cherry_pick', { repoId: props.repoId, commitSha: props.commit.sha }));
 
   const resetSoft = () => {
     if (!confirm(`Soft reset to ${props.commit.sha.slice(0, 7)}? (keeps changes staged)`)) return Promise.resolve();
-    return run(() => invoke('cmd_reset', { repoId: props.repoId, sha: props.commit.sha, mode: 'soft' }));
+    return run(() => invoke('cmd_reset', { repoId: props.repoId, toSha: props.commit.sha, mode: 'soft' }));
   };
 
   const resetHard = () => {
     if (!confirm(`Hard reset to ${props.commit.sha.slice(0, 7)}? (DISCARDS all changes!)`)) return Promise.resolve();
-    return run(() => invoke('cmd_reset', { repoId: props.repoId, sha: props.commit.sha, mode: 'hard' }));
+    return run(() => invoke('cmd_reset', { repoId: props.repoId, toSha: props.commit.sha, mode: 'hard' }));
   };
 
   const createBranch = () => {
     const name = prompt('New branch name:');
     if (!name?.trim()) return Promise.resolve();
-    return run(() => invoke('cmd_create_branch', { repoId: props.repoId, name: name.trim(), startPoint: props.commit.sha }));
+    return run(() => invoke('cmd_create_branch', { repoId: props.repoId, name: name.trim(), fromSha: props.commit.sha }));
   };
 
   const createTag = () => {

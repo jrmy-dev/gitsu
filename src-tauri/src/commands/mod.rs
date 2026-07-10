@@ -471,12 +471,12 @@ pub async fn cmd_reset(state: tauri::State<'_, crate::AppState>, repo_id: String
 }
 
 #[tauri::command]
-pub async fn cmd_stash_create(state: tauri::State<'_, crate::AppState>, repo_id: String, message: Option<String>, include_untracked: bool) -> Result<(), String> {
+pub async fn cmd_stash_create(state: tauri::State<'_, crate::AppState>, repo_id: String, message: Option<String>, include_untracked: bool, keep_index: Option<bool>) -> Result<(), String> {
     let repo_path = {
         let manager = state.repo_manager.lock().unwrap();
         manager.get_repo(&repo_id)?.path.clone()
     };
-    GitEngine::stash_create(&repo_path, message.as_deref(), include_untracked).map_err(|e| e.to_string())
+    GitEngine::stash_create(&repo_path, message.as_deref(), include_untracked, keep_index.unwrap_or(false)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

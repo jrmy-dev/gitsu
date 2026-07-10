@@ -11,10 +11,12 @@ pub struct SemanticSearchResult {
     pub reason: String,
 }
 
+#[allow(dead_code)]
 pub struct EmbeddingsCache {
     embeddings: HashMap<String, Vec<f32>>,
 }
 
+#[allow(dead_code)]
 impl EmbeddingsCache {
     pub fn new() -> Self {
         EmbeddingsCache {
@@ -89,7 +91,7 @@ pub fn semantic_search(
     let mut results: Vec<(usize, f32, String)> = commits
         .iter()
         .enumerate()
-        .map(|(idx, (sha, message, author, _date))| {
+        .map(|(idx, (sha, message, _author, _date))| {
             let message_embedding = simple_embedding(message);
             let similarity = cosine_similarity(&query_embedding, &message_embedding);
 

@@ -130,6 +130,7 @@ impl GitEngine {
         Ok(oid.to_string())
     }
 
+    #[allow(dead_code)]
     pub fn resolve_rebase_conflict(repo_path: &str, path: &str, strategy: ConflictStrategy) -> GitResult<()> {
         Self::resolve_conflict(repo_path, path, strategy)
     }

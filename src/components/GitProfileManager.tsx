@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { GitProfile } from '../types';
 
 interface Props {
-  repoPath: string;
+  repoId: string;
 }
 
 function newProfile(): GitProfile {
@@ -56,7 +56,7 @@ export function GitProfileManager(props: Props) {
   const apply = async (id: string) => {
     setApplying(id);
     try {
-      await invoke('cmd_apply_profile', { repoPath: props.repoPath, profileId: id });
+      await invoke('cmd_apply_profile', { repoId: props.repoId, profileId: id });
     } finally {
       setApplying(null);
     }

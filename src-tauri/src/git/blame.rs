@@ -19,7 +19,7 @@ pub fn get_blame(
     let repo = Repository::open(repo_path).map_err(|e| e.to_string())?;
 
     // Get the commit object
-    let commit = if let Some(sha_str) = sha {
+    let _commit = if let Some(sha_str) = sha {
         repo.find_commit(git2::Oid::from_str(sha_str).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?
     } else {

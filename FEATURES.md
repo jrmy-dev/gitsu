@@ -184,6 +184,35 @@ This document serves as the single source of truth for all features in Gitsu. Up
 
 ## Bug Fixes & Stabilization (v1-Polish Branch)
 
+### Graph Lane Allocator Rewrite (GitKraken Parity) — 2026-07-10
+- ✅ **Main branch stays straight**: commits now land on the SMALLEST lane waiting for them; side branches no longer steal the shared ancestor's lane (main used to jump lanes)
+- ✅ **Multi-waiter model**: several lanes can wait on the same sha; branches run as parallel verticals until the ancestor's row, then curve into its dot (join edges)
+- ✅ **No more interrupted lanes**: old "converge" arcs clipped pass-through lane verticals mid-row, leaving gaps and kinks — pass-through lanes are now always full height
+- ✅ **Branch tips start at the dot** instead of hanging from the row top (incl. WIP/stash rows)
+- ✅ Validated on synthetic branched history + full repo history via allocator simulation
+
+### Graph Fluidity & Visual Polish — 2026-07-10
+- ✅ **O(n²) render fixed**: `displayCommits`/`laidOutMap`/`totalLanes` were plain functions re-filtering and rebuilding a Map on every virtual-row render — now `createMemo`
+- ✅ **Hover repaint cost removed**: `filter: brightness + drop-shadow` on the SVG rail forced per-row repaints while scrolling — dropped (selection ring already drawn in GraphRail)
+- ✅ **Column alignment**: author/SHA/time were `auto`-sized per row (each row is its own grid) so columns drifted — fixed widths `140px 76px 64px` on header + rows, author name ellipsized
+- ✅ **Filter-mode header**: header grid kept the graph column while the element was hidden — columns shifted one track; `.filtered` variant added
+- ✅ **Density setting respected**: graph hardcoded 32px rows, ignoring compact/regular/comfy (`--row-h`) — row height now reactive, virtualizer re-measures on change
+- ✅ **Rail legibility**: lane lines and merge arcs 1.5px → 2px (GitKraken parity)
+- ✅ **WIP ring spin**: dashed ring rotated around SVG origin instead of the dot — `transform-origin` fixed
+
+### Frontend/Backend Command Signature Audit — 2026-07-10
+- ✅ **StashPanel** fully broken (snake_case args): `repo_id`/`include_untracked` → `repoId`/`includeUntracked` on list/create/pop/apply/drop
+- ✅ **PullRequestPanel** PR list broken: `repo_owner`/`repo_name` → `repoOwner`/`repoName`
+- ✅ **CommitContextMenu** revert/cherry-pick/reset/create-branch broken: `sha` → `commitSha`/`toSha`, `startPoint` → `fromSha`
+- ✅ **GitProfileManager** apply-profile broken: passed `repoPath`, backend wants `repoId` (prop + SettingsPanel call site updated)
+- ✅ **NewBranch modal** checkout checkbox was inert — now chains `cmd_checkout` after branch creation
+- ✅ **Stash modal** keepIndex checkbox was inert — backend `cmd_stash_create` now accepts `keep_index` (git2 `StashFlags::KEEP_INDEX`)
+- ✅ **tsconfig.json** scoped to `src/` — `tsc` no longer chokes on the separate `web/` landing page
+- ✅ **cargo test compile fix**: `layout.rs` test helper missed the `refs` field added to `CommitInfo` on 2026-05-19 — suite (52 tests) green again
+- ✅ **Window controls**: `core:window:allow-minimize/toggle-maximize/close` capabilities added — titlebar buttons work again
+- ✅ **Clone flow**: RepoPicker now opens the cloned repo and surfaces errors as toasts (was fire-and-forget)
+- ✅ **Titlebar a11y**: tab close was a `<button>` nested inside a `<button>` (invalid HTML) — now a keyboard-accessible `<span role="button">`
+
 ### Design Conformance + Feature Wiring Pass — 2026-05-19
 - ✅ **6 missing backend commands registered** in invoke_handler: `cmd_start_bisect`, `cmd_bisect_good`, `cmd_bisect_bad`, `cmd_abort_bisect`, `cmd_get_blame`, `cmd_semantic_search`
 - ✅ **5 modals wired** in App.tsx: `merge`, `cherry-pick`, `new-tag`, `rebase`, `add-worktree`

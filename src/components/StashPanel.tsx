@@ -24,7 +24,7 @@ export function StashPanel(props: Props) {
     async ({ repoId }) => {
       if (!repoId) return [];
       try {
-        return await invoke<StashInfo[]>('cmd_list_stashes', { repo_id: repoId });
+        return await invoke<StashInfo[]>('cmd_list_stashes', { repoId });
       } catch {
         return [];
       }
@@ -38,9 +38,9 @@ export function StashPanel(props: Props) {
     setLoading(true);
     try {
       await invoke('cmd_stash_create', {
-        repo_id: repoId,
+        repoId,
         message: msg,
-        include_untracked: includeUntracked(),
+        includeUntracked: includeUntracked(),
       });
       showToast('Stash created', 'success');
       setShowCreateModal(false);
@@ -58,7 +58,7 @@ export function StashPanel(props: Props) {
     if (!repoId) return;
     setLoading(true);
     try {
-      await invoke('cmd_stash_pop', { repo_id: repoId, index });
+      await invoke('cmd_stash_pop', { repoId, index });
       showToast('Stash popped', 'success');
       refetch();
     } catch (e) {
@@ -73,7 +73,7 @@ export function StashPanel(props: Props) {
     if (!repoId) return;
     setLoading(true);
     try {
-      await invoke('cmd_stash_apply', { repo_id: repoId, index });
+      await invoke('cmd_stash_apply', { repoId, index });
       showToast('Stash applied', 'success');
       refetch();
     } catch (e) {
@@ -89,7 +89,7 @@ export function StashPanel(props: Props) {
     if (!confirm(`Delete stash ${index}?`)) return;
     setLoading(true);
     try {
-      await invoke('cmd_stash_drop', { repo_id: repoId, index });
+      await invoke('cmd_stash_drop', { repoId, index });
       showToast('Stash dropped', 'success');
       refetch();
     } catch (e) {

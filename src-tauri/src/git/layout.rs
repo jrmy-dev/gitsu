@@ -78,6 +78,7 @@ mod tests {
             date: 0,
             message: sha.to_string(),
             message_short: sha.to_string(),
+            refs: Vec::new(),
         }
     }
 

@@ -3,6 +3,7 @@ use super::types::*;
 #[allow(dead_code)]
 pub struct RepoCache;
 
+#[allow(dead_code)]
 impl RepoCache {
     pub fn new() -> Self {
         RepoCache

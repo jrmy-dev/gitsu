@@ -32,8 +32,8 @@ export function PullRequestPanel(props: Props) {
       try {
         const result = await invoke<PR[]>('cmd_list_prs', {
           provider: 'GitHub',
-          repo_owner: owner,
-          repo_name: name,
+          repoOwner: owner,
+          repoName: name,
         });
         return result;
       } catch (e) {

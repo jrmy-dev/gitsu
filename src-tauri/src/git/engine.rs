@@ -767,15 +767,18 @@ impl GitEngine {
         repo_path: &str,
         message: Option<&str>,
         include_untracked: bool,
+        keep_index: bool,
     ) -> GitResult<()> {
         let mut repo = Repository::open(repo_path)?;
         let sig = repo.signature()?;
         let msg = message.unwrap_or("WIP stash");
-        let flags = if include_untracked {
-            git2::StashFlags::INCLUDE_UNTRACKED
-        } else {
-            git2::StashFlags::DEFAULT
-        };
+        let mut flags = git2::StashFlags::DEFAULT;
+        if include_untracked {
+            flags |= git2::StashFlags::INCLUDE_UNTRACKED;
+        }
+        if keep_index {
+            flags |= git2::StashFlags::KEEP_INDEX;
+        }
         repo.stash_save(&sig, msg, Some(flags))?;
         Ok(())
     }
@@ -1556,7 +1559,7 @@ mod tests {
 
         // Modify file and stash
         std::fs::write(format!("{}/a.txt", path), "modified").unwrap();
-        GitEngine::stash_create(&path, Some("test stash"), false).unwrap();
+        GitEngine::stash_create(&path, Some("test stash"), false, false).unwrap();
 
         // Workdir should be clean (restored to original)
         let content = std::fs::read_to_string(format!("{}/a.txt", path)).unwrap();

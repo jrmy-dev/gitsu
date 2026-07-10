@@ -10,11 +10,11 @@ export function NewBranch() {
 
   async function create() {
     if (!name()) return;
-    await invoke('cmd_create_branch', {
-      repoId: getActiveRepo()?.id,
-      name: name(),
-      checkout: checkout(),
-    });
+    const repoId = getActiveRepo()?.id;
+    await invoke('cmd_create_branch', { repoId, name: name() });
+    if (checkout()) {
+      await invoke('cmd_checkout', { repoId, refName: name() });
+    }
     closeModal();
   }
 

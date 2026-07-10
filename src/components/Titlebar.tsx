@@ -31,11 +31,14 @@ export function Titlebar(): JSX.Element {
                 classList={{ dirty: repo.is_dirty }}
               />
               <span class="repo-tab-name">{repo.name}</span>
-              <button
+              <span
                 class="repo-tab-close"
+                role="button"
+                tabIndex={0}
                 onClick={(e) => { e.stopPropagation(); closeRepo(repo.id); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); closeRepo(repo.id); } }}
                 aria-label="Close tab"
-              >×</button>
+              >×</span>
             </button>
           )}
         </For>

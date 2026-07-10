@@ -155,7 +155,7 @@ export function SettingsPanel() {
             <div style="display:flex;flex-direction:column;gap:20px;padding-top:8px">
               <ProviderSettings />
               <div style="border-top:1px solid var(--border);padding-top:16px">
-                <GitProfileManager repoPath={getActiveRepo()?.path ?? ''} />
+                <GitProfileManager repoId={getActiveRepo()?.id ?? ''} />
               </div>
             </div>
           </Show>

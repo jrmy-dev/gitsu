@@ -80,7 +80,15 @@ export function RepoPicker(props: { onClose?: () => void; onOpen?: (path: string
           <button
             class="btn-secondary"
             disabled={!cloneUrl()}
-            onClick={() => invoke('cmd_clone', { url: cloneUrl() })}
+            onClick={async () => {
+              try {
+                const repo = await invoke<any>('cmd_clone', { url: cloneUrl() });
+                if (repo?.path) { await openRepo(repo.path).catch(() => {}); }
+                closeModal();
+              } catch (e: any) {
+                showToast(e?.message ?? 'Clone failed', 'error');
+              }
+            }}
           >Clone</button>
         </div>
 

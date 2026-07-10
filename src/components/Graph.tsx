@@ -1,8 +1,8 @@
 import { createVirtualizer } from '@tanstack/solid-virtual';
-import { createSignal, createEffect, For, Show, onCleanup } from 'solid-js';
+import { createSignal, createEffect, createMemo, For, Show, onCleanup } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { selectedCommitSha, setSelectedCommitSha, commitFilter, commitScope, setCommitCount } from '../stores/repoStore';
-import { openModal } from '../stores/appStore';
+import { openModal, appSettings } from '../stores/appStore';
 import type { CommitInfo, RefLabel, StashInfo } from '../types';
 import { TypeBadge } from './primitives';
 import { useDraggable, registerDropTarget } from '../dnd';
@@ -13,10 +13,14 @@ import { CommitContextMenu } from './CommitContextMenu';
 
 const LANE_COLORS = ['#d97757','#7a5cd9','#3b82f6','#2b9e5c','#c93e3e','#b07d2e','#2b7a7a','#9b59b6','#e67e22'];
 
-interface MergeEdge {
-  fromLane: number;
-  toLane:   number;
-  kind:     'diverge' | 'converge'; // diverge = branch out below, converge = branch in from above
+interface ParentEdge {
+  toLane: number; // existing/new lane a parent lives on — curve from dot DOWN into it
+  color:  string;
+}
+
+interface JoinEdge {
+  fromLane: number; // lane of a branch ending at this commit — curve from top INTO the dot
+  color:    string;
 }
 
 interface RowLayout {
@@ -24,76 +28,73 @@ interface RowLayout {
   lane:            number;
   color:           string;
   isMerge:         boolean;
-  hasContinuation: boolean; // own lane has a parent assigned below
-  activeLanes:     Array<{ lane: number; color: string }>;
-  convergingLanes: number[]; // these lanes only draw their LOWER half (arc handles upper)
-  mergeEdges:      MergeEdge[];
+  isTip:           boolean;  // no lane above was waiting for this commit — line starts at the dot
+  hasContinuation: boolean;  // own lane keeps going below (first parent promised there)
+  activeLanes:     Array<{ lane: number; color: string }>; // pass-through lanes (full height)
+  joinEdges:       JoinEdge[];
+  parentEdges:     ParentEdge[];
 }
 
+const laneColor = (lane: number) => LANE_COLORS[lane % LANE_COLORS.length];
+
+// GitKraken-style lane allocation. Multiple lanes may wait on the same sha
+// (several branches sharing an ancestor); the commit lands on the SMALLEST
+// waiting lane — keeping main straight — and every other waiting lane draws
+// a join curve into the dot at THIS row.
 function allocateLanes(commits: Array<{ sha: string; parents: string[] }>): RowLayout[] {
-  const laneAlloc = new Map<number, string>(); // lane → sha expected there
-  const shaToLane = new Map<string, number>();
+  const laneAlloc = new Map<number, string>(); // lane → sha it is waiting for
   const result: RowLayout[] = [];
 
-  for (const commit of commits) {
-    let lane = shaToLane.get(commit.sha);
-    if (lane === undefined) {
-      lane = 0;
-      while (laneAlloc.has(lane)) lane++;
-    }
+  const freeLane = () => { let l = 0; while (laneAlloc.has(l)) l++; return l; };
 
-    // Snapshot active lanes before freeing this commit's slot
+  for (const commit of commits) {
+    const waiting: number[] = [];
+    for (const [l, sha] of laneAlloc.entries()) if (sha === commit.sha) waiting.push(l);
+    waiting.sort((a, b) => a - b);
+
+    const isTip = waiting.length === 0;
+    const lane  = isTip ? freeLane() : waiting[0];
+
+    const joinEdges: JoinEdge[] = waiting.slice(1).map(l => ({ fromLane: l, color: laneColor(l) }));
+    for (const l of waiting) laneAlloc.delete(l);
+
+    // Pass-through lanes: still waiting for someone further down
     const activeLanes: Array<{ lane: number; color: string }> = [];
-    for (const [l] of laneAlloc.entries()) {
-      activeLanes.push({ lane: l, color: LANE_COLORS[l % LANE_COLORS.length] });
-    }
-    if (!activeLanes.find(al => al.lane === lane)) {
-      activeLanes.push({ lane, color: LANE_COLORS[lane % LANE_COLORS.length] });
-    }
+    for (const [l] of laneAlloc.entries()) activeLanes.push({ lane: l, color: laneColor(l) });
     activeLanes.sort((a, b) => a.lane - b.lane);
 
-    laneAlloc.delete(lane);
-    shaToLane.delete(commit.sha);
-
-    const mergeEdges:      MergeEdge[] = [];
-    const convergingLanes: number[]    = [];
-    let   hasContinuation              = false;
+    const parentEdges: ParentEdge[] = [];
+    let   hasContinuation           = false;
 
     for (let pi = 0; pi < commit.parents.length; pi++) {
       const pSha = commit.parents[pi];
+      const promisedAt = [...laneAlloc.entries()].find(([, s]) => s === pSha)?.[0];
 
-      if (shaToLane.has(pSha)) {
-        // Parent already tracked on another lane — draw convergence arc
-        const pLane = shaToLane.get(pSha)!;
-        if (pLane !== lane) {
-          mergeEdges.push({ fromLane: pLane, toLane: lane, kind: 'converge' });
-          convergingLanes.push(pLane);
-        }
-        continue;
-      }
-
-      let pLane: number;
       if (pi === 0) {
-        pLane = lane;           // first parent continues straight down
+        // First parent: own lane continues straight down until the parent's row
+        // (even if another lane already waits for it — they join at that row).
+        laneAlloc.set(lane, pSha);
         hasContinuation = true;
+      } else if (promisedAt !== undefined) {
+        // Merged-in parent already has a lane — curve into it at this row
+        parentEdges.push({ toLane: promisedAt, color: laneColor(promisedAt) });
       } else {
-        pLane = 0;
-        while (laneAlloc.has(pLane)) pLane++;
-        mergeEdges.push({ fromLane: lane, toLane: pLane, kind: 'diverge' });
+        const pLane = freeLane();
+        laneAlloc.set(pLane, pSha);
+        parentEdges.push({ toLane: pLane, color: laneColor(pLane) });
       }
-      laneAlloc.set(pLane, pSha);
-      shaToLane.set(pSha, pLane);
     }
 
     result.push({
       sha:  commit.sha,
       lane,
-      color:           LANE_COLORS[lane % LANE_COLORS.length],
+      color:           laneColor(lane),
       isMerge:         commit.parents.length >= 2,
+      isTip,
       hasContinuation,
       activeLanes,
-      convergingLanes,
-      mergeEdges,
+      joinEdges,
+      parentEdges,
     });
   }
 
@@ -102,7 +103,7 @@ function allocateLanes(commits: Array<{ sha: string; parents: string[] }>): RowL
 
 // ── Graph component ───────────────────────────────────────────────────────────
 
-const ROW_H = 32;
+const DENSITY_ROW_H = { compact: 22, regular: 26, comfy: 32 } as const;
 
 interface GraphProps { repoId: string | null }
 
@@ -118,9 +119,12 @@ export function Graph(props: GraphProps) {
   const [refCtx,     setRefCtx]     = createSignal<RefCtxState | null>(null);
   let scrollEl!: HTMLDivElement;
 
+  // Row height follows the density setting (--row-h in CSS)
+  const rowH = () => DENSITY_ROW_H[appSettings().density] ?? DENSITY_ROW_H.regular;
+
   // Derived: filter-aware list used for rendering (flat mode when filter active)
   const isFiltered      = () => commitFilter().trim().length > 0;
-  const displayCommits  = () => {
+  const displayCommits  = createMemo(() => {
     const q = commitFilter().toLowerCase().trim();
     if (!q) return allCommits();
     return allCommits().filter(c =>
@@ -128,22 +132,25 @@ export function Graph(props: GraphProps) {
       c.author.toLowerCase().includes(q) ||
       c.sha.startsWith(q)
     );
-  };
+  });
   // O(1) layout lookup by sha — works even when filter reorders indices
-  const laidOutMap = () => {
+  const laidOutMap = createMemo(() => {
     const m = new Map<string, RowLayout>();
     for (const l of laidOut()) if (l) m.set(l.sha, l);
     return m;
-  };
-  const totalLanes = () => Math.max(1, laidOut().reduce((m, l) => Math.max(m, (l?.lane ?? 0) + 1), 1));
+  });
+  const totalLanes = createMemo(() => Math.max(1, laidOut().reduce((m, l) => Math.max(m, (l?.lane ?? 0) + 1), 1)));
   const graphW     = () => Math.max(56, totalLanes() * LANE_W + 8);
 
   const virtualizer = createVirtualizer({
     get count()       { return displayCommits().length; },
     getScrollElement: () => scrollEl,
-    estimateSize:     () => ROW_H,
+    estimateSize:     () => rowH(),
     overscan:         12,
   });
+
+  // Re-measure rows when density changes
+  createEffect(() => { rowH(); virtualizer.measure(); });
 
   // Load commits + stashes whenever repoId or refreshTick changes
   createEffect(async () => {
@@ -223,7 +230,7 @@ export function Graph(props: GraphProps) {
   return (
     <div class="graph-wrap-outer">
       {/* Sticky column header */}
-      <div class="graph-header-row" style={`--graph-w: ${graphW()}px`}>
+      <div class="graph-header-row" classList={{ filtered: isFiltered() }} style={`--graph-w: ${graphW()}px`}>
         <div class="graph-col-refs">REFS</div>
         <Show when={!isFiltered()}><div class="graph-col-graph"></div></Show>
         <div class="graph-col-msg">COMMIT</div>
@@ -290,7 +297,7 @@ export function Graph(props: GraphProps) {
                   ref={el => rowEl = el}
                   class="commit-row"
                   classList={{ selected: isSelected(), wip: isWip(), stash: isStash(), head: isHead(), filtered: isFiltered() }}
-                  style={`position:absolute;top:${vrow.start}px;width:100%;height:${ROW_H}px;${!isSpecial() ? 'cursor:pointer' : ''}`}
+                  style={`position:absolute;top:${vrow.start}px;width:100%;height:${rowH()}px;${!isSpecial() ? 'cursor:pointer' : ''}`}
                   onMouseDown={isSpecial() ? undefined : dnd.onMouseDown}
                   onClick={() => setSelectedCommitSha(p => p === sha() ? null : sha())}
                   onDblClick={() => !isSpecial() && openModal('commit-details', sha())}
@@ -317,7 +324,7 @@ export function Graph(props: GraphProps) {
                     <div class="commit-graph-rail">
                       <GraphRail
                         rowLayout={laid()}
-                        rowH={ROW_H}
+                        rowH={rowH()}
                         totalLanes={totalLanes()}
                         isWip={isWip()}
                         isStash={isStash()}
@@ -438,56 +445,65 @@ function GraphRail(props: GraphRailProps) {
   const cx   = () => lane() * LANE_W + 12;
   const mid  = () => props.rowH / 2;
   const clr  = () => props.rowLayout?.color ?? LANE_COLORS[0];
-  const convergingSet = () => new Set(props.rowLayout?.convergingLanes ?? []);
 
   return (
     <svg width={w()} height={props.rowH} style="overflow:visible;display:block">
-      {/* Vertical lane lines — each lane only draws the segment it owns */}
+      {/* Pass-through lanes — full-height verticals */}
       <For each={props.rowLayout?.activeLanes ?? []}>
-        {(al) => {
-          const isOwnLane    = al.lane === lane();
-          const isConverging = convergingSet().has(al.lane);
-          // Converging lanes: their upper portion is replaced by the bezier arc
-          const y1 = isConverging ? mid() : 0;
-          // Own lane without continuation: stop at the dot, don't go below
-          const y2 = (isOwnLane && !(props.rowLayout?.hasContinuation ?? true)) ? mid() : props.rowH;
-          if (y1 >= y2) return null;
+        {(al) => (
+          <line
+            x1={al.lane * LANE_W + 12} y1={0}
+            x2={al.lane * LANE_W + 12} y2={props.rowH}
+            stroke={al.color} stroke-width="2" stroke-linecap="round"
+          />
+        )}
+      </For>
+
+      {/* Own lane vertical: tips start at the dot; ends stop at the dot */}
+      <Show when={props.rowLayout}>
+        {(() => {
+          const y1 = () => (props.rowLayout!.isTip ? mid() : 0);
+          const y2 = () => (props.rowLayout!.hasContinuation ? props.rowH : mid());
           return (
-            <line
-              x1={al.lane * LANE_W + 12} y1={y1}
-              x2={al.lane * LANE_W + 12} y2={y2}
-              stroke={al.color} stroke-width="1.5" stroke-linecap="round"
+            <Show when={y1() < y2()}>
+              <line
+                x1={cx()} y1={y1()} x2={cx()} y2={y2()}
+                stroke={clr()} stroke-width="2" stroke-linecap="round"
+              />
+            </Show>
+          );
+        })()}
+      </Show>
+
+      {/* Join edges — branches ending here curve from the row top INTO the dot */}
+      <For each={props.rowLayout?.joinEdges ?? []}>
+        {(edge) => {
+          const x1 = edge.fromLane * LANE_W + 12;
+          const x2 = cx();
+          return (
+            <path
+              d={`M ${x1} 0 C ${x1} ${mid()} ${x2} 0 ${x2} ${mid()}`}
+              fill="none"
+              stroke={edge.color}
+              stroke-width="2" stroke-linecap="round"
             />
           );
         }}
       </For>
 
-      {/* Bezier arcs — diverge (branch out below dot) and converge (branch in from above) */}
-      <For each={props.rowLayout?.mergeEdges ?? []}>
+      {/* Parent edges — merge parents curve from the dot DOWN into their lane */}
+      <For each={props.rowLayout?.parentEdges ?? []}>
         {(edge) => {
-          const x1 = edge.fromLane * LANE_W + 12;
-          const x2 = edge.toLane   * LANE_W + 12;
-          if (edge.kind === 'diverge') {
-            // Start at commit dot, curve DOWN to new lane at bottom of row
-            return (
-              <path
-                d={`M ${x1} ${mid()} C ${x1} ${props.rowH} ${x2} ${mid()} ${x2} ${props.rowH}`}
-                fill="none"
-                stroke={LANE_COLORS[edge.toLane % LANE_COLORS.length]}
-                stroke-width="1.5" stroke-linecap="round"
-              />
-            );
-          } else {
-            // Start at top of row (other lane), curve DOWN to commit dot
-            return (
-              <path
-                d={`M ${x1} 0 C ${x1} ${mid()} ${x2} 0 ${x2} ${mid()}`}
-                fill="none"
-                stroke={LANE_COLORS[edge.fromLane % LANE_COLORS.length]}
-                stroke-width="1.5" stroke-linecap="round"
-              />
-            );
-          }
+          const x1 = cx();
+          const x2 = edge.toLane * LANE_W + 12;
+          return (
+            <path
+              d={`M ${x1} ${mid()} C ${x1} ${props.rowH} ${x2} ${mid()} ${x2} ${props.rowH}`}
+              fill="none"
+              stroke={edge.color}
+              stroke-width="2" stroke-linecap="round"
+            />
+          );
         }}
       </For>
 
@@ -507,7 +523,7 @@ function GraphRail(props: GraphRailProps) {
       </Show>
       {/* WIP dot — spinning dashed ring */}
       <Show when={props.isWip}>
-        <circle cx={cx()} cy={mid()} r={DOT_R + 4} fill="none" stroke={clr()} stroke-width="1.5" stroke-dasharray="4 3" style="animation: gitsu-spin 12s linear infinite" />
+        <circle cx={cx()} cy={mid()} r={DOT_R + 4} fill="none" stroke={clr()} stroke-width="1.5" stroke-dasharray="4 3" style={`transform-origin: ${cx()}px ${mid()}px; animation: gitsu-spin 12s linear infinite`} />
         <circle cx={cx()} cy={mid()} r={DOT_R} fill={clr()} />
       </Show>
       {/* Stash dot — diamond shape via rotated square */}

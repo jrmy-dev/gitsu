@@ -1,4 +1,5 @@
 {
+  "type": "module",
   "name": "gitsu-app",
   "version": "1.0.0",
   "description": "Gitsu — ultra-fast Git desktop client",
