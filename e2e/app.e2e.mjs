@@ -164,7 +164,7 @@ test('theme setting persists across reload', async () => {
   await page.keyboard.press('Control+,');
   await page.getByRole('button', { name: /light/i }).first().click();
   await page.waitForTimeout(600);
-  await page.reload();
+  await page.reload({ waitUntil: 'commit' });
   await page.locator('.gr-row').first().waitFor();
   assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
   await page.keyboard.press('Control+,');
