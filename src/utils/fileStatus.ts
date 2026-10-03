@@ -29,7 +29,7 @@ const TITLES: Record<StatusCode, string> = {
 
 export function statusTitle(status: WorkdirStatus | null | undefined): string {
   const code = statusCode(status);
-  if (status && typeof status === 'object' && 'Renamed' in status) return `Renamed → ${status.Renamed}`;
+  if (status && typeof status === 'object' && 'Renamed' in status) return `Renamed from ${status.Renamed}`;
   return TITLES[code];
 }
 

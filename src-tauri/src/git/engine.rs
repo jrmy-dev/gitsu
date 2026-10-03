@@ -984,6 +984,15 @@ fn patch_text(diff: &git2::Diff<'_>) -> GitResult<String> {
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
+/// Pairs deletions with additions of similar content so renames show as one entry
+/// (git does this by default; libgit2 only on request).
+fn detect_renames(diff: &mut git2::Diff<'_>) -> GitResult<()> {
+    let mut find = git2::DiffFindOptions::new();
+    find.renames(true).renames_from_rewrites(true);
+    diff.find_similar(Some(&mut find))?;
+    Ok(())
+}
+
 fn changes_from_diff(diff: &git2::Diff<'_>) -> Vec<FileChange> {
     let mut file_stats: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
     let _ = diff.foreach(
@@ -1019,7 +1028,10 @@ fn changes_from_diff(diff: &git2::Diff<'_>) -> Vec<FileChange> {
                 git2::Delta::Deleted => FileStatus::Deleted,
                 git2::Delta::Modified => FileStatus::Modified,
                 git2::Delta::Typechange => FileStatus::Typechange,
-                git2::Delta::Renamed => FileStatus::Renamed(path.clone()),
+                // The payload is the previous path; `path` already holds the new one.
+                git2::Delta::Renamed => FileStatus::Renamed(
+                    delta.old_file().path().map(normalize_path).unwrap_or_default(),
+                ),
                 git2::Delta::Copied => FileStatus::Copied(path.clone()),
                 _ => FileStatus::Unknown,
             };
@@ -1428,7 +1440,8 @@ impl GitEngine {
             .recurse_untracked_dirs(true)
             .show_untracked_content(true)
             .ignore_submodules(true);
-        let diff = self.repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
+        let mut diff = self.repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
+        detect_renames(&mut diff)?;
         let parents = self
             .repo
             .head()
@@ -1458,7 +1471,8 @@ impl GitEngine {
             Ok(p) => Some(p.tree()?),
             Err(_) => None,
         };
-        let diff = self.repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
+        let mut diff = self.repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
+        detect_renames(&mut diff)?;
         let info = commit_info(&commit, vec![]);
 
         Ok(CommitDetailsInfo {
@@ -2574,7 +2588,11 @@ impl GitEngine {
             opts.pathspec(p.replace('\\', "/")).disable_pathspec_match(true);
         }
 
-        let diff = repo.diff_tree_to_tree(from_tree.as_ref(), Some(&to_tree), Some(&mut opts))?;
+        let mut diff = repo.diff_tree_to_tree(from_tree.as_ref(), Some(&to_tree), Some(&mut opts))?;
+        // With a single-path pathspec the other side of a rename is filtered out anyway.
+        if path.is_none() {
+            detect_renames(&mut diff)?;
+        }
         patch_text(&diff)
     }
 
@@ -2735,6 +2753,32 @@ mod tests {
         };
         run(&["add", "."]);
         run(&["commit", "-m", &format!("add {}", filename)]);
+    }
+
+    #[test]
+    fn commit_details_report_renames_with_old_path() {
+        let (_dir, path) = init_test_repo();
+        make_commit(&path, "old_name.txt", "line one\nline two\nline three\n");
+        std::process::Command::new("git")
+            .args(["mv", "old_name.txt", "new_name.txt"])
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        std::process::Command::new("git")
+            .args(["commit", "-m", "rename"])
+            .current_dir(&path)
+            .output()
+            .unwrap();
+
+        let engine = GitEngine::open_repo(&path).unwrap();
+        let details = engine.get_commit_details("HEAD").unwrap();
+        assert_eq!(details.changed_files.len(), 1, "rename must be a single entry");
+        let change = &details.changed_files[0];
+        assert_eq!(change.path, "new_name.txt");
+        assert_eq!(change.status, FileStatus::Renamed("old_name.txt".to_string()));
+
+        let patch = GitEngine::get_diff(&path, "HEAD~1", "HEAD", None).unwrap();
+        assert!(patch.contains("rename from old_name.txt"), "patch: {patch}");
     }
 
     #[test]
