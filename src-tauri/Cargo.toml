@@ -20,7 +20,7 @@ tauri-plugin-shell = "2"
 tokio = { version = "1", features = ["full"] }
 thiserror = "1"
 tracing = "0.1"
-tracing-subscriber = "0.3"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 dirs = "5"
 # Native OS credential stores; without these features keyring falls back to an in-memory mock.
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }

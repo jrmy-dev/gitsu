@@ -20,7 +20,7 @@ impl ProviderType {
         match self {
             ProviderType::GitHub => "https://github.com/settings/tokens",
             ProviderType::GitLab => "https://gitlab.com/-/profile/personal_access_tokens",
-            ProviderType::Bitbucket => "https://bitbucket.org/account/settings/app-passwords/new",
+            ProviderType::Bitbucket => "https://support.atlassian.com/bitbucket-cloud/docs/create-a-repository-access-token/",
         }
     }
 }
