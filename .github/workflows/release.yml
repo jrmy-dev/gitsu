@@ -13,8 +13,13 @@ permissions:
 
 jobs:
   release:
-    # Only release commits that passed CI.
-    if: github.event.workflow_run.conclusion == 'success'
+    # Only release commits pushed to this repository's main that passed CI.
+    # `branches: [main]` alone also matches pull requests from a fork's main,
+    # which would run untrusted code with a write token.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-latest
     outputs:
       published: ${{ steps.semrel.outputs.published }}
