@@ -1,275 +1,202 @@
-# Gitsu — v1.0.0
+# Gitsu
 
-**A blazing-fast, AI-augmented Git client. GitKraken parity with zero subscription.**
+[![CI](https://github.com/jrmy-dev/gitsu/actions/workflows/ci.yml/badge.svg)](https://github.com/jrmy-dev/gitsu/actions/workflows/ci.yml)
+[![Latest release](https://img.shields.io/github/v/release/jrmy-dev/gitsu?include_prereleases&sort=semver)](https://github.com/jrmy-dev/gitsu/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 
-[![MIT License](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
-[![Rust](https://img.shields.io/badge/rust-1.77+-orange)](https://rust-lang.org)
-[![Status](https://img.shields.io/badge/status-v1.0.0%20stable-brightgreen)](https://github.com/jrmy-dev/gitsu/releases)
+Gitsu is a free, open-source (MIT) desktop Git client for Windows, macOS and Linux. It pairs a GitKraken-style commit graph with a complete working-tree and branch workflow — staging down to single lines, merge and rebase with a conflict resolver, interactive rebase, stash, bisect, worktrees — and an optional AI assistant that only talks to the provider you configure (including a local Ollama server). It is built with Tauri 2, Rust and libgit2 on the backend and SolidJS on the frontend.
 
----
+> **Status: early, pre-1.0.** Gitsu is usable day to day but young. Expect rough edges and breaking changes between minor versions. Keep backups of work you cannot afford to lose, and please [report bugs](https://github.com/jrmy-dev/gitsu/issues). The exact state of every feature — including what is partial or missing — is tracked in [FEATURES.md](./FEATURES.md).
 
-## ✨ What is Gitsu?
+![Commit graph, dark theme](docs/assets/graph-dark.png)
 
-Gitsu is a modern Git desktop client that combines **blazing-fast performance**, **beautiful UI**, and **AI-powered features**. Built with Tauri + Rust + SolidJS, it's designed to be:
+<details>
+<summary>More screenshots</summary>
 
-- **⚡ Ultra-fast** — 100k commits rendered in <1s
-- **🤖 AI-powered** — Generate commits, summarize PRs
-- **🎨 Beautiful** — Dark/light theme, native look & feel
-- **🔒 Private** — Local-first, no cloud dependency
-- **💰 Free** — MIT licensed, no subscription
+![Commit graph, light theme](docs/assets/graph-light.png)
+![Conflict resolver](docs/assets/conflicts.png)
 
----
+</details>
 
-## 🚀 v1.0.0 Features
+## Features
 
-### Core Git Operations
-✅ **Multi-Repo Management** — Open and switch between repos instantly  
-✅ **Commit Graph** — Interactive visualization with 100k+ commit support  
-✅ **Diffs** — Inline/split view with syntax highlighting and blame gutter  
-✅ **Push/Pull/Fetch** — Full support for SSH and HTTPS auth  
-✅ **Branches** — Create, delete, switch, rename  
-✅ **Stash** — Create, apply, pop, drop with messages  
-✅ **Interactive Rebase** — Drag-and-drop UI with pick/squash/fixup/reword/drop  
-✅ **Merge & Conflicts** — 3-way diff resolver  
-✅ **Tags** — Create and manage git tags  
+**History graph**
+- Lane-based commit graph with the checked-out branch pinned to the left, merge and fork curves, branch/tag/stash pills and a WIP row for uncommitted changes
+- Scopes: All, Local (hides remote-only commits), Current (only what HEAD can reach)
+- Search by message, author, e-mail, SHA prefix or ref name; non-matching rows are dimmed and Enter / Shift+Enter jump between matches
+- Keyboard navigation, commit details, per-line blame on committed files
 
-### Advanced Features
-✅ **Semantic Search** — AI-powered commit search with embeddings  
-✅ **Commit Filter** — Filter by author, date, branch, keyword  
-✅ **GitHub Integration** — View/manage PRs, auto-detect repos  
-✅ **Terminal** — Built-in terminal with proper PTY support  
-✅ **Worktrees** — Create, remove, lock, manage  
-✅ **Submodules** — Initialize, update, sync  
-✅ **Binary Search (Bisect)** — Find regression-introducing commits  
-✅ **Blame** — Per-line commit info in diffs  
+**Working tree and staging**
+- Staged, unstaged, untracked and conflicted files with status badges
+- Stage or unstage whole files (checkbox, drag and drop, Stage all / Unstage all)
+- Stage a single hunk or a selection of lines from the diff viewer
+- Discard changes with confirmation; inline and split diff views
 
-### AI Features
-✅ **Commit Generation** — Multi-provider AI (OpenAI, Anthropic, OpenRouter, Ollama)  
-✅ **PR Summarization** — Auto-generate PR descriptions  
-✅ **Settings** — Configure AI provider and API keys  
+**Commit composer**
+- Conventional Commits, Gitmoji or free-form templates with a 72-character ruler
+- Amend the last commit, "Stage all & commit" when nothing is staged, optional push after commit, Ctrl+Enter / ⌘Enter
+- Optional AI-suggested message from the staged diff
 
-### UI/UX
-✅ **Light/Dark Theme** — Toggle with design tokens  
-✅ **Settings Panel** — Git config, auth, preferences  
-✅ **Toast Notifications** — Real-time operation feedback  
-✅ **Tab Navigation** — Multi-repo context switching  
-✅ **Title Bar Controls** — Settings and workspace access  
+**Branches, tags and remotes**
+- Create, check out (remote branches get a local tracking branch), rename, delete (with a force prompt for unmerged branches), delete on the remote
+- Fetch, pull, push; first push offers to publish the branch and set its upstream; periodic auto-fetch
+- Lightweight and annotated tags; push one or all tags; delete locally or on the remote
 
----
+**Merge, rebase and history rewriting**
+- Merge local or remote branches (fast-forward when possible)
+- Rebase the current branch onto another, with continue, skip and abort
+- Interactive rebase: reorder, pick, reword, squash, fixup, drop
+- Cherry-pick, revert, soft/mixed/hard reset, and Undo of the last operation based on the reflog
+- Every operation refuses to overwrite uncommitted work and names the blocking files instead
 
-## 📦 Installation
+**Conflict resolver** — per-file Ours / Theirs / Both / Edit with a three-pane view (ours, base, theirs); completes the merge, cherry-pick or revert, or continues the rebase. A banner stays visible while an operation is in progress.
 
-### macOS
-```bash
-# Intel
-wget https://github.com/jrmy-dev/gitsu/releases/download/v1.0.0/gitsu_1.0.0_x64.dmg
+**Stash** — create (with message, keep index, include untracked), apply, pop, drop; stashes are drawn in the graph.
 
-# Apple Silicon
-wget https://github.com/jrmy-dev/gitsu/releases/download/v1.0.0/gitsu_1.0.0_aarch64.dmg
-```
+**Bisect** — mark Good / Bad / Skip until the first bad commit is found; the session survives an app restart.
 
-### Windows
-```bash
-wget https://github.com/jrmy-dev/gitsu/releases/download/v1.0.0/gitsu_1.0.0_x64-setup.msi
-```
+**Worktrees and submodules** — list, add, remove and prune worktrees; list submodules, initialize/update them and sync their URLs.
 
-### Linux
-```bash
-wget https://github.com/jrmy-dev/gitsu/releases/download/v1.0.0/gitsu_1.0.0_x64.AppImage
-chmod +x gitsu_1.0.0_x64.AppImage
-./gitsu_1.0.0_x64.AppImage
-```
+**Integrated terminal** — a real PTY shell that starts in the active repository and follows the app theme.
 
-Or use your distro's package manager:
-```bash
-# Fedora/RHEL
-sudo dnf install gitsu
+**Pull requests** — list open pull/merge requests and create new ones for GitHub, GitLab and Bitbucket remotes (github.com, gitlab.com and bitbucket.org only).
 
-# Ubuntu/Debian
-sudo apt install gitsu
+**AI assistant (optional)** — commit message suggestions with OpenRouter, Anthropic, OpenAI or a local Ollama server. Nothing is sent until you click.
 
-# Arch
-sudo pacman -S gitsu
-```
+**Multi-repository tabs** — open several repositories at once; tabs are restored on startup and show a dirty indicator.
 
----
+**Themes and density** — Dark, Light or System theme; compact, regular or comfy row density.
 
-## 🛠️ Development Setup
+**Keyboard shortcuts** — see below.
 
-### Prerequisites
-- **Node.js** 20+ ([nodejs.org](https://nodejs.org))
-- **pnpm** 8+ (`npm i -g pnpm`)
-- **Rust** 1.77+ ([rustup.rs](https://rustup.rs))
-- **Tauri prerequisites** ([tauri.app/start/prerequisites](https://tauri.app/start/prerequisites/))
+Not there yet (see [FEATURES.md](./FEATURES.md) for the full list): creating a new repository, adding/removing remotes, workspaces UI, self-hosted GitLab/GitHub Enterprise, the interactive rebase `edit` action, custom key bindings.
 
-### Clone & Install
-```bash
+## Install
+
+Installers for every release are attached to [GitHub Releases](https://github.com/jrmy-dev/gitsu/releases):
+
+| Platform | Files |
+|----------|-------|
+| Windows (x64) | `.msi` or `-setup.exe` |
+| macOS (universal: Apple Silicon and Intel) | `.dmg` |
+| Linux (x86_64) | `.AppImage`, `.deb`, `.rpm` |
+
+The builds are **not code-signed** yet:
+
+- **Windows** — SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**. Gitsu needs the Microsoft Edge WebView2 runtime, which ships with Windows 10 (recent updates) and 11; the installer downloads it if it is missing.
+- **macOS** — Gatekeeper blocks the first launch. Right-click (Control-click) Gitsu in Applications and choose **Open**, or allow it in **System Settings › Privacy & Security**. If macOS reports the app as "damaged", remove the quarantine flag: `xattr -dr com.apple.quarantine /Applications/Gitsu.app`.
+- **Linux** — make the AppImage executable (`chmod +x Gitsu_*.AppImage`). The `.deb`/`.rpm` packages pull in WebKitGTK through your package manager.
+
+Gitsu embeds libgit2, so most operations work without Git installed. The **Git command line must be on your `PATH`** for worktrees, submodule init/update, applying Git profiles, and continuing a multi-commit cherry-pick/revert started outside Gitsu. Commit signing needs `gpg`, `gpgsm` or `ssh-keygen` depending on your `gpg.format`.
+
+## Build from source
+
+Prerequisites (the versions CI uses):
+
+- **Rust** stable (via [rustup](https://rustup.rs); the crate declares `rust-version = 1.77`)
+- **Node.js** 22 and **pnpm** 11
+- **Git** on `PATH` (also required by some Rust tests)
+- Platform dependencies:
+  - **Windows** — Microsoft C++ Build Tools ("Desktop development with C++") and the WebView2 runtime
+  - **macOS** — Xcode Command Line Tools (`xcode-select --install`)
+  - **Linux (Debian/Ubuntu)** — the packages installed by the release workflow plus the usual Tauri toolchain:
+    ```sh
+    sudo apt-get install -y build-essential curl wget file pkg-config libssl-dev libdbus-1-dev \
+      libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev libxdo-dev patchelf
+    ```
+    See the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for other distributions.
+
+```sh
 git clone https://github.com/jrmy-dev/gitsu.git
 cd gitsu
 pnpm install
+pnpm tauri dev     # development build with hot reload (Vite on http://localhost:1420)
+pnpm tauri build   # release build; installers land in src-tauri/target/release/bundle/
 ```
 
-### Development Mode
-```bash
-pnpm tauri dev
-```
+More in [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
 
-Hot reload enabled. Edit `src/` or `src-tauri/src/` and changes appear instantly.
+## Quick start
 
-### Production Build
-```bash
-pnpm tauri build
-```
+1. Launch Gitsu and click **Open Repository…** (or press Ctrl+O / ⌘O). Browse to a folder, paste a path, pick a recent repository, switch to the **Clone** tab, or simply drop a folder on the window.
+2. The graph shows the history. Click a commit to see its files and diff; double-click (or Enter) for details.
+3. Edit files. Changes appear in the right panel: tick a file to stage it, or select it and stage individual hunks or lines from the diff.
+4. Write a message in the composer and press **Commit** (Ctrl+Enter / ⌘Enter). Tick **push after** to push in the same step.
+5. Use the toolbar for Fetch, Pull, Push, New branch, Merge, Interactive rebase, Cherry-pick, Stash, Tag, Bisect and the conflict resolver.
 
-Outputs to `src-tauri/target/release/bundle/`.
+The [User Guide](./docs/USER_GUIDE.md) covers every feature.
 
-### Testing
-```bash
-# Frontend tests
-pnpm test
+## Keyboard shortcuts
 
-# Backend tests
-cd src-tauri && cargo test
-```
+`Mod` is **Ctrl** on Windows/Linux and **⌘** on macOS. Shortcuts follow the printed key on non-QWERTY layouts.
 
----
+| Action | Windows / Linux | macOS | Works while typing in a field |
+|--------|-----------------|-------|:-:|
+| Fetch | Ctrl+Shift+F | ⌘⇧F | yes |
+| Pull | Ctrl+Shift+L | ⌘⇧L | yes |
+| Push | Ctrl+Shift+U | ⌘⇧U | yes |
+| New branch | Ctrl+B | ⌘B | no |
+| Undo last operation | Ctrl+Z | ⌘Z | no |
+| Toggle terminal | Ctrl+` | ⌘` | yes |
+| Open repository | Ctrl+O | ⌘O | yes |
+| Search / Ask AI | Ctrl+P | ⌘P | yes |
+| Settings | Ctrl+, | ⌘, | yes |
+| Commit (in the composer) | Ctrl+Enter | ⌘Enter | — |
+| Close dialog / panel | Esc | Esc | — |
 
-## 🎯 Architecture
+While a dialog is open, only the terminal shortcut is active. In the commit graph: ↑/↓, Page Up/Page Down, Home/End move the selection, Enter opens commit details, Esc clears the selection. In the search box, Enter / Shift+Enter jump to the next / previous match. Key bindings cannot be customized yet.
 
-### Frontend
-- **SolidJS** — Lightweight reactive framework with minimal overhead
-- **Vite** — Sub-100ms HMR for snappy development
-- **TailwindCSS** — Utility-first styling with design tokens
-- **xterm.js** — Terminal emulation for built-in terminal
+## Configuration
 
-### Backend
-- **Tauri 2** — Lightweight desktop framework with Rust bridge
-- **git2-rs** — Native libgit2 bindings (vendored, no external git dependency)
-- **tokio** — Async runtime for concurrent operations
-- **keyring** — OS keyring integration for credential storage
-- **portable-pty** — Cross-platform PTY for terminal support
+**Config directory** — settings and app state live in one folder:
 
-### Key Design Decisions
-- **No Electron** — Tauri is 10x smaller and faster
-- **Vendored libgit2** — No external git dependency, works offline
-- **Local-first** — All data stays on your machine
-- **SolidJS over React** — 3x smaller bundle, reactivity without hooks
+| OS | Path |
+|----|------|
+| Windows | `%APPDATA%\gitsu` |
+| macOS | `~/Library/Application Support/gitsu` |
+| Linux | `$XDG_CONFIG_HOME/gitsu` (usually `~/.config/gitsu`) |
 
----
+It contains `settings.json` (theme, auto-fetch, identity fallback…), `open_repos.json` (open tabs), `ai_config.json` (AI provider, model, base URL — no keys), `profiles.json` (Git profiles) and `workspaces/`. Files are written atomically. Files from older versions under `~/.gitsu` are migrated automatically.
 
-## 🔐 Security
+**Secrets** — API keys and personal access tokens are stored in the OS credential store (Windows Credential Manager, macOS Keychain, Secret Service/keyutils on Linux) through the `keyring` crate, never in the config files.
 
-### Credential Storage
-- **SSH Keys** — Stored in `~/.ssh` (you control them)
-- **GitHub Tokens** — Stored in OS keyring (Keychain/Secret Service/Credential Manager)
-- **SSH Passphrases** — Optionally cached in OS keyring
-- **No Cloud** — No telemetry, no home-phoning
+**AI providers** — Settings › AI › **Configure AI provider…**: choose OpenRouter, Anthropic, OpenAI or Ollama, a model, an optional base URL and the API key. Ollama runs locally and needs no key (default `http://localhost:11434`). Base URLs must use `https://`; plain `http://` is only accepted for `localhost` / loopback addresses. **Test connection** checks the settings before saving.
 
-### Encryption
-- All credentials at rest use OS keyring encryption
-- SSH agent support for passphrases
-- HTTPS certificates validated like git does
+**Git identity** — commits use `user.name` / `user.email` from your Git configuration. If they are not set, Gitsu falls back to the author configured in Settings › Git. Git profiles (Settings › Accounts) write `user.name`, `user.email` and the signing settings into the active repository's local config.
 
----
+**Commit signing** — Gitsu signs commits when `commit.gpgsign = true` in your Git config, honoring `gpg.format` (`openpgp`, `x509`, `ssh`), `user.signingkey` and `gpg.program` / `gpg.<format>.program`, like `git commit` does. This applies to every commit Gitsu creates: regular commits, amends, merges, cherry-picks, reverts and rebased commits. The **Sign commits with GPG** checkbox in Settings › Git additionally signs the commits you create from the commit composer, using the same Git configuration.
 
-## 📊 Performance
+## Authentication
 
-| Operation | Time | Notes |
-|-----------|------|-------|
-| Graph render (100k commits) | <1s | Virtualized rendering |
-| Commit parsing (100k) | ~500ms | Parallel processing |
-| Startup | <500ms | With cache |
-| Memory (100k commits) | ~200MB | Optimized data structures |
-| Diff render (10k LOC) | <200ms | Syntax highlighting included |
+For fetch, pull, push and clone, Gitsu tries, in order and with a bounded number of attempts:
 
----
+1. **SSH agent**
+2. **SSH key files** without passphrase in `~/.ssh`: `id_ed25519`, `id_ecdsa`, `id_rsa`
+3. **Git credential helper** configured in your Git config (Git Credential Manager, osxkeychain, libsecret…)
+4. **Personal access token** saved in Settings › Accounts — only for HTTPS URLs whose host is exactly `github.com`, `gitlab.com` or `bitbucket.org`
 
-## 🤝 Contributing
+Gitsu never prompts for passwords or passphrases: use an agent for encrypted keys and a credential helper (or a stored token) for HTTPS. Credentials embedded in remote URLs are stripped from every error message.
 
-We welcome contributions! See [CONTRIBUTING.md](./docs/CONTRIBUTING.md) for guidelines.
+## Privacy
 
-### Quick Start
-1. Fork the repo
-2. Create a feature branch (`git checkout -b feat/amazing-feature`)
-3. Make changes and test locally
-4. Submit a PR with description
+- **Local-first.** Git operations run on your machine. There is no telemetry, analytics or account.
+- **Network access** happens only for Git remotes (fetch/pull/push/clone, auto-fetch every 10 minutes by default — set 0 to disable), the hosting provider APIs when you connect an account or open the pull request views, and your AI provider.
+- **AI only when you click.** Gitsu calls the AI provider only when you press **Suggest with AI** (or Regenerate) in the composer. It sends the staged diff (truncated to about 6,000 bytes) and the subjects of the last 5 commits. "Ask AI" search runs locally and sends nothing. With Ollama nothing leaves your machine.
+- Suggestions are cached in memory for an hour and requests are rate-limited.
 
-### Areas to Contribute
-- Bug fixes (always welcome!)
-- Performance improvements
-- New git features (cherry-pick UI, stash previews, etc.)
-- Theme/icon improvements
-- Documentation
+## Documentation
 
----
+- [User Guide](./docs/USER_GUIDE.md) — task-oriented guide and troubleshooting
+- [Architecture](./docs/ARCHITECTURE.md) — how the frontend, IPC layer and Rust backend fit together
+- [Development](./docs/DEVELOPMENT.md) — setup, tests, debugging, release process
+- [Contributing](./docs/CONTRIBUTING.md) — workflow, commit convention, PR checklist
+- [Feature registry](./FEATURES.md) — status of every feature
+- [Changelog](./CHANGELOG.md)
 
-## 📚 Documentation
+## Contributing
 
-- **[FEATURES.md](./FEATURES.md)** — Complete feature checklist and status
-- **[CHANGELOG.md](./CHANGELOG.md)** — Release notes and version history
-- **[MVP Spec](./docs/gitsu-mvp.md)** — Original v1.0.0 requirements
-- **[Contributing Guide](./docs/CONTRIBUTING.md)** — Development standards
+Bug reports, fixes and features are welcome. Read [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md) first: Conventional Commits, tests for behavior changes, and an updated [FEATURES.md](./FEATURES.md).
 
----
+## License
 
-## 🗺️ Roadmap
-
-### v1.1.0 (Q3 2026)
-- Code Review UI with inline comments
-- Annotations and commit markers
-- Enhanced cherry-pick UI
-- Commit signature verification
-- Performance monitoring
-
-### v1.2.0 (Q4 2026)
-- GitFlow workflow templates
-- Commit graph customization (filters, layouts)
-- Workspace bookmarks
-- Plugin system
-- Dark mode improvements
-
-### v2.0.0 (2027)
-- Distributed collaboration features
-- Code quality metrics
-- Team notifications
-- Cloud sync (opt-in)
-
----
-
-## ❓ FAQ
-
-**Q: How is Gitsu different from GitKraken?**  
-A: Gitsu is open-source, free, privacy-focused, and faster. No subscription required.
-
-**Q: Does Gitsu require internet?**  
-A: No. All operations are local. Internet only needed for GitHub/GitLab PRs and AI features.
-
-**Q: Can I use Gitsu offline?**  
-A: Yes! All core git operations work offline. GitHub PR integration requires internet.
-
-**Q: How do I report bugs?**  
-A: Open an issue at [github.com/jrmy-dev/gitsu/issues](https://github.com/jrmy-dev/gitsu/issues).
-
-**Q: Can I customize keybindings?**  
-A: Not yet (v1.1 feature). Currently uses standard GitHub keybindings.
-
-**Q: What about GPG signing?**  
-A: Git's native signing support works. Manual signing UI coming in v1.1.
-
----
-
-## 📄 License
-
-MIT © 2026 Gitsu contributors
-
----
-
-## 💖 Support
-
-If Gitsu saves you time, consider:
-- ⭐ Star this repo
-- 📢 Tell friends/teammates about it
-- 🐛 Report bugs and suggest features
-- 💬 Contribute code
-
-**Happy git-ing!** 🦑
+[MIT](./LICENSE)

@@ -1,3 +1,5 @@
+> **Archived.** Original MVP specification (May 2026, in French). It no longer describes the current code; see [FEATURES.md](../../FEATURES.md) and [ARCHITECTURE.md](../ARCHITECTURE.md).
+
 # Gitsu MVP — Cahier des charges
 
 ## Vision

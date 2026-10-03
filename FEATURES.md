@@ -1,324 +1,215 @@
-# Gitsu Features Registry
+# Gitsu Feature Registry
 
-**Last Updated**: 2026-05-19 | **Status**: All features wired + design conformance pass ✅
+**Last updated**: 2026-10-03 · **Version line**: pre-1.0 (first automated release will be v0.1.0)
 
-This document serves as the single source of truth for all features in Gitsu. Update this file whenever you add, modify, or remove a feature.
+Single source of truth for what Gitsu can do. Every status below was checked against the code. "Backend only" means a Tauri command exists and is tested but no UI calls it yet.
 
-## Redesign — GitKraken-Parity Pass (2026-05)
+| Status | Meaning |
+|--------|---------|
+| ✅ Complete | Works end to end from the UI |
+| 🚧 Partial | Usable, with the limitation stated |
+| 📋 Planned | Not implemented (or backend only, no UI) |
+| ❌ Removed | Removed from the codebase; kept for history |
 
-### G4 Overlays
-- ✅ G4 Overlays: ModalFrame, NewBranch, Stash, CommitDetails, RepoPicker, SemanticSearch, InteractiveRebase, AISettings, Bisect modal + Banner, PR slide-over, xterm.js terminal, ConflictResolver, SettingsPanel — 2026-05-18
+---
 
-### G3 Working Tree
-- ✅ G3 Working tree: CodeMirror 6 diff viewer, per-hunk staging, staging panel DnD, commit composer (Conventional/Gitmoji/Freeform + AI streaming) — 2026-05-18
+## Repository management
 
-### G2 History
-- ✅ G2 History: virtualized commit list, TypeBadge/RefChip, graph lane allocator, DnD engine, radial menu — 2026-05-18
+- [x] ✅ **Open repository** — Browse, paste a path, recent list (filter, remove), drop a folder on the window. Bare repositories are refused. — 407e83c, 2026-10-03
+- [x] ✅ **Clone** — HTTPS/SSH with the standard auth chain into a chosen parent folder; half-cloned folders are removed on failure. No progress bar or cancel. — d088390 / 407e83c
+- [x] ✅ **Multi-repository tabs** — Persisted across restarts (`open_repos.json`), dirty indicator, branch, disambiguated names, middle-click close, unavailable folders flagged instead of dropped. — 407e83c
+- [x] ✅ **Automatic refresh** — On window focus, 5 s status poll while focused, after every operation (`repoVersion` contract). — 104df7d / 407e83c
+- [x] ✅ **Auto-fetch** — Configurable interval (default 600 s, min 30 s, 0 disables); error reported once per repo. — 407e83c
+- [ ] 📋 **Initialize a new repository** — No command. The "Default branch for new repositories" setting exists but has no effect.
+- [ ] 📋 **Workspaces (repository groups, aggregated history)** — Backend only (`workspace/`, `cmd_*_workspace`, `cmd_get_aggregated_commits`, `cmd_get_workspace_stats`); the previous UI was removed.
 
-### G1 Shell
-- ✅ G1 Shell: 6-band layout, multi-repo tabs, toolbar w/tooltips, sidebar 7 sections w/collapse, statusbar — 2026-05-18
-  - Files: App.tsx, App.css, Titlebar.tsx, ActionToolbar.tsx, Sidebar.tsx, StatusBar.tsx, stores/appStore.ts, styles/tokens.css
-  - appStore.ts fully implemented: modal system, panel toggles, recentAction flash, AppSettings w/ theme/density/git identity
-  - CommitFilter.tsx rewritten as store-driven zero-props component
+## History graph
 
-## Core Features
+- [x] ✅ **Commit graph** — Pure lane allocator, HEAD first-parent chain pinned to lane 0, merges/octopus/criss-cross, WIP row, stashes, out-of-window parents faded; virtualized SVG rendering; up to 5,000 commits, 14 lanes visible. — 104df7d
+- [x] ✅ **Ref pills** — Local + remote branches grouped when on the same commit, HEAD emphasized, tags, stashes, overflow menu; double-click to checkout. — 104df7d
+- [x] ✅ **Scopes** — All / Local / Current. — 104df7d
+- [x] ✅ **Search** — Substring on message, author, e-mail, ref names; SHA prefix; dims non-matches; match counter and Enter/Shift+Enter navigation. Limited to loaded commits. — 104df7d
+- [x] ✅ **Keyboard navigation** — Arrows, Page Up/Down, Home/End, Enter (details), Esc. — 104df7d
+- [x] ✅ **Commit context menu** — Details, copy SHA/message, create branch/tag, cherry-pick, revert, soft/mixed/hard reset. — 104df7d
+- [x] ✅ **Commit details** — Message, author, date, parents, changed files. — 02286d8
+- [ ] 🚧 **CI status in commit details** — GitHub remotes only (GitLab/Bitbucket commands exist, not wired).
+- [x] ✅ **Blame** — Per-line blame of committed files in the diff panel (inline mode). — 02286d8
+- [ ] 🚧 **Drag and drop on the graph** — Cherry-pick and reset work; **Reorder** (commit → commit) and **Compare** (branch → branch) are offered in the radial menu but show "not supported / not available yet".
+- [ ] 🚧 **"Ask AI" / Semantic Search** — Local keyword scoring over the subjects of the last 300 commits (hashed bag-of-words + keyword boost, top 20). No embeddings, no AI call, no date/author understanding despite the example prompts.
 
-### Repository Management
-- [x] **Multi-Repo Tabs** — Open and switch between multiple repositories simultaneously
-  - Pilier 8, Task 1-7 | Implemented May 11
-  - Components: RepoManager.tsx, RepoTabs.tsx, AppState global state
-  - Status: ✅ Complete with stale-state fixes
+## Working tree and staging
 
-- [x] **Repository Browser** — Search and open repositories
-  - Added May 10
-  - Drag & Drop support for opening repos
-  - Status: ✅ Complete
+- [x] ✅ **Status lists** — Conflicted, staged, unstaged (tracked then untracked) with badges and line counts. — 02286d8
+- [x] ✅ **Stage / unstage files** — Checkbox, drag between sections, context menu, Stage all / Unstage all (deletions handled). — 02286d8
+- [x] ✅ **Stage hunk** — From the unstaged side, built on index blobs (CRLF-safe). — 02286d8
+- [x] ✅ **Stage selected lines** — Click / Shift-click lines; refuses selections that cannot be applied exactly. — 02286d8
+- [ ] 🚧 **Unstage hunk / lines** — Backend only (`cmd_unstage_hunk`, `cmd_unstage_lines`); the UI unstages whole files.
+- [x] ✅ **Discard changes (tracked files)** — Per file and "Discard all", with confirmation. — 02286d8
+- [ ] 🚧 **Discard untracked files** — Backend supports deletion; the UI disables it.
+- [x] ✅ **Diff viewer** — Inline / split, real line numbers, CRLF and no-newline handling, binary detection, 3,000-line guard with "Show anyway", partially staged files shown against HEAD. — 02286d8
 
-- [x] **Drag & Drop to Open Repo** — Drag folder into window to open repository
-  - Implemented May 11 (2526)
-  - Uses Tauri WebviewWindow API
-  - Status: ✅ Complete
+## Commit
 
-### Commit & History Features
-- [x] **Commit Graph** — Visualize commit history as interactive graph
-  - Status: ✅ Complete
-  - Components: Graph.tsx
-  - Features: Click to select, view details
+- [x] ✅ **Composer** — Conventional (type, scope, breaking `!`), Gitmoji, Freeform templates; 72-char ruler; body; Mod+Enter. — 02286d8
+- [x] ✅ **Stage all & commit** — When nothing is staged. — 02286d8
+- [x] ✅ **Amend** — Loads the previous message, keeps the original author. — 02286d8
+- [x] ✅ **Push after commit** — Same flow as the toolbar Push (publish prompt without upstream). — 02286d8
+- [x] ✅ **AI commit message** — From the staged diff with OpenRouter, Anthropic, OpenAI or Ollama; real errors surfaced; 1 h cache, 500 ms rate limit. — 02286d8
+- [x] ✅ **Commit signing** — OpenPGP (gpg), X.509 (gpgsm), SSH (ssh-keygen) for every commit Gitsu creates when `commit.gpgsign = true`, and for composer commits when the "Sign commits with GPG" setting is on; honors `gpg.format`, `user.signingkey`, `gpg.program`. — d088390
+- [x] ✅ **Identity fallback** — Git config first, then Settings › Git author. — d088390
+- [x] ✅ **Git profiles** — Save name/e-mail/signing key; Apply writes them to the repository's local config (needs Git CLI). — 407e83c
 
-- [x] **Diff Viewer** — View file changes between commits
-  - Status: ✅ Complete with stale-SHA guards (May 12, c172a1c)
-  - Components: Diff.tsx
-  - Handles: Single/staged/unstaged diffs
+## Branches, remotes and tags
 
-- [x] **Commit Details** — View full commit metadata and message
-  - Status: ✅ Complete
+- [x] ✅ **Create branch** — Toolbar, branch pill, sidebar, graph; from current branch or selected commit; optional checkout. — 0c3a416
+- [x] ✅ **Checkout** — Local branch, remote branch (creates/reuses tracking branch), tag or commit (detached); never overwrites local changes. — d088390
+- [x] ✅ **Rename / delete branch** — Delete refuses unmerged branches, then offers force delete. — d088390 / 407e83c
+- [x] ✅ **Fetch / pull / push** — One operation per repository at a time, busy state, real server rejections, ahead/behind summary, first push offers "Push & set upstream". — 0c3a416
+- [ ] 🚧 **Pull with rebase** — Backend only (`cmd_pull` with `rebase: true`); the UI always merges.
+- [ ] 🚧 **Force push** — Backend only, with lease (refuses when the remote has unfetched commits).
+- [ ] 🚧 **Cancel fetch / pull / push** — Backend only (`cmd_cancel_operation`).
+- [x] ✅ **Delete remote branch** — Remote branch context menu, with confirmation. — uncommitted, 2026-10-03
+- [ ] 📋 **Manage remotes** — Add / rename / remove remotes, edit URLs.
+- [x] ✅ **Tags** — Lightweight and annotated, from any revision, push all tags, delete local tag, checkout detached, branch from tag. — 0c3a416 / 407e83c
+- [x] ✅ **Push single tag / delete remote tag** — Tag context menu (default remote). — uncommitted, 2026-10-03
 
-- [x] **Working Directory Status** — Show untracked, staged, and modified files
-  - Status: ✅ Complete
-  - Counts untracked files in "Changes" tally (fixed May 12, 2537)
+## Merge, rebase and history rewriting
 
-- [x] **WIP (Work in Progress) Display** — Show uncommitted changes
-  - Status: ✅ Complete
-  - Shows content in Diff panel when WIP row is selected (May 11, 8930071)
+- [x] ✅ **Merge** — Local or remote branch, fast-forward when possible, custom message, conflicts open the resolver. — 0c3a416
+- [x] ✅ **Rebase onto a branch** — Context menu or drag; conflicts → continue / abort; commits re-signed when `commit.gpgsign` is set. — d088390 / 407e83c
+- [x] ✅ **Skip commit** — Banner button for a paused rebase, cherry-pick or revert. — uncommitted, 2026-10-03
+- [ ] 🚧 **Interactive rebase** — Pick, reword, squash, fixup, drop, reorder (drag, buttons, Alt+↑/↓), keyboard actions, preview. Limitations: no `edit` action; a conflicting step cancels the whole rebase (repository left unchanged); merge commits are linearized. — 0c3a416
+- [x] ✅ **Cherry-pick** — Toolbar (SHA/ref), context menu, quick action, drag; original author kept; conflicts resolvable. — 0c3a416
+- [x] ✅ **Revert** — Conflicts resolvable. — 0c3a416
+- [x] ✅ **Reset** — Soft / mixed / hard with confirmation. — 104df7d
+- [x] ✅ **Undo last operation** — Reflog-based with a backend plan shown before confirming: checkout → previous branch, commit → soft reset, others → mixed reset; refuses pushed commits. No redo. — 0c3a416
+- [x] ✅ **Conflict resolver** — Per file Ours / Theirs / Both / Edit, three-pane view, binary-safe, finishes merge / cherry-pick / revert or continues a rebase, abort. — 0c3a416
+- [x] ✅ **Operation banner** — Merge / rebase / cherry-pick / revert in progress with conflict count, Resolve / Commit / Continue, Abort. — 0c3a416
 
-- [x] **Commit & Push** — Create commits and push to remote
-  - Pilier 1 (MVP)
-  - Status: ✅ Complete
+## Stash, bisect, worktrees, submodules
 
-### Advanced Git Features
-- [x] **Interactive Rebase** — Full rebase UI with drag-and-drop and action selection
-  - Pilier 7 | Implemented May 11
-  - Components: InteractiveRebaseModal.tsx, RebaseEngine (rebase.rs)
-  - Actions: pick, reword, squash, fixup, drop, exec
-  - Status: ✅ Complete with 4-step wizard
+- [x] ✅ **Stash** — Create (message, keep index, include untracked), apply, pop (kept on conflict), drop, shown in graph and sidebar. — 0c3a416
+- [x] ✅ **Bisect** — Good / Bad / Skip / Abort, midpoint checkout, own state file, survives restart, restores the original branch. — d088390 / 0c3a416
+- [ ] 📋 **Automated bisect (`git bisect run`)**
+- [x] ✅ **Worktrees** — List, add (new or existing branch), open in tab, remove (force prompt), prune. Requires Git CLI. — 0c3a416
+- [ ] 📋 **Lock / unlock / repair worktrees**
+- [ ] 🚧 **Submodules** — List with status, initialize/update one or all, sync URLs, open in tab. Add/remove not implemented. Requires Git CLI. — 407e83c
 
-- [x] **Branch Management** — Create, delete, switch branches
-  - Status: ✅ Complete (MVP)
+## Integrations
 
-- [x] **Merge Conflict Resolver** — Full 3-way diff UI with conflict resolution
-  - Pilier 1 (v1.0.0) | Completed May 12
-  - Backend: ✅ Complete (src-tauri/src/git/conflicts.rs + 7 Tauri commands)
-  - Frontend: ✅ Complete (src/components/MergeConflictResolver.tsx)
-  - Features: 3-way diff (Base/Ours/Theirs), resolve strategies (Keep Ours/Theirs/Both)
-  - Status: ✅ Complete (integrated into main view)
+- [x] ✅ **Hosting accounts** — GitHub / GitLab / Bitbucket personal access tokens verified then stored in the OS keychain; also used for HTTPS auth on the exact host. — 407e83c
+- [x] ✅ **Pull requests** — List open PRs/MRs, open in browser, create a PR; sidebar summary. github.com, gitlab.com, bitbucket.org only. — 407e83c
+- [ ] 🚧 **Bitbucket token type** — API calls use `Bearer` auth, but the "open token page" link points to app passwords (which need Basic auth). Works with access tokens; app passwords unverified.
+- [ ] 📋 **Self-hosted GitLab / GitHub Enterprise**
+- [ ] 📋 **AI PR description / changelog generation** — Backend only (`cmd_generate_pr_summary`, `cmd_generate_changelog`); no UI.
+- [x] ✅ **AI provider settings** — OpenRouter, Anthropic, OpenAI, Ollama (no key); base URL (https or local http), model, template, test connection; keys in keychain. — d088390 / 407e83c
 
-- [x] **Stash Management** — Stash and pop working directory changes
-  - Pilier 1 (v1.0.0) | Completed May 12
-  - Backend: ✅ Complete (5 Tauri commands in commands/mod.rs)
-  - Frontend: ✅ Complete (StashPanel.tsx created)
-  - Status: ✅ Complete (integrated in Sidebar)
+## Terminal
 
-### UI & UX Features
-- [x] **Light/Dark Theme** — Toggle between light and dark color schemes
-  - Status: ✅ Complete with design tokens (May 11, 2623)
-  - Tokens file: src/tokens.css
-  - Classes: `.action-btn.active` added May 11
+- [x] ✅ **Integrated terminal** — PTY shell in the active repository, follows theme, resize, exit handling, UTF-8 safe, configurable shell. Single session. — 407e83c
 
-- [x] **Settings Panel** — Configure user preferences and Git settings
-  - Pilier 3 (MVP) | Completed May 11
-  - Redesigned with design tokens (May 11, S864)
-  - Status: ✅ Complete
+## Application shell and settings
 
-- [x] **Authentication Providers Tab** — Configure OAuth and Git authentication
-  - Added May 12 (2622)
-  - Components: ProviderSettings.tsx, GitProfileManager.tsx
-  - Status: ✅ Complete (wired into SettingsPanel)
+- [x] ✅ **Toolbar, sidebar, status bar** — Sidebar filter, counts, collapsible sections, context menus, drag and drop; status bar with ahead/behind, counts, operation state, last fetch. — 407e83c
+- [x] ✅ **Themes** — Dark, Light, System (live). — 407e83c
+- [x] ✅ **Density** — Compact, regular, comfy (graph rows follow). — 104df7d
+- [x] ✅ **Keyboard shortcuts** — Fetch, pull, push, new branch, undo, terminal, open repo, search, settings; Ctrl/⌘ per platform; layout-aware; disabled while a dialog is open (except terminal). — 0c3a416
+- [ ] 📋 **Custom key bindings**
+- [x] ✅ **Settings** — Appearance, General (auto-fetch, confirmations, terminal shell), Git (identity, signing), AI, Accounts, Shortcuts, About; atomic persistence, legacy `~/.gitsu` migration. — 407e83c
+- [x] ✅ **Onboarding tour** — First start without repositories. — 407e83c
+- [x] ✅ **Error reporting** — Human-readable backend errors in toasts, credentials redacted. — d088390
 
-- [x] **Settings Backend** — Rust-based settings persistence
-  - Pilier 3 (MVP) | Implemented May 12
-  - Files: src-tauri/src/settings.rs, error.rs
-  - Status: ✅ Complete (Task 1 of v1-Polish, 2576)
+## Packaging and release
 
-- [x] **Toolbar & Navigation** — Action buttons and navigation controls
-  - Status: ✅ Complete
-  - Components: ActionToolbar.tsx
-  - Methods: onInteractiveRebase optional prop added (2449)
-
-- [x] **Title Bar Integration** — Move controls to title bar
-  - Pilier 3 (Polish) | Added May 11
-  - Settings button moved to titlebar (2864)
-  - Status: ✅ Complete
-
-- [x] **Icon System** — SVG-based icon library with proper theming
-  - Status: ✅ Complete
-  - Fixed: settings icon changed from sun pattern to gear/slider (May 12, 2621)
-
-- [x] **GitHub Pull Requests** — View and manage PRs from GitHub
-  - Pilier 1 (v1.0.0) | Completed May 12
-  - Backend: ✅ Complete (cmd_list_prs, cmd_create_pr in commands/mod.rs)
-  - Frontend: ✅ Complete (PullRequestPanel.tsx created)
-  - Status: ✅ Complete (integrated in right panel)
-
-- [x] **Commit Search/Filter** — Filter commits by author, date, branch, keyword
-  - Pilier 1 (v1.0.0) | Completed May 12
-  - Backend: N/A (uses existing commit list)
-  - Frontend: ✅ Complete (CommitFilter.tsx created)
-  - Status: ✅ Complete (integrated in Graph.tsx)
-
-### Advanced Features (Phase 3 - v1.0.0)
-- [x] **Terminal Integration** — Built-in terminal for git commands
-  - Completed: IntegratedTerminal.tsx with xterm.js
-  - Pilier 3 | Status: ✅ Complete
-
-- [x] **Worktrees** — Support git worktree management
-  - Completed: WorktreeManager.tsx with create/remove/prune/lock/unlock
-  - Pilier 3 | Status: ✅ Complete
-
-- [x] **Submodules** — Handle git submodule management
-  - Completed: SubmoduleManager.tsx with init/update/sync
-  - Pilier 3 | Status: ✅ Complete
-
-- [x] **Blame Gutter** — View commit blame information per line
-  - Completed: BlameGutter.tsx integrated in Diff.tsx
-  - Pilier 3 | Status: ✅ Complete
-
-- [x] **Binary Search (Bisect)** — Find commits that introduced regressions
-  - Completed: BisectUI.tsx with binary search flow
-  - Pilier 3 | Status: ✅ Complete
-
-- [x] **Semantic Search** — AI-powered commit search with embeddings
-  - Completed: SemanticSearch.tsx in Sidebar
-  - Pilier 2 | Status: ✅ Complete
-
-- [ ] **Commit Highlighting** — Visual indicators for special commits
-  - Planned
-  - Status: 📋 Planned
-
-### AI Features (Phase 2 - v1.0.0)
-- [x] **Commit Generation** — AI-powered commit message generation
-  - Completed: AIClient.tsx with multi-provider support (OpenAI, Anthropic, OpenRouter, Ollama)
-  - Status: ✅ Complete
-
-- [x] **PR Summarization** — AI-powered pull request summaries
-  - Completed: PRSummaryGenerator.tsx with copy-to-clipboard
-  - Status: ✅ Complete
+- [x] ✅ **CI** — Type check, Vitest, Vite build, cargo test, clippy (correctness). — bbde24d
+- [x] ✅ **Automated releases** — semantic-release on `main`, version sync across manifests, changelog. — bbde24d
+- [x] ✅ **Installers** — Windows (MSI, NSIS), macOS universal (DMG), Linux (AppImage, deb, rpm) via tauri-action. — bbde24d
+- [ ] 📋 **Code signing / notarization**
+- [ ] 📋 **Auto-update**
+- [x] ✅ **E2E suite** — Real app driven over WebView2 CDP (Windows, not in CI). — 2026-10-03
 
 ## Landing Page (web/)
 
-- [x] **Marketing Landing Page** — Single-page French-language landing site for Gitsu
-  - Added May 13 | Stack: Vite 5 + React 18 + TypeScript strict
-  - Fonts: Geist + Geist Mono via @fontsource (bundled, no Google)
-  - Sections: Nav, Hero, HeroDag (animated commit graph), LogosStrip, Features (8 cards), AI, Showcase, Stats, Compare, FAQ, FinalCTA, Footer
-  - Animations: DAG commit reveal loop, AI composer typing animation, scroll reveal, marquee
-  - Status: ✅ Complete — `web/` directory, deploy-ready static build
+- [x] ✅ **Marketing landing page** — Separate single-page site in French (`web/`, `lang="fr"`). Vite + React + TypeScript, Geist fonts via @fontsource. Sections: Nav, Hero with animated commit graph, logos strip, features, AI section with composer animation, showcase, stats, comparison, FAQ, final CTA, footer. Not part of the app build. — c008299, 2026-05-13
 
-## Bug Fixes & Stabilization (v1-Polish Branch)
+## Removed
 
-### Full Audit — Backend Git Core & Infrastructure — 2026-10-03
-- ✅ **No more lost work**: FF merge/pull, checkout and interactive rebase use safe checkouts and refuse with "Your local changes … would be overwritten" instead of force-overwriting
-- ✅ **Push** reports server rejections (non-FF, protected branch) and sets upstream on first push
-- ✅ **Auth**: SSH agent → key files (ed25519/ecdsa/rsa), HTTPS credential helper → stored provider PAT, bounded attempts; local/file remotes need none
-- ✅ **Conflicts**: merge/cherry-pick/revert/pull keep a resolvable state; `status.conflicted`; `complete_merge`/commit honor MERGE_HEAD and cleanup state; abort works like `reset --merge`; rebase continue/abort via libgit2
-- ✅ **Staging**: stage_all/stage_file handle deletions; hunk and line staging rebuilt on index blobs (CRLF-safe, errors surfaced)
-- ✅ **Bisect** rewritten: checks out midpoints, good/bad/skip, own state file, restores original branch, accepts refs and short SHAs
-- ✅ **Revisions**: short SHAs, refs and `HEAD` accepted everywhere (tag, branch, cherry-pick, revert, reset, bisect, rebase)
-- ✅ **Checkout of remote branch** creates/reuses the local tracking branch; `is_head` correct; `origin/HEAD` hidden
-- ✅ **Commit**: amend and cherry-pick keep original author; settings identity fallback; GPG/X.509/SSH signing when requested or `commit.gpgsign=true`
-- ✅ **delete_branch** honors force (`git branch -d/-D` semantics)
-- ✅ **Blame** honors the revision, returns 1-based lines; **undo** of a checkout returns to the previous branch
-- ✅ **Concurrency**: all git work runs in `spawn_blocking`, repo lock never held during git operations, poison-tolerant locks
-- ✅ **Open repos persisted** across restarts (stable ids, order, active tab); paths normalized/deduplicated; config consolidated in one app dir with migration and atomic writes
-- ✅ **Clone** with auth callbacks into a chosen parent folder; terminal picks pwsh/powershell/COMSPEC, starts in repo, UTF-8 safe, exit event
-- ✅ **AI**: Ollama needs no key, `base_url` honored, UTF-8-safe truncation, request timeouts
-- ✅ **Errors** are clean human-readable strings; no console window flashes for `git` subprocesses
+- [-] ❌ **DEPRECATED: Workspace UI (WorkspaceManager, AggregatedGraph)** — Removed 2026-10-03 (407e83c): unused and incomplete. Backend kept; see Workspaces above.
+- [-] ❌ **DEPRECATED: PR summary generator UI (PRSummaryGenerator)** — Removed 2026-10-03 (407e83c): not reachable from the app. Backend command kept.
+- [-] ❌ **DEPRECATED: Legacy panels (StashPanel, PullRequestPanel, SubmoduleManager, RepoTabs, RepoManager, BisectUI, BlameGutter, CommitDetailsPanel, AIPanel, GraphToolbar)** — Removed 2026-10-03 (407e83c, 02286d8): replaced by the sidebar, modals, PR slide-over and diff panel.
+- [-] ❌ **DEPRECATED: Interactive rebase `exec` action** — Listed previously but never implemented.
 
-### Graph Lane Allocator Rewrite (GitKraken Parity) — 2026-07-10
-- ✅ **Main branch stays straight**: commits now land on the SMALLEST lane waiting for them; side branches no longer steal the shared ancestor's lane (main used to jump lanes)
-- ✅ **Multi-waiter model**: several lanes can wait on the same sha; branches run as parallel verticals until the ancestor's row, then curve into its dot (join edges)
-- ✅ **No more interrupted lanes**: old "converge" arcs clipped pass-through lane verticals mid-row, leaving gaps and kinks — pass-through lanes are now always full height
-- ✅ **Branch tips start at the dot** instead of hanging from the row top (incl. WIP/stash rows)
-- ✅ Validated on synthetic branched history + full repo history via allocator simulation
+---
 
-### Graph Fluidity & Visual Polish — 2026-07-10
-- ✅ **O(n²) render fixed**: `displayCommits`/`laidOutMap`/`totalLanes` were plain functions re-filtering and rebuilding a Map on every virtual-row render — now `createMemo`
-- ✅ **Hover repaint cost removed**: `filter: brightness + drop-shadow` on the SVG rail forced per-row repaints while scrolling — dropped (selection ring already drawn in GraphRail)
-- ✅ **Column alignment**: author/SHA/time were `auto`-sized per row (each row is its own grid) so columns drifted — fixed widths `140px 76px 64px` on header + rows, author name ellipsized
-- ✅ **Filter-mode header**: header grid kept the graph column while the element was hidden — columns shifted one track; `.filtered` variant added
-- ✅ **Density setting respected**: graph hardcoded 32px rows, ignoring compact/regular/comfy (`--row-h`) — row height now reactive, virtualizer re-measures on change
-- ✅ **Rail legibility**: lane lines and merge arcs 1.5px → 2px (GitKraken parity)
-- ✅ **WIP ring spin**: dashed ring rotated around SVG origin instead of the dot — `transform-origin` fixed
+## Bug Fixes & Stabilization
 
-### Frontend/Backend Command Signature Audit — 2026-07-10
-- ✅ **StashPanel** fully broken (snake_case args): `repo_id`/`include_untracked` → `repoId`/`includeUntracked` on list/create/pop/apply/drop
-- ✅ **PullRequestPanel** PR list broken: `repo_owner`/`repo_name` → `repoOwner`/`repoName`
-- ✅ **CommitContextMenu** revert/cherry-pick/reset/create-branch broken: `sha` → `commitSha`/`toSha`, `startPoint` → `fromSha`
-- ✅ **GitProfileManager** apply-profile broken: passed `repoPath`, backend wants `repoId` (prop + SettingsPanel call site updated)
-- ✅ **NewBranch modal** checkout checkbox was inert — now chains `cmd_checkout` after branch creation
-- ✅ **Stash modal** keepIndex checkbox was inert — backend `cmd_stash_create` now accepts `keep_index` (git2 `StashFlags::KEEP_INDEX`)
-- ✅ **tsconfig.json** scoped to `src/` — `tsc` no longer chokes on the separate `web/` landing page
-- ✅ **cargo test compile fix**: `layout.rs` test helper missed the `refs` field added to `CommitInfo` on 2026-05-19 — suite (52 tests) green again
-- ✅ **Window controls**: `core:window:allow-minimize/toggle-maximize/close` capabilities added — titlebar buttons work again
-- ✅ **Clone flow**: RepoPicker now opens the cloned repo and surfaces errors as toasts (was fire-and-forget)
-- ✅ **Titlebar a11y**: tab close was a `<button>` nested inside a `<button>` (invalid HTML) — now a keyboard-accessible `<span role="button">`
+### Full audit and overhaul — 2026-10-03 (d088390, 104df7d, 02286d8, 0c3a416, 407e83c, bbde24d)
 
-### Design Conformance + Feature Wiring Pass — 2026-05-19
-- ✅ **6 missing backend commands registered** in invoke_handler: `cmd_start_bisect`, `cmd_bisect_good`, `cmd_bisect_bad`, `cmd_abort_bisect`, `cmd_get_blame`, `cmd_semantic_search`
-- ✅ **5 modals wired** in App.tsx: `merge`, `cherry-pick`, `new-tag`, `rebase`, `add-worktree`
-- ✅ **3 new modal components** created: `MergeModal.tsx`, `CherryPickModal.tsx`, `NewTag.tsx`
-- ✅ **StashActions modal** created and wired — stash pop/apply/drop from sidebar
-- ✅ **SemanticSearch** field mismatch fixed: `subject` → `message`
-- ✅ **BisectModal** now reads returned `BisectStatus` (currentSha, remainingCount, testedCount)
-- ✅ **BisectBanner** Good/Bad/Skip buttons update state from returned status; fixed icon
-- ✅ **DnD wired** on commit rows (Graph.tsx), branch rows (Sidebar.tsx), file rows (Staging.tsx)
-- ✅ **PR panel** moved inside `app-main` with `position:absolute` — no longer covers titlebar+toolbar
-- ✅ **Terminal tab strip** redesigned: `0 4px` padding, `11.5px` font, active tab `margin-top:-1px`, terminal icon, close chevron
-- ✅ **Modal card** background corrected to `var(--bg)` (was `var(--bg-2)`)
-- ✅ **Modal close button** resized to `28×28` (was `24×24`)
-- ✅ **Modal footer** gap corrected to `10px` (was `8px`)
-- ✅ **Bisect banner** gap `12px`, progress bar background matches design, button sizes/weights corrected
-- ✅ **Bisect meta** color corrected to `var(--fg-2)` (was `var(--fg-3)`)
+**Backend (d088390)**
+- ✅ Safe checkouts for FF merge/pull, checkout and interactive rebase: never overwrite uncommitted work, report the blocking files
+- ✅ Push surfaces server rejections and sets upstream on first push; force push with lease
+- ✅ Auth: SSH agent → key files (ed25519/ecdsa/rsa) → credential helper → stored PAT (exact host match), bounded attempts
+- ✅ Merge, cherry-pick, revert and pull keep a resolvable conflict state; `status.conflicted`; commit/complete_merge honor MERGE_HEAD; abort keeps unrelated edits
+- ✅ Stage all/file handle deletions; hunk and line staging rebuilt on index blobs
+- ✅ Bisect rewritten (midpoint checkout, skip, state file, restore branch)
+- ✅ Short SHAs, refs and `HEAD` accepted wherever a revision is expected
+- ✅ Remote branch checkout creates a tracking branch; delete honors force
+- ✅ Amend and cherry-pick keep the original author; commit signing (OpenPGP, X.509, SSH)
+- ✅ Blame honors the revision and returns 1-based lines
+- ✅ All git work in `spawn_blocking`, per-repo write lock, repo manager lock never held during I/O, poison-tolerant locks
+- ✅ Open repositories persisted; paths normalized; single config dir with migration and atomic writes
+- ✅ Clone with auth; terminal shell selection and UTF-8-safe output; AI base_url honored, Ollama keyless
+- ✅ Human-readable errors with credentials redacted; no console window for git subprocesses; network and subprocess timeouts
 
-### Foundation Rewrite — 2026-05-18
-- ✅ Design tokens renamed to match handoff (`--bg`, `--fg`, `--accent-soft`, etc.)
-- ✅ New semantic tokens: `--feat`, `--fix`, `--chore`, `--added`, `--removed`, `--row-h`, `--radius-*`, `--shadow-*`
-- ✅ New keyframe animations: `gitsu-fadein`, `gitsu-slideover`, `gitsu-pulse`, `gitsu-spin`, `gitsu-shimmer`, `gitsu-dashflow`
-- ✅ `appStore.ts`: merged settings + workspace globals + modal/toast state
-- ✅ `repoStore.ts`: rewritten with per-tab UI state (diffMode, blameOn, bisect, commitDraft, sidebarSections)
-- ✅ `dragStore.ts`: new DnD state store
-- ✅ `types.ts`: new DTO types (CommitDTO, BranchDTO, FileChangeDTO, PRDTO, HunkDTO, BlameLineDTO)
-- ✅ `@tanstack/solid-virtual` added to dependencies
-- ⚠️ WorkspaceManager operations (create/rename/delete workspace) temporarily stubbed — will be reimplemented in future task
+**Graph (104df7d)** — pure tested lane layout (HEAD chain on lane 0, merges, octopus, criss-cross, stashes, WIP, out-of-window parents); single SVG per virtual window; refs column; working scopes; dimming search with match navigation; keyboard navigation; rewritten context menus; shared error helper; global `repoVersion`.
 
-- [x] **UI Polish — Search bars consolidation + design token restyling** — May 13
-  - Removed 2 dead search bars (Sidebar "Find anything…" + ActionToolbar global search)
-  - SemanticSearch moved into collapsible "AI Search" Section in sidebar
-  - Fixed stash error on repo open: `cmd_list_stashes` was called with wrong param `repoId` instead of `repo_id`, duplicate call removed (StashPanel handles it)
-  - StashPanel, GitProfileManager, CommitFilter fully restyled with design tokens (removed Tailwind classes)
-  - Kept: GraphToolbar filter (works), SemanticSearch (works, now collapsible)
+**Working tree (02286d8)** — correct status badges for staged/unstaged/untracked/conflicted; discard with confirmation; working-tree diff on click; hunk and line staging; diff parser fixes (doubled newlines, CRLF, real line numbers, binary and large-diff guards); commit header with files and blame; composer templates, amend, Ctrl+Enter, stage-all-and-commit, push after commit, real AI errors.
 
-- [x] **Settings Icon Fix** — Changed sun pattern to proper gear icon
-  - Fixed May 12 (2621)
-  - File: src/assets/Icon.settings.tsx
+**Git operations UI (0c3a416)** — fetch/pull/push busy state, real errors, upstream setup, undo; global shortcuts; merge local/remote branches; per-file conflict resolver for merge/cherry-pick/revert/rebase; operation banner; prefilled, validated dialogs; interactive rebase reorder with pointer events (WebView2).
 
-- [x] **Stale SHA on Repo Switch** — Fix "revspec not found" errors
-  - Fixed May 12, commit c172a1c
-  - File: src/components/Diff.tsx
-  - Solution: Stale-SHA guards after async invoke + silent clear on revspec errors
+**Shell (407e83c)** — tab restore, picker with browse/paste/recents/clone; focus and periodic refresh; auto-fetch; Escape closes overlays; sidebar filter, counts, menus, drag and drop; status bar; terminal lifecycle; settings tabs; PR panel; dead components removed.
 
-- [x] **0 Changes / 0 Staged Bug** — Untracked files not counted
-  - Fixed May 12 (2537)
-  - Issue: "0 Changes" display ignored untracked files in count
+**CI and release (bbde24d)** — CI checks, semantic-release from `v0.0.0`, version sync, installers on release.
 
-- [x] **Tab Navigation Bugs** — Close tab shows empty state, open from recent shows empty state
-  - Identified May 11 (2518, 2509)
-  - Status: 🚧 In Progress
+**Second audit pass — 2026-10-03 (uncommitted when this file was written; add the hash on commit)**
+- ✅ Keyring native backends enabled (Windows Credential Manager, macOS Keychain, Linux Secret Service/keyutils); before, keyring fell back to an in-memory mock and tokens/keys were lost on restart
+- ✅ Content Security Policy enabled (was `null`); IPC-only `connect-src`
+- ✅ Per-repository write lock in the backend; one mutating UI operation per repository ("Another operation is in progress")
+- ✅ AI base URLs restricted to https (http only for loopback); a connection test never sends the saved key to a different endpoint
+- ✅ Network operations: cancellation flag, relative local remote URLs resolved like `git`, remote-tracking refs updated after push
+- ✅ Backend commands for unstage hunk/lines and discard including staged changes; UI for delete remote branch, push single tag, delete remote tag, skip commit, submodule sync
+- ✅ "Sign commits with GPG" setting passed to commits; Conventional Commits breaking-change (`!`) toggle; lossless amend of unedited messages; per-repository commit drafts
+- ✅ Undo confirmation shows the backend undo plan and the reason when nothing can be undone
+- ✅ Global shortcuts ignored while a dialog is open (except the terminal toggle)
+- ✅ E2E suite added (`pnpm e2e`)
 
-- [x] **WIP Row Click Propagation** — Click on WIP row now opens Diff
-  - Fixed May 11, commit 8930071
-  - File: src/components/FileList.tsx
+### Earlier stabilization — 2026-05 to 2026-07 (condensed)
 
-- [x] **Selected Commit Reset on Tab Switch** — Clear stale selection state
-  - Fixed May 11, commit 0e60645
-  - File: src/store/repoStore.ts
+- **2026-07-10 (be136fa)** — Graph lane allocator rewrite (main branch straight, multi-waiter joins, no interrupted lanes); O(n²) graph render fixed with memos; column alignment and density-aware row height; frontend/backend argument mismatches fixed (stash, PR list, context menu, profile apply, new-branch checkout, stash keep-index); window control capabilities; clone flow opens the result; titlebar accessibility.
+- **2026-05-19 (a9cdf33)** — Refined redesign: missing commands registered (bisect, blame, semantic search); merge, cherry-pick, tag, rebase and worktree dialogs wired; stash actions; drag and drop on commits, branches and files; PR panel placement; modal and banner styling to spec.
+- **2026-05-18** — Foundation rewrite: design tokens, stores (`appStore`, `repoStore`, `dragStore`), DTO types, virtualized list dependency.
+- **2026-05-11 to 2026-05-13** — Stale-SHA guards on repository switch (c172a1c); untracked files counted in change totals; WIP row opens its diff (8930071); selection reset on tab switch (0e60645); settings icon; search bar consolidation.
 
 ---
 
 ## How to Update This File
 
-**When adding a feature:**
+Update this file in the **same commit** as the change (see `.claude/CLAUDE.md` and [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md)).
+
+**Adding a feature**
+
 ```markdown
-- [ ] **Feature Name** — Brief description
-  - Issue: (link to issue if applicable)
-  - Files: (modified/created files)
-  - Status: 📋 Planned / 🚧 In Development / ✅ Complete
+- [ ] 🚧 **Feature name** — One-line description; what is missing so far
 ```
 
-**When marking complete:**
-1. Change `[ ]` to `[x]`
-2. Add completion date and commit hash
-3. Add relevant files/components modified
+When it ships, switch to `- [x] ✅`, describe the final behavior and append `— <commit hash>, <YYYY-MM-DD>`.
 
-**When fixing a bug:**
-1. Add to "Bug Fixes & Stabilization" section
-2. Include commit hash and date
-3. Reference the affected files
+**Partial features** — use 🚧 and always state the limitation ("Backend only", "GitHub only", …).
 
-**Template for new features:**
-```markdown
-- [ ] **Feature Name** — One-line description
-  - Pilier (if applicable) | Timeline
-  - Components: List.tsx, Engine.rs
-  - Status: 📋 Planned / 🚧 In Development
-```
+**Modifying a feature** — update its line (behavior, limitation, latest commit hash/date). A bug fix inside a feature goes to "Bug Fixes & Stabilization" instead.
 
-See `.claude/CLAUDE.md` for automated tracking instructions.
+**Removing a feature** — move it to "Removed" as `- [-] ❌ **DEPRECATED: Name** — Removed <date> (<hash>): <reason>`.
+
+**Fixing a bug** — add a line under the current "Bug Fixes & Stabilization" heading: date, commit hash, affected area, what was wrong and how it was fixed.
+
+Only mark ✅ what you verified from the UI. Never add numbers (performance, counts) that the code or a test does not back up.

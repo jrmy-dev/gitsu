@@ -237,7 +237,10 @@ Don't use code feature flags. Instead:
 
 ## Links & Resources
 
-- **MVP Spec**: ./docs/gitsu-mvp.md
+- **MVP Spec (archived, outdated)**: ./docs/archive/gitsu-mvp.md
+- **Architecture**: ./docs/ARCHITECTURE.md
+- **Development Guide**: ./docs/DEVELOPMENT.md
+- **User Guide**: ./docs/USER_GUIDE.md
 - **Contributing Guide**: ./docs/CONTRIBUTING.md
 - **Feature Registry**: ./FEATURES.md (THIS IS YOUR SOURCE OF TRUTH)
 - **Repository**: https://github.com/jrmy-dev/gitsu
