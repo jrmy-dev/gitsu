@@ -223,7 +223,7 @@ export function ConflictResolver() {
   }
 
   const finishLabel = () => opState() === 'rebase' ? 'Continue rebase' : commitsResult() ? `Commit ${opLabel(opState()).toLowerCase()}` : 'Done';
-  const title = () => opState() === 'none' ? 'Resolve Conflicts' : `Resolve ${opLabel(opState())} Conflicts`;
+  const title = () => opState() === 'none' ? 'Resolve conflicts' : `Resolve ${opLabel(opState()).toLowerCase()} conflicts`;
 
   return (
     <ModalFrame
