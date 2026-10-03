@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0](https://github.com/jrmy-dev/gitsu/compare/v0.1.1...v0.2.0) (2026-10-03)
+
+### Features
+
+* redesign the landing page around the product's real screens ([8e7439d](https://github.com/jrmy-dev/gitsu/commit/8e7439d04a89fc766285ce787e2876f75e6ffa58))
+
 ## [0.1.1](https://github.com/jrmy-dev/gitsu/compare/v0.1.0...v0.1.1) (2026-10-03)
 
 ### Bug Fixes
