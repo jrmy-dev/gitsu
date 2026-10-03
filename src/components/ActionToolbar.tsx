@@ -1,9 +1,9 @@
-import { createSignal, Show, onCleanup } from 'solid-js';
+import { createSignal, Show, onCleanup, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
-import { invoke } from '@tauri-apps/api/core';
-import { getActiveRepo, activeRepoId, refreshRepoStatus } from '../stores/repoStore';
+import { getActiveRepo } from '../stores/repoStore';
 import { openModal, terminalOpen, setTerminalOpen, prPanelOpen, setPrPanelOpen } from '../stores/appStore';
-import { showToast } from './Toast';
+import { busyOp, runFetch, runPull, runPush, runUndo, type SyncOp } from '../gitActions';
+import { registerGlobalShortcuts, shortcutHint } from '../shortcuts';
 
 interface ToolbarBtnProps {
   icon: JSX.Element;
@@ -21,16 +21,21 @@ function ToolbarBtn(props: ToolbarBtnProps) {
   onCleanup(() => clearTimeout(timer));
 
   return (
-    <div class="toolbar-btn-wrap" style="position:relative">
+    // Hover is tracked on the wrapper: a disabled button has pointer-events:none and
+    // would never fire mouseleave, leaving the tooltip stuck while an op is running.
+    <div
+      class="toolbar-btn-wrap"
+      style="position:relative"
+      onMouseEnter={() => { timer = setTimeout(() => setShowTip(true), 400); }}
+      onMouseLeave={() => { clearTimeout(timer); setShowTip(false); }}
+    >
       <button
         class="toolbar-btn"
         classList={{ active: !!props.active, disabled: !!props.disabled }}
         data-active={props.active ? 'true' : undefined}
         disabled={props.disabled}
-        onClick={props.onClick}
-        onMouseEnter={() => { timer = setTimeout(() => setShowTip(true), 400); }}
-        onMouseLeave={() => { clearTimeout(timer); setShowTip(false); }}
-        aria-label={props.label}
+        onClick={() => { clearTimeout(timer); setShowTip(false); props.onClick?.(); }}
+        aria-label={props.kbd ? `${props.label} (${props.kbd})` : props.label}
       >
         {props.icon}
       </button>
@@ -51,12 +56,25 @@ function ToolbarDivider() {
 }
 
 export function ActionToolbar() {
-  const branch = () => getActiveRepo()?.branch ?? 'main';
+  const branch = () => getActiveRepo()?.branch ?? '—';
+  const noRepo = () => !getActiveRepo();
+  const syncDisabled = () => noRepo() || busyOp() !== null;
+
+  onMount(() => {
+    const dispose = registerGlobalShortcuts();
+    onCleanup(dispose);
+  });
+
+  const busyIcon = (op: SyncOp, icon: JSX.Element) => (
+    <Show when={busyOp() === op} fallback={icon}>
+      <span class="spinner toolbar-spinner" />
+    </Show>
+  );
 
   return (
     <div class="toolbar">
       {/* Group 1: Branch pill */}
-      <button class="branch-pill" onClick={() => openModal('new-branch')}>
+      <button class="branch-pill" disabled={noRepo()} onClick={() => openModal('new-branch')} title="Create a branch">
         <span class="branch-dot" />
         {ico(<><circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="3.5" r="1.5"/><path d="M4 5v6M4 9c0-3 8-2 8-4"/></>)}
         <span class="branch-name">{branch()}</span>
@@ -65,57 +83,48 @@ export function ActionToolbar() {
 
       <ToolbarDivider />
 
-      {/* Group 2: History */}
-      <ToolbarBtn icon={<IconUndo />}  label="Undo"  kbd="⌘Z" />
-      <ToolbarBtn icon={<IconRedo />}  label="Redo"  kbd="⌘⇧Z" />
+      {/* Group 2: History — no redo: the backend has no way to replay an undone operation. */}
+      <ToolbarBtn icon={busyIcon('undo', <IconUndo />)} label="Undo last operation" kbd={shortcutHint('undo')}
+        disabled={syncDisabled()} onClick={() => { void runUndo(); }} />
 
       <ToolbarDivider />
 
       {/* Group 3: Sync */}
-      <ToolbarBtn icon={<IconFetch />} label="Fetch"  kbd="⌘⇧F" disabled={!getActiveRepo()} onClick={async () => {
-        const id = activeRepoId();
-        try { await invoke('cmd_fetch', { repoId: id }); if (id) await refreshRepoStatus(id); showToast('Fetched', 'success'); }
-        catch (e: any) { showToast(e?.message ?? 'Fetch failed', 'error'); }
-      }} />
-      <ToolbarBtn icon={<IconPull />}  label="Pull"   kbd="⌘⇧P" disabled={!getActiveRepo()} onClick={async () => {
-        const id = activeRepoId();
-        try { await invoke('cmd_pull', { repoId: id }); if (id) await refreshRepoStatus(id); showToast('Pulled', 'success'); }
-        catch (e: any) { showToast(e?.message ?? 'Pull failed', 'error'); }
-      }} />
-      <ToolbarBtn icon={<IconPush />}  label="Push"   kbd="⌘⇧U" disabled={!getActiveRepo()} onClick={async () => {
-        const id = activeRepoId();
-        try { await invoke('cmd_push', { repoId: id }); if (id) await refreshRepoStatus(id); showToast('Pushed', 'success'); }
-        catch (e: any) { showToast(e?.message ?? 'Push failed', 'error'); }
-      }} />
+      <ToolbarBtn icon={busyIcon('fetch', <IconFetch />)} label={busyOp() === 'fetch' ? 'Fetching…' : 'Fetch'} kbd={shortcutHint('fetch')}
+        disabled={syncDisabled()} onClick={() => { void runFetch(); }} />
+      <ToolbarBtn icon={busyIcon('pull', <IconPull />)} label={busyOp() === 'pull' ? 'Pulling…' : 'Pull'} kbd={shortcutHint('pull')}
+        disabled={syncDisabled()} onClick={() => { void runPull(); }} />
+      <ToolbarBtn icon={busyIcon('push', <IconPush />)} label={busyOp() === 'push' ? 'Pushing…' : 'Push'} kbd={shortcutHint('push')}
+        disabled={syncDisabled()} onClick={() => { void runPush(); }} />
 
       <ToolbarDivider />
 
       {/* Group 4: Branch ops */}
-      <ToolbarBtn icon={<IconBranch />}  label="New branch"         kbd="⌘B"  onClick={() => openModal('new-branch')} />
-      <ToolbarBtn icon={<IconMerge />}   label="Merge"                         onClick={() => openModal('merge')} />
-      <ToolbarBtn icon={<IconRebase />}  label="Interactive rebase"            onClick={() => openModal('rebase')} />
-      <ToolbarBtn icon={<IconCherry />}  label="Cherry-pick"                   onClick={() => openModal('cherry-pick')} />
+      <ToolbarBtn icon={<IconBranch />}  label="New branch"         kbd={shortcutHint('newBranch')} disabled={noRepo()} onClick={() => openModal('new-branch')} />
+      <ToolbarBtn icon={<IconMerge />}   label="Merge"              disabled={noRepo()} onClick={() => openModal('merge')} />
+      <ToolbarBtn icon={<IconRebase />}  label="Interactive rebase" disabled={noRepo()} onClick={() => openModal('rebase')} />
+      <ToolbarBtn icon={<IconCherry />}  label="Cherry-pick"        disabled={noRepo()} onClick={() => openModal('cherry-pick')} />
 
       <ToolbarDivider />
 
       {/* Group 5: Working tree */}
-      <ToolbarBtn icon={<IconStash />}  label="Stash"  onClick={() => openModal('stash')} />
-      <ToolbarBtn icon={<IconTag />}    label="Tag"    onClick={() => openModal('new-tag')} />
-      <ToolbarBtn icon={<IconBisect />} label="Bisect" onClick={() => openModal('bisect')} />
+      <ToolbarBtn icon={<IconStash />}  label="Stash"  disabled={noRepo()} onClick={() => openModal('stash')} />
+      <ToolbarBtn icon={<IconTag />}    label="Tag"    disabled={noRepo()} onClick={() => openModal('new-tag')} />
+      <ToolbarBtn icon={<IconBisect />} label="Bisect" disabled={noRepo()} onClick={() => openModal('bisect')} />
 
       <ToolbarDivider />
 
       {/* Group 6: Conflicts */}
-      <ToolbarBtn icon={<IconConflict />} label="Resolve conflicts" onClick={() => openModal('conflicts')} />
+      <ToolbarBtn icon={<IconConflict />} label="Resolve conflicts" disabled={noRepo()} onClick={() => openModal('conflicts')} />
 
       {/* Spacer */}
       <div style="flex:1" />
 
       {/* Group 7: Right cluster */}
-      <ToolbarBtn icon={<IconSparkle />}  label="Ask AI"        kbd="⌘P"  onClick={() => openModal('search')} />
+      <ToolbarBtn icon={<IconSparkle />}  label="Ask AI"        kbd={shortcutHint('search')}   disabled={noRepo()} onClick={() => openModal('search')} />
       <ToolbarBtn icon={<IconGlobe />}    label="Pull Requests"            active={prPanelOpen()} onClick={() => setPrPanelOpen(v => !v)} />
-      <ToolbarBtn icon={<IconTerminal />} label="Terminal"      kbd="⌘`"  active={terminalOpen()} onClick={() => setTerminalOpen(v => !v)} />
-      <ToolbarBtn icon={<IconFolder />}   label="Open repo"     kbd="⌘O"  onClick={() => openModal('repo-picker')} />
+      <ToolbarBtn icon={<IconTerminal />} label="Terminal"      kbd={shortcutHint('terminal')} active={terminalOpen()} onClick={() => setTerminalOpen(v => !v)} />
+      <ToolbarBtn icon={<IconFolder />}   label="Open repo"     kbd={shortcutHint('openRepo')} onClick={() => openModal('repo-picker')} />
     </div>
   );
 }
@@ -131,7 +140,6 @@ const ico = (paths: JSX.Element) => (
 );
 
 const IconUndo     = () => ico(<path d="M4 7h6.5a3 3 0 0 1 0 6H5M4 7l3-3M4 7l3 3"/>);
-const IconRedo     = () => ico(<path d="M12 7H5.5a3 3 0 0 0 0 6H11M12 7 9 4M12 7 9 10"/>);
 const IconFetch    = () => ico(<><circle cx="8" cy="8" r="5"/><path d="m6.5 7.5 1.5 1.5 1.5-1.5M8 5v4"/></>);
 const IconPull     = () => ico(<><path d="M8 2v8M5 7l3 3 3-3M3 13h10"/></>);
 const IconPush     = () => ico(<><path d="M8 14V6M5 9l3-3 3 3M3 3h10"/></>);

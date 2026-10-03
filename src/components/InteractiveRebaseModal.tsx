@@ -1,10 +1,17 @@
-import { createSignal, createEffect, For, Show } from 'solid-js';
+import { createSignal, createEffect, For, Index, Show, onMount, onCleanup } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './modals/ModalFrame';
 import { showToast } from './Toast';
-import type { BranchInfo, RebaseAction, RebaseCommitPlan, RebasePlan, RebasePreview } from '../types';
+import { errorMessage } from '../utils/errorHandler';
+import { getActiveRepo, notifyRepoChanged, selectedCommitSha } from '../stores/repoStore';
+import { isEditableTarget } from '../shortcuts';
+import type { BranchInfo, RebaseAction, RebaseCommitPlan, RebasePlan, RebasePreview, StatusInfo } from '../types';
 
 type Step = 'select-onto' | 'plan' | 'preview' | 'applying';
+
+// 'edit' is omitted: the backend rejects it (it cannot pause mid-rebase).
+const UI_ACTIONS: RebaseAction[] = ['pick', 'reword', 'squash', 'fixup', 'drop'];
+const ACTION_KEYS: Record<string, RebaseAction> = { p: 'pick', r: 'reword', s: 'squash', f: 'fixup', d: 'drop' };
 
 const ACTION_LABEL: Record<RebaseAction, string> = {
   pick:   'Pick',
@@ -37,14 +44,32 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
   const [focusedIdx, setFocusedIdx] = createSignal<number>(0);
   const [rewordingIdx, setRewordingIdx] = createSignal<number | null>(null);
 
+  const [dirty, setDirty] = createSignal(false);
+  const selectedSha = selectedCommitSha();
+  const currentBranch = () => getActiveRepo()?.branch;
+
+  // apply_rebase refuses a dirty tree; checking up front gives a clear message before planning.
+  const checkDirty = async (): Promise<boolean> => {
+    try {
+      const st = await invoke<StatusInfo>('cmd_get_status', { repoId: props.repoId });
+      const isDirty = st.staged.length + st.unstaged.length + (st.conflicted?.length ?? 0) > 0;
+      setDirty(isDirty);
+      return isDirty;
+    } catch {
+      return false;
+    }
+  };
+
   createEffect(async () => {
+    void checkDirty();
     try {
       const bs = await invoke<BranchInfo[]>('cmd_list_branches', { repoId: props.repoId });
-      setBranches(bs);
-      const defaultOnto = bs.find(b => b.is_local && !b.is_head)?.name ?? bs[0]?.name ?? 'main';
+      const usable = bs.filter(b => b.name !== currentBranch() && !b.name.endsWith('/HEAD'));
+      setBranches(usable);
+      const defaultOnto = selectedSha ?? usable.find(b => b.is_local)?.name ?? usable[0]?.name ?? '';
       setOntoRef(defaultOnto);
     } catch (e) {
-      setError(String(e));
+      setError(errorMessage(e));
     }
   });
 
@@ -52,6 +77,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     setLoading(true);
     setError(null);
     try {
+      if (await checkDirty()) return;
       const p = await invoke<RebasePlan>('cmd_prepare_rebase', {
         repoId: props.repoId,
         ontoRef: ontoRef(),
@@ -61,9 +87,10 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
         return;
       }
       setPlan(p);
+      setFocusedIdx(0);
       setStep('plan');
     } catch (e) {
-      setError(String(e));
+      setError(errorMessage(e));
     } finally {
       setLoading(false);
     }
@@ -96,8 +123,11 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     updatePlan(commits => {
       const [moved] = commits.splice(from, 1);
       commits.splice(to, 0, moved);
-      commits.forEach((c, i) => { c.order = i; });
-      return commits;
+      // Nothing to squash into at the top of the list.
+      if (commits[0] && (commits[0].action === 'squash' || commits[0].action === 'fixup')) {
+        commits[0] = { ...commits[0], action: 'pick' };
+      }
+      return commits.map((c, i) => (c.order === i ? c : { ...c, order: i }));
     });
   };
 
@@ -117,7 +147,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
       setPreview(prev);
       setStep('preview');
     } catch (e) {
-      setError(String(e));
+      setError(errorMessage(e));
     } finally {
       setLoading(false);
     }
@@ -126,24 +156,82 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
   const handleApply = async () => {
     const p = plan();
     if (!p) return;
+    if (p.commits.some(c => c.action === 'reword' && !c.message.trim())) {
+      setError('A reworded commit needs a message.');
+      return;
+    }
     setLoading(true);
     setError(null);
+    if (await checkDirty()) { setLoading(false); return; }
     setStep('applying');
     try {
       await invoke('cmd_apply_rebase', { repoId: props.repoId, plan: p });
-      showToast('Rebase complete', 'success');
+      const n = preview()?.estimated_result_commits ?? p.commits.length;
+      const onto = /^[0-9a-f]{40}$/i.test(p.onto_branch) ? p.onto_branch.slice(0, 7) : p.onto_branch;
+      showToast('Rebase complete', 'success', `${n} commit${n === 1 ? '' : 's'} onto ${onto}`);
       props.onClose();
     } catch (e) {
-      setError(String(e));
+      setError(errorMessage(e));
       setStep('preview');
     } finally {
       setLoading(false);
+      notifyRepoChanged();
     }
   };
 
+  // Pointer-based reordering: HTML5 drag events never fire in WebView2 while
+  // Tauri's native file-drop handler is enabled (App relies on it for repo drops).
+  const rowEls: HTMLElement[] = [];
+  const startRowDrag = (e: PointerEvent, idx: number) => {
+    e.preventDefault();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setFocusedIdx(idx);
+    setDraggingIdx(idx);
+    setDragOverIdx(idx);
+  };
+  const moveRowDrag = (e: PointerEvent) => {
+    if (draggingIdx() === null) return;
+    const n = plan()?.commits.length ?? 0;
+    for (let i = 0; i < n; i++) {
+      const r = rowEls[i]?.getBoundingClientRect();
+      if (r && e.clientY >= r.top && e.clientY < r.bottom) { setDragOverIdx(i); return; }
+    }
+  };
+  const endRowDrag = () => {
+    const from = draggingIdx();
+    const to = dragOverIdx();
+    setDraggingIdx(null);
+    setDragOverIdx(null);
+    if (from !== null && to !== null && from !== to) {
+      handleReorder(from, to);
+      setFocusedIdx(to);
+    }
+  };
+
+  const onKey = (e: KeyboardEvent) => {
+    const p = plan();
+    if (step() !== 'plan' || !p || isEditableTarget(e.target) || e.ctrlKey || e.metaKey) return;
+    const idx = focusedIdx();
+    if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      const delta = e.key === 'ArrowUp' ? -1 : 1;
+      const next = Math.max(0, Math.min(p.commits.length - 1, idx + delta));
+      if (e.altKey) handleReorder(idx, next);
+      setFocusedIdx(next);
+      return;
+    }
+    const action = !e.altKey && !e.shiftKey ? ACTION_KEYS[e.key.toLowerCase()] : undefined;
+    if (!action) return;
+    if ((action === 'squash' || action === 'fixup') && idx === 0) return;
+    e.preventDefault();
+    handleSetAction(idx, action);
+  };
+  onMount(() => window.addEventListener('keydown', onKey));
+  onCleanup(() => window.removeEventListener('keydown', onKey));
+
   const subtitle = () => {
     if (step() === 'select-onto') return 'Select the base branch';
-    if (step() === 'plan') return `${plan()?.commits.length ?? 0} commits · P pick  R reword  S squash  F fixup  D drop`;
+    if (step() === 'plan') return `${plan()?.commits.length ?? 0} commits, oldest first · drag or Alt+↑/↓ to reorder · P R S F D to set action`;
     if (step() === 'preview') return 'Review changes before applying';
     return 'Applying rebase…';
   };
@@ -153,9 +241,17 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
       title="Interactive Rebase"
       subtitle={subtitle()}
       width={700}
+      busy={step() === 'applying'}
       onClose={props.onClose}
     >
       <div style="display:flex;flex-direction:column;gap:12px;min-height:320px">
+
+        <Show when={dirty() && step() !== 'applying'}>
+          <div class="rebase-dirty-banner">
+            You have uncommitted changes. Commit or stash them before rebasing — the rebase rewrites the working tree.
+            <button class="btn-secondary" style="margin-left:auto;padding:3px 10px;font-size:11.5px" onClick={() => void checkDirty()}>Re-check</button>
+          </div>
+        </Show>
 
         {/* Error banner */}
         <Show when={error()}>
@@ -181,12 +277,19 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                 value={ontoRef()}
                 onChange={e => setOntoRef(e.currentTarget.value)}
               >
-                <For each={branches().filter(b => b.is_local && !b.is_head)}>{(b) => (
-                  <option value={b.name}>{b.name}</option>
-                )}</For>
-                <For each={branches().filter(b => !b.is_local)}>{(b) => (
-                  <option value={b.name}>{b.name}</option>
-                )}</For>
+                <Show when={selectedSha}>
+                  <option value={selectedSha!} selected={ontoRef() === selectedSha}>Selected commit {selectedSha!.slice(0, 7)}</option>
+                </Show>
+                <optgroup label="Local">
+                  <For each={branches().filter(b => b.is_local)}>{(b) => (
+                    <option value={b.name} selected={ontoRef() === b.name}>{b.name}</option>
+                  )}</For>
+                </optgroup>
+                <optgroup label="Remote">
+                  <For each={branches().filter(b => !b.is_local)}>{(b) => (
+                    <option value={b.name} selected={ontoRef() === b.name}>{b.name}</option>
+                  )}</For>
+                </optgroup>
               </select>
             </div>
           </div>
@@ -197,7 +300,9 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
           {(p) => (
             <div style={{ display: 'flex', 'flex-direction': 'column', flex: 1, 'min-height': 0 }}>
               <div style={{ flex: 1, 'overflow-y': 'auto', display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
-                <For each={p().commits}>{(commit, idx) => (
+                <Index each={p().commits}>{(commitAcc, i) => {
+                  const idx = () => i;
+                  return (
                   <div
                     style={{
                       display: 'grid',
@@ -211,24 +316,20 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                         : dragOverIdx() === idx() ? 'var(--accent-soft)' : 'transparent',
                       opacity: draggingIdx() === idx() ? 0.4 : 1,
                       cursor: 'default',
-                      'border-left': `2px solid ${ACTION_COLOR[commit.action]}`,
+                      'border-left': `2px solid ${ACTION_COLOR[commitAcc().action]}`,
                       transition: 'opacity 0.1s',
                     }}
+                    ref={(el) => { rowEls[i] = el; }}
                     onClick={() => setFocusedIdx(idx())}
-                    draggable={true}
-                    onDragStart={() => setDraggingIdx(idx())}
-                    onDragEnd={() => { setDraggingIdx(null); setDragOverIdx(null); }}
-                    onDragOver={(e) => { e.preventDefault(); setDragOverIdx(idx()); }}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      const from = draggingIdx();
-                      if (from !== null) handleReorder(from, idx());
-                      setDraggingIdx(null);
-                      setDragOverIdx(null);
-                    }}
                   >
                     {/* Drag handle */}
-                    <div style={{ color: 'var(--fg-4)', cursor: 'grab', display: 'flex', 'align-items': 'center', 'justify-content': 'center' }}>
+                    <div
+                      style={{ color: 'var(--fg-4)', cursor: draggingIdx() === null ? 'grab' : 'grabbing', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'touch-action': 'none' }}
+                      onPointerDown={(e) => startRowDrag(e, idx())}
+                      onPointerMove={moveRowDrag}
+                      onPointerUp={endRowDrag}
+                      onPointerCancel={() => { setDraggingIdx(null); setDragOverIdx(null); }}
+                    >
                       <svg width="10" height="14" viewBox="0 0 10 14" fill="currentColor">
                         <circle cx="3" cy="3" r="1.2"/><circle cx="7" cy="3" r="1.2"/>
                         <circle cx="3" cy="7" r="1.2"/><circle cx="7" cy="7" r="1.2"/>
@@ -237,22 +338,22 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                     </div>
                     {/* SHA */}
                     <div style={{ 'font-family': 'var(--font-mono)', 'font-size': '10px', color: 'var(--fg-4)' }}>
-                      {commit.sha.slice(0, 7)}
+                      {commitAcc().sha.slice(0, 7)}
                     </div>
                     {/* Message + reword input */}
                     <div style={{ 'min-width': 0 }}>
                       <Show
                         when={rewordingIdx() === idx()}
                         fallback={
-                          <div style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', 'font-size': '12px', color: commit.action === 'drop' ? 'var(--fg-4)' : 'var(--fg)', 'text-decoration': commit.action === 'drop' ? 'line-through' : 'none' }}>
-                            {commit.message}
+                          <div style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', 'font-size': '12px', color: commitAcc().action === 'drop' ? 'var(--fg-4)' : 'var(--fg)', 'text-decoration': commitAcc().action === 'drop' ? 'line-through' : 'none' }}>
+                            {commitAcc().message}
                           </div>
                         }
                       >
                         <input
                           class="form-input"
                           style={{ padding: '2px 6px', 'font-size': '11.5px', width: '100%', height: '26px' }}
-                          value={commit.message}
+                          value={commitAcc().message}
                           onInput={e => handleRewordMessage(idx(), e.currentTarget.value)}
                           onClick={e => e.stopPropagation()}
                           autofocus
@@ -261,22 +362,19 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                     </div>
                     {/* Author */}
                     <div style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', 'font-size': '10.5px', color: 'var(--fg-4)' }}>
-                      {commit.author}
+                      {commitAcc().author}
                     </div>
                     {/* Action select */}
                     <select
                       class="form-input"
-                      style={{ padding: '2px 4px', 'font-size': '11px', color: ACTION_COLOR[commit.action], height: '26px' }}
-                      value={commit.action}
+                      style={{ padding: '2px 4px', 'font-size': '11px', color: ACTION_COLOR[commitAcc().action], height: '26px' }}
+                      value={commitAcc().action}
                       onChange={e => handleSetAction(idx(), e.currentTarget.value as RebaseAction)}
                       onClick={e => e.stopPropagation()}
                     >
-                      <option value="pick">Pick</option>
-                      <option value="reword">Reword</option>
-                      <option value="edit">Edit</option>
-                      <option value="squash" disabled={idx() === 0}>Squash</option>
-                      <option value="fixup" disabled={idx() === 0}>Fixup</option>
-                      <option value="drop">Drop</option>
+                      <For each={UI_ACTIONS}>{(a) => (
+                        <option value={a} disabled={(a === 'squash' || a === 'fixup') && idx() === 0}>{ACTION_LABEL[a]}</option>
+                      )}</For>
                     </select>
                     {/* Move up/down */}
                     <div style={{ display: 'flex', gap: '2px' }}>
@@ -302,11 +400,12 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                       </button>
                     </div>
                   </div>
-                )}</For>
+                  );
+                }}</Index>
               </div>
               {/* Action legend */}
               <div style={{ 'border-top': '1px solid var(--border)', 'padding-top': '6px', 'margin-top': '4px', display: 'flex', gap: '12px', 'flex-wrap': 'wrap' }}>
-                <For each={Object.entries(ACTION_COLOR) as [RebaseAction, string][]}>{([action, color]) => (
+                <For each={UI_ACTIONS.map(a => [a, ACTION_COLOR[a]] as [RebaseAction, string])}>{([action, color]) => (
                   <span style={{ 'font-size': '10px', color, display: 'flex', 'align-items': 'center', gap: '3px' }}>
                     <span style={{ 'font-weight': 700 }}>{action[0].toUpperCase()}</span>
                     <span style={{ color: 'var(--fg-4)' }}>{ACTION_LABEL[action]}</span>
@@ -397,7 +496,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
           </Show>
           <button class="btn-secondary" onClick={props.onClose} disabled={loading()}>Cancel</button>
           <Show when={step() === 'select-onto'}>
-            <button class="btn-primary" disabled={loading() || !ontoRef()} onClick={handlePrepare}>
+            <button class="btn-primary" disabled={loading() || !ontoRef() || dirty()} onClick={handlePrepare}>
               {loading() ? '…' : 'Next'}
             </button>
           </Show>
@@ -407,7 +506,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
             </button>
           </Show>
           <Show when={step() === 'preview'}>
-            <button class="btn-primary" disabled={loading()} onClick={handleApply}>
+            <button class="btn-primary" disabled={loading() || dirty()} onClick={handleApply}>
               {loading() ? '…' : 'Apply Rebase'}
             </button>
           </Show>

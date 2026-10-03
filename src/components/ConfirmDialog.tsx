@@ -1,97 +1,80 @@
-import { createSignal, Show, createContext, useContext, createEffect, onCleanup } from 'solid-js';
+import { createSignal, Show, createEffect, onCleanup } from 'solid-js';
 import type { ParentProps } from 'solid-js';
 
-interface ConfirmOptions {
+export interface ConfirmOptions {
   title: string;
   message: string;
+  /** Optional monospace block (SHA, reflog entry, path...) shown under the message. */
+  detail?: string;
   confirmLabel?: string;
+  cancelLabel?: string;
   dangerConfirm?: boolean;
 }
-
-interface ConfirmContextValue {
-  confirm: (opts: ConfirmOptions) => Promise<boolean>;
-}
-
-const ConfirmContext = createContext<ConfirmContextValue>();
 
 interface PendingConfirm extends ConfirmOptions {
   resolve: (value: boolean) => void;
 }
 
+const [pending, setPending] = createSignal<PendingConfirm | null>(null);
+
+/**
+ * Promise-based replacement for window.confirm(). Resolves true when the user
+ * confirms, false on cancel / Escape / backdrop click. Requires <ConfirmProvider>
+ * to be mounted (it is, in App); without it, falls back to window.confirm.
+ */
+export function confirm(opts: ConfirmOptions): Promise<boolean> {
+  if (!providerMounted) {
+    const text = [opts.title, opts.message, opts.detail].filter(Boolean).join('\n\n');
+    return Promise.resolve(window.confirm(text));
+  }
+  // Only one dialog at a time: a second request while one is open is treated as cancelled.
+  if (pending()) return Promise.resolve(false);
+  return new Promise<boolean>((resolve) => setPending({ ...opts, resolve }));
+}
+
+let providerMounted = false;
+
+function settle(value: boolean) {
+  const p = pending();
+  setPending(null);
+  p?.resolve(value);
+}
+
 export function ConfirmProvider(props: ParentProps) {
-  const [pending, setPending] = createSignal<PendingConfirm | null>(null);
-
-  const confirm = (opts: ConfirmOptions): Promise<boolean> => {
-    if (pending()) return Promise.resolve(false);
-    return new Promise<boolean>((resolve) => {
-      setPending({ ...opts, resolve });
-    });
-  };
-
-  const handleConfirm = () => {
-    pending()?.resolve(true);
-    setPending(null);
-  };
-
-  const handleCancel = () => {
-    pending()?.resolve(false);
-    setPending(null);
-  };
+  providerMounted = true;
+  onCleanup(() => { providerMounted = false; settle(false); });
 
   createEffect(() => {
     if (!pending()) return;
+    // Capture phase + stopPropagation so Escape/Enter don't also reach an underlying modal.
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') handleCancel();
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); settle(false); }
+      else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); settle(true); }
     };
-    document.addEventListener('keydown', handler);
-    onCleanup(() => document.removeEventListener('keydown', handler));
+    window.addEventListener('keydown', handler, true);
+    onCleanup(() => window.removeEventListener('keydown', handler, true));
   });
 
   return (
-    <ConfirmContext.Provider value={{ confirm }}>
+    <>
       {props.children}
+      <PromptHost />
       <Show when={pending()}>
         {(p) => (
-          <div
-            style={{
-              position: 'fixed', inset: 0, 'z-index': 9000,
-              background: 'oklch(0 0 0 / 0.6)',
-              display: 'flex', 'align-items': 'center', 'justify-content': 'center',
-            }}
-            onClick={handleCancel}
-          >
-            <div
-              style={{
-                background: 'var(--bg-2)', border: '1px solid var(--border-strong)',
-                'border-radius': '8px', padding: '24px', 'max-width': '380px', width: '100%',
-                'box-shadow': 'var(--shadow-pop)',
-              }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <h3 style={{ margin: '0 0 8px', 'font-size': '14px', 'font-weight': 600, color: 'var(--fg)' }}>
-                {p().title}
-              </h3>
-              <p style={{ margin: '0 0 20px', 'font-size': '12px', color: 'var(--fg-3)', 'line-height': '1.5' }}>
-                {p().message}
-              </p>
-              <div style={{ display: 'flex', gap: '8px', 'justify-content': 'flex-end' }}>
+          <div class="confirm-backdrop" onClick={() => settle(false)}>
+            <div class="confirm-dialog gitsu-fadein" role="alertdialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
+              <h3 class="confirm-title">{p().title}</h3>
+              <p class="confirm-message">{p().message}</p>
+              <Show when={p().detail}>
+                <pre class="confirm-detail">{p().detail}</pre>
+              </Show>
+              <div class="confirm-actions">
+                <button class="btn-secondary" onClick={() => settle(false)}>{p().cancelLabel ?? 'Cancel'}</button>
                 <button
-                  onClick={handleCancel}
-                  style={{
-                    padding: '6px 14px', background: 'var(--bg-2)', border: '1px solid var(--border-strong)',
-                    'border-radius': '4px', color: 'var(--fg-2)', 'font-size': '12px', cursor: 'pointer',
-                  }}
-                >
-                  Cancel
-                </button>
-                <button
-                  onClick={handleConfirm}
-                  style={{
-                    padding: '6px 14px',
-                    background: p().dangerConfirm ? 'var(--color-danger, #991b1b)' : 'var(--accent)',
-                    border: 'none', 'border-radius': '4px', color: 'white',
-                    'font-size': '12px', cursor: 'pointer', 'font-weight': 500,
-                  }}
+                  class="btn-primary"
+                  classList={{ 'confirm-danger': !!p().dangerConfirm }}
+                  ref={(el) => queueMicrotask(() => el.focus())}
+                  onClick={() => settle(true)}
                 >
                   {p().confirmLabel ?? 'Confirm'}
                 </button>
@@ -100,12 +83,94 @@ export function ConfirmProvider(props: ParentProps) {
           </div>
         )}
       </Show>
-    </ConfirmContext.Provider>
+    </>
   );
 }
 
-export function useConfirm(): ConfirmContextValue {
-  const ctx = useContext(ConfirmContext);
-  if (!ctx) throw new Error('useConfirm must be used inside ConfirmProvider');
-  return ctx;
+/** Kept for existing callers; prefer importing `confirm` directly. */
+export function useConfirm(): { confirm: (opts: ConfirmOptions) => Promise<boolean> } {
+  return { confirm };
+}
+
+// ── Text prompt (shell agent) ───────────────────────────────────────────────
+
+export interface PromptOptions {
+  title: string;
+  message?: string;
+  label?: string;
+  initial?: string;
+  placeholder?: string;
+  confirmLabel?: string;
+  /** Returns an error message to block submission, or null when the value is acceptable. */
+  validate?: (value: string) => string | null;
+}
+
+interface PendingPrompt extends PromptOptions {
+  resolve: (value: string | null) => void;
+}
+
+const [pendingPrompt, setPendingPrompt] = createSignal<PendingPrompt | null>(null);
+
+/** Promise-based replacement for window.prompt(). Resolves the trimmed value, or null when cancelled. */
+export function promptText(opts: PromptOptions): Promise<string | null> {
+  pendingPrompt()?.resolve(null);
+  return new Promise<string | null>((resolve) => setPendingPrompt({ ...opts, resolve }));
+}
+
+function PromptHost() {
+  const [value, setValue] = createSignal('');
+  const [error, setError] = createSignal<string | null>(null);
+
+  const close = (result: string | null) => {
+    const p = pendingPrompt();
+    setPendingPrompt(null);
+    p?.resolve(result);
+  };
+
+  const submit = () => {
+    const p = pendingPrompt();
+    if (!p) return;
+    const v = value().trim();
+    const err = !v ? 'Value required' : p.validate?.(v) ?? null;
+    if (err) { setError(err); return; }
+    close(v);
+  };
+
+  createEffect(() => {
+    const p = pendingPrompt();
+    if (!p) return;
+    setValue(p.initial ?? '');
+    setError(null);
+  });
+
+  return (
+    <Show when={pendingPrompt()}>
+      {(p) => (
+        <div class="confirm-backdrop" onClick={() => close(null)}>
+          <div class="confirm-dialog gitsu-fadein" role="dialog" aria-modal="true" aria-label={p().title} onClick={(e) => e.stopPropagation()}>
+            <h3 class="confirm-title">{p().title}</h3>
+            <Show when={p().message}><p class="confirm-message">{p().message}</p></Show>
+            <Show when={p().label}><label class="form-label">{p().label}</label></Show>
+            <input
+              class="form-input mono prompt-input"
+              value={value()}
+              placeholder={p().placeholder ?? ''}
+              ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
+              onInput={(e) => { setValue(e.currentTarget.value); setError(null); }}
+              onKeyDown={(e) => {
+                // Stop here so an underlying modal / global shortcut doesn't also react.
+                if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); }
+                else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submit(); }
+              }}
+            />
+            <Show when={error()}><div class="prompt-error">{error()}</div></Show>
+            <div class="confirm-actions">
+              <button class="btn-secondary" onClick={() => close(null)}>Cancel</button>
+              <button class="btn-primary" onClick={submit}>{p().confirmLabel ?? 'OK'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </Show>
+  );
 }

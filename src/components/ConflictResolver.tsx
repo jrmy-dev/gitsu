@@ -1,135 +1,299 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, createEffect, createResource, For, Show, on } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './modals/ModalFrame';
-import { closeModal } from '../stores/appStore';
-import { getActiveRepo } from '../stores/repoStore';
-import type { ConflictFile } from '../types';
+import { activeModal, closeModal } from '../stores/appStore';
+import { getActiveRepo, notifyRepoChanged } from '../stores/repoStore';
+import { showToast } from './Toast';
+import { confirm } from './ConfirmDialog';
+import { toastError } from '../utils/errorHandler';
+import { abortCommand, detectRepoState, opLabel, type RepoOpState } from './RepoStateBanner';
+import type { ConflictDetails, ConflictFile } from '../types';
 
-type Resolution = 'ours' | 'theirs' | 'both' | 'manual' | null;
+type Choice = 'ours' | 'theirs' | 'both' | 'manual';
+
+const CHOICES: { value: Choice; label: string; hint: string }[] = [
+  { value: 'ours',   label: 'Ours',   hint: 'Keep the current branch version' },
+  { value: 'theirs', label: 'Theirs', hint: 'Take the incoming version' },
+  { value: 'both',   label: 'Both',   hint: 'Ours followed by theirs' },
+  { value: 'manual', label: 'Edit',   hint: 'Edit the merged file by hand' },
+];
 
 export function ConflictResolver() {
-  const [files,       setFiles]       = createSignal<ConflictFile[]>([]);
-  const [activeFile,  setActiveFile]  = createSignal<string | null>(null);
-  const [resolutions, setResolutions] = createSignal<Record<string, Record<number, Resolution>>>({});
+  const repoId = () => getActiveRepo()?.id;
+  const fromBranch = () => (activeModal()?.props as { fromBranch?: string } | undefined)?.fromBranch;
 
-  invoke<ConflictFile[]>('cmd_get_conflicts', { repoId: getActiveRepo()?.id })
-    .then(f => { setFiles(f); if (f.length) setActiveFile(f[0].path); })
-    .catch(() => {});
+  const [opState, setOpState] = createSignal<RepoOpState>('none');
+  const [resolved, setResolved] = createSignal<string[]>([]);
+  const [activePath, setActivePath] = createSignal<string | null>(null);
+  const [choices, setChoices] = createSignal<Record<string, Choice>>({});
+  const [manualText, setManualText] = createSignal<Record<string, string>>({});
+  const [message, setMessage] = createSignal(fromBranch() ? `Merge branch '${fromBranch()}'` : '');
+  const [busy, setBusy] = createSignal<string | null>(null);
 
-  function setHunkResolution(path: string, hunkIndex: number, res: Resolution) {
-    setResolutions(prev => ({
-      ...prev,
-      [path]: { ...(prev[path] ?? {}), [hunkIndex]: res },
-    }));
-  }
-
-  const activeConflict = () => files().find(f => f.path === activeFile());
-  const unresolvedCount = () => {
-    let n = 0;
-    for (const f of files()) {
-      const res = resolutions()[f.path] ?? {};
-      if (!Object.values(res).some(v => v !== null)) n++;
+  const [conflicts, { refetch }] = createResource(repoId, async (id) => {
+    try {
+      const [files, state] = await Promise.all([
+        invoke<ConflictFile[]>('cmd_get_conflicts', { repoId: id }),
+        detectRepoState(id),
+      ]);
+      setOpState(state.kind);
+      return files;
+    } catch (e) {
+      toastError(e, 'Could not load conflicts');
+      return [] as ConflictFile[];
     }
-    return n;
-  };
+  });
 
-  async function continueMerge() {
-    await invoke('cmd_complete_merge', { repoId: getActiveRepo()?.id });
-    closeModal();
+  // Keep a valid selection as files get resolved.
+  createEffect(on(conflicts, (files) => {
+    if (!files) return;
+    if (!files.some(f => f.path === activePath())) setActivePath(files[0]?.path ?? null);
+  }));
+
+  const active = () => conflicts()?.find(f => f.path === activePath()) ?? null;
+
+  // The working-tree file (with conflict markers) seeds the manual editor.
+  const [details] = createResource(
+    () => (repoId() && activePath() ? [repoId()!, activePath()!] as const : null),
+    async ([id, path]) => {
+      try { return await invoke<ConflictDetails>('cmd_get_conflict_details', { repoId: id, path }); }
+      catch { return null; }
+    },
+  );
+
+  const choiceFor = (path: string) => choices()[path];
+  const setChoice = (path: string, c: Choice) => setChoices(prev => ({ ...prev, [path]: c }));
+  // Until edited, the manual editor shows the working-tree file with its conflict markers.
+  const manualFor = (path: string) =>
+    manualText()[path] ?? (details()?.current ?? '');
+
+  const remaining = () => conflicts()?.length ?? 0;
+  const loaded = () => conflicts.state === 'ready';
+
+  async function resolveActive() {
+    const id = repoId();
+    const file = active();
+    if (!id || !file) return;
+    const choice = choiceFor(file.path);
+    if (!choice) return;
+    const strategy = choice === 'manual' ? manualFor(file.path) : choice;
+    if (choice === 'manual' && /^(<{7}|={7}|>{7})/m.test(strategy)) {
+      const ok = await confirm({
+        title: 'Conflict markers remain',
+        message: `${file.path} still contains <<<<<<< / ======= / >>>>>>> markers. Mark it resolved anyway?`,
+        confirmLabel: 'Mark resolved',
+      });
+      if (!ok) return;
+    }
+    setBusy('resolve');
+    try {
+      await invoke('cmd_resolve_conflict', { repoId: id, path: file.path, strategy });
+      setResolved(prev => [...prev.filter(p => p !== file.path), file.path]);
+      await refetch();
+    } catch (e) {
+      toastError(e, `Could not resolve ${file.path}`);
+    } finally {
+      setBusy(null);
+      notifyRepoChanged();
+    }
   }
 
-  async function abortMerge() {
-    await invoke('cmd_abort_merge', { repoId: getActiveRepo()?.id });
-    closeModal();
+  const commitsResult = () => opState() === 'merge' || opState() === 'cherry-pick' || opState() === 'revert';
+
+  async function finish() {
+    const id = repoId();
+    if (!id || remaining() > 0) return;
+    setBusy('finish');
+    try {
+      if (commitsResult()) {
+        // Also concludes cherry-pick / revert (keeping the original author); null message = git's default.
+        const sha = await invoke<string>('cmd_complete_merge', { repoId: id, message: message().trim() || null });
+        showToast(`${opLabel(opState())} completed`, 'success', typeof sha === 'string' ? sha.slice(0, 7) : undefined);
+      } else if (opState() === 'rebase') {
+        await invoke('cmd_continue_rebase', { repoId: id });
+        showToast('Rebase continued', 'success');
+      } else {
+        showToast('Conflicts resolved', 'success', 'Resolved files are staged — commit them from the staging panel.');
+      }
+      closeModal();
+    } catch (e) {
+      toastError(e, opState() === 'rebase' ? 'Could not continue rebase' : `Could not complete ${opLabel(opState()).toLowerCase()}`);
+    } finally {
+      setBusy(null);
+      notifyRepoChanged();
+    }
   }
 
-  const CHIPS: { label: string; value: Resolution }[] = [
-    { label: 'Ours',   value: 'ours' },
-    { label: 'Theirs', value: 'theirs' },
-    { label: 'Both',   value: 'both' },
-    { label: 'Manual', value: 'manual' },
-  ];
+  async function abort() {
+    const id = repoId();
+    const state = opState();
+    if (!id || state === 'none') return;
+    const ok = await confirm({
+      title: `Abort ${opLabel(state).toLowerCase()}?`,
+      message: state === 'rebase'
+        ? 'The rebase will stop and the branch will be restored to where it was before the rebase.'
+        : `All conflict resolutions will be discarded and the branch restored to its state before the ${opLabel(state).toLowerCase()}.`,
+      confirmLabel: 'Abort',
+      dangerConfirm: true,
+    });
+    if (!ok) return;
+    setBusy('abort');
+    try {
+      await invoke(abortCommand(state), { repoId: id });
+      showToast(`${opLabel(state)} aborted`, 'info');
+      closeModal();
+    } catch (e) {
+      toastError(e, 'Abort failed');
+    } finally {
+      setBusy(null);
+      notifyRepoChanged();
+    }
+  }
+
+  const finishLabel = () => opState() === 'rebase' ? 'Continue rebase' : commitsResult() ? `Commit ${opLabel(opState()).toLowerCase()}` : 'Done';
+  const title = () => opState() === 'none' ? 'Resolve Conflicts' : `Resolve ${opLabel(opState())} Conflicts`;
 
   return (
     <ModalFrame
-      title="Resolve Conflicts"
-      subtitle="Choose Ours, Theirs, Both, or edit manually for each hunk"
+      title={title()}
+      subtitle={fromBranch() ? `Merging ${fromBranch()} into ${getActiveRepo()?.branch ?? 'HEAD'}` : 'Pick a side or edit each conflicted file, then continue'}
       width="1140px"
+      busy={busy() !== null}
       footer={
         <>
-          <button class="btn-danger" onClick={abortMerge}>Abort merge</button>
-          <div style="flex:1;font-size:12px;color:var(--fg-3)">
-            {unresolvedCount() > 0
-              ? <span style="color:var(--removed)">{unresolvedCount()} unresolved · cannot continue</span>
-              : <span style="color:var(--feat)">All conflicts resolved</span>}
+          <Show when={opState() !== 'none'}>
+            <button class="btn-danger" disabled={busy() !== null} onClick={abort}>
+              Abort {opLabel(opState()).toLowerCase()}
+            </button>
+          </Show>
+          <div class="conflict-footer-status">
+            <Show when={loaded()}>
+              {remaining() > 0
+                ? <span class="conflict-status-bad">{remaining()} unresolved · cannot continue</span>
+                : <span class="conflict-status-ok">All conflicts resolved</span>}
+            </Show>
           </div>
-          <button class="btn-primary" disabled={unresolvedCount() > 0} onClick={continueMerge}>
-            Continue merge
+          <button class="btn-secondary" disabled={busy() !== null} onClick={closeModal}>Close</button>
+          <button class="btn-primary" disabled={!loaded() || remaining() > 0 || busy() !== null} onClick={finish}>
+            {busy() === 'finish' ? 'Working…' : finishLabel()}
           </button>
         </>
       }
     >
       <div class="conflict-resolver">
         <div class="conflict-file-list">
-          <For each={files()}>
-            {(f) => {
-              const res = () => resolutions()[f.path] ?? {};
-              const resolved = () => Object.values(res()).some(v => v !== null);
-              return (
-                <div
-                  class="conflict-file-row"
-                  classList={{ active: activeFile() === f.path }}
-                  onClick={() => setActiveFile(f.path)}
-                >
-                  <svg width="13" height="13" viewBox="0 0 13 13" fill="none">
-                    <Show when={resolved()}>
-                      <path d="M2.5 6.5l2.5 2.5 5-5" stroke="var(--feat)" stroke-width="1.3" stroke-linecap="round"/>
-                    </Show>
-                    <Show when={!resolved()}>
-                      <path d="M6.5 3v4M6.5 9v1" stroke="var(--removed)" stroke-width="1.3" stroke-linecap="round"/>
-                    </Show>
-                  </svg>
-                  <span class="conflict-file-name">{f.path.split('/').pop()}</span>
-                </div>
-              );
-            }}
+          <For each={conflicts() ?? []}>
+            {(f) => (
+              <button
+                class="conflict-file-row"
+                classList={{ active: activePath() === f.path }}
+                onClick={() => setActivePath(f.path)}
+                title={f.path}
+              >
+                <span class="conflict-dot conflict-dot-bad" />
+                <span class="conflict-file-name">{f.path}</span>
+              </button>
+            )}
+          </For>
+          <For each={resolved().filter(p => !conflicts()?.some(f => f.path === p))}>
+            {(p) => (
+              <div class="conflict-file-row resolved" title={p}>
+                <span class="conflict-dot conflict-dot-ok" />
+                <span class="conflict-file-name">{p}</span>
+              </div>
+            )}
           </For>
         </div>
 
         <div class="conflict-hunks">
-          <Show when={activeConflict()}>
-            <div class="conflict-hunk-card">
-              <div class="conflict-hunk-header">
-                <span class="conflict-hunk-label">Hunk 1</span>
-                <div class="conflict-chips">
-                  <For each={CHIPS}>
-                    {(chip) => (
-                      <button
-                        class="conflict-chip"
-                        classList={{ active: resolutions()[activeFile()!]?.[0] === chip.value }}
-                        onClick={() => setHunkResolution(activeFile()!, 0, chip.value)}
-                      >
-                        {chip.label}
-                      </button>
-                    )}
-                  </For>
+          <Show when={conflicts.loading && !conflicts()}>
+            <div class="conflict-empty"><span class="spinner" /> Loading conflicts…</div>
+          </Show>
+
+          <Show when={loaded() && remaining() === 0}>
+            <div class="conflict-empty">
+              <Show
+                when={commitsResult()}
+                fallback={
+                  <span>
+                    {opState() === 'rebase'
+                      ? 'No conflicts left. Continue the rebase to apply the remaining commits.'
+                      : resolved().length ? 'All conflicts resolved.' : 'No conflicted files in this repository.'}
+                  </span>
+                }
+              >
+                <div class="conflict-commit-box">
+                  <span>All conflicts resolved. Commit the {opLabel(opState()).toLowerCase()}:</span>
+                  <textarea
+                    class="form-input conflict-commit-msg"
+                    placeholder="Commit message (leave empty for git's default)"
+                    value={message()}
+                    onInput={e => setMessage(e.currentTarget.value)}
+                  />
                 </div>
-              </div>
-              <div class="conflict-three-pane">
-                <div class="conflict-pane">
-                  <div class="conflict-pane-header" style="color:var(--feat)">Ours · {getActiveRepo()?.branch}</div>
-                  <pre class="conflict-pane-code">{activeConflict()!.ours}</pre>
-                </div>
-                <div class="conflict-pane" style="border-left:1px solid var(--border);border-right:1px solid var(--border)">
-                  <div class="conflict-pane-header" style="color:var(--fg-3)">Base</div>
-                  <pre class="conflict-pane-code">{activeConflict()!.base ?? ''}</pre>
-                </div>
-                <div class="conflict-pane">
-                  <div class="conflict-pane-header" style="color:#7a5cd9">Theirs</div>
-                  <pre class="conflict-pane-code">{activeConflict()!.theirs}</pre>
-                </div>
-              </div>
+              </Show>
             </div>
+          </Show>
+
+          <Show when={active()}>
+            {(file) => (
+              <div class="conflict-hunk-card">
+                <div class="conflict-hunk-header">
+                  <span class="conflict-hunk-label" title={file().path}>{file().path}</span>
+                  <div class="conflict-chips">
+                    <For each={CHOICES}>
+                      {(c) => (
+                        <button
+                          class="conflict-chip"
+                          classList={{ active: choiceFor(file().path) === c.value }}
+                          title={c.hint}
+                          onClick={() => setChoice(file().path, c.value)}
+                        >
+                          {c.label}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  <button
+                    class="btn-primary conflict-resolve-btn"
+                    disabled={!choiceFor(file().path) || busy() !== null}
+                    onClick={resolveActive}
+                  >
+                    {busy() === 'resolve' ? 'Saving…' : 'Mark resolved'}
+                  </button>
+                </div>
+
+                <Show
+                  when={choiceFor(file().path) === 'manual'}
+                  fallback={
+                    <div class="conflict-three-pane">
+                      <div class="conflict-pane" classList={{ chosen: ['ours', 'both'].includes(choiceFor(file().path) ?? '') }}>
+                        <div class="conflict-pane-header conflict-ours">Ours · {getActiveRepo()?.branch ?? 'HEAD'}</div>
+                        <pre class="conflict-pane-code">{file().ours}</pre>
+                      </div>
+                      <div class="conflict-pane conflict-pane-base">
+                        <div class="conflict-pane-header">Base</div>
+                        <pre class="conflict-pane-code">{file().base ?? '(no common ancestor)'}</pre>
+                      </div>
+                      <div class="conflict-pane" classList={{ chosen: ['theirs', 'both'].includes(choiceFor(file().path) ?? '') }}>
+                        <div class="conflict-pane-header conflict-theirs">Theirs{fromBranch() ? ` · ${fromBranch()}` : ''}</div>
+                        <pre class="conflict-pane-code">{file().theirs}</pre>
+                      </div>
+                    </div>
+                  }
+                >
+                  <textarea
+                    class="conflict-editor"
+                    spellcheck={false}
+                    value={manualFor(file().path)}
+                    onInput={e => {
+                      const v = e.currentTarget.value;
+                      setManualText(prev => ({ ...prev, [file().path]: v }));
+                    }}
+                  />
+                </Show>
+              </div>
+            )}
           </Show>
         </div>
       </div>

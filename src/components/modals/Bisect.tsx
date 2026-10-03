@@ -2,23 +2,35 @@ import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
 import { closeModal } from '../../stores/appStore';
-import { getActiveRepo, setBisect } from '../../stores/repoStore';
+import { getActiveRepo, setBisect, selectedCommitSha, notifyRepoChanged } from '../../stores/repoStore';
+import { toastError } from '../../utils/errorHandler';
+import { applyBisectStatus, type BisectStatusDTO } from '../BisectBanner';
 
 export function BisectModal() {
-  const [good, setGood] = createSignal('');
-  const [bad,  setBad]  = createSignal('');
+  // Typical flow: select an old commit known to work, current HEAD is broken.
+  const [good, setGood] = createSignal(selectedCommitSha() ?? '');
+  const [bad,  setBad]  = createSignal('HEAD');
+  const [loading, setLoading] = createSignal(false);
+
+  const canStart = () => !!good().trim() && !!bad().trim() && !loading();
 
   async function start() {
-    const status = await invoke<{ currentSha: string; remainingCount: number; testedCount: number }>('cmd_start_bisect', { repoId: getActiveRepo()?.id, goodSha: good(), badSha: bad() });
-    setBisect({
-      active: true,
-      good: good(),
-      bad: bad(),
-      current: status.currentSha,
-      remaining: status.remainingCount,
-      total: status.remainingCount + status.testedCount,
-    });
-    closeModal();
+    const repo = getActiveRepo();
+    if (!repo || !canStart()) return;
+    setLoading(true);
+    try {
+      const goodSha = good().trim();
+      const badSha = bad().trim();
+      const status = await invoke<BisectStatusDTO>('cmd_start_bisect', { repoId: repo.id, goodSha, badSha });
+      setBisect({ active: true, good: goodSha, bad: badSha, current: '', total: 0, remaining: 0, result: null });
+      applyBisectStatus(status, true);
+      closeModal();
+    } catch (e) {
+      toastError(e, 'Could not start bisect');
+    } finally {
+      setLoading(false);
+      notifyRepoChanged();
+    }
   }
 
   return (
@@ -26,24 +38,28 @@ export function BisectModal() {
       title="Git Bisect"
       subtitle="Binary search your history for a regression"
       width={520}
+      busy={loading()}
+      onSubmit={start}
       footer={
         <>
-          <button class="btn-secondary" onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!good() || !bad()} onClick={start}>Start bisect</button>
+          <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
+          <button class="btn-primary" disabled={!canStart()} onClick={start}>
+            {loading() ? 'Starting…' : 'Start bisect'}
+          </button>
         </>
       }
     >
       <div class="modal-form">
-        <label class="form-label">Known-good commit (SHA or ref)</label>
-        <input class="form-input mono" placeholder="abc1234" value={good()} onInput={e => setGood(e.currentTarget.value)} />
-        <label class="form-label" style="margin-top:12px">Known-bad commit (SHA or ref)</label>
-        <input class="form-input mono" placeholder="def5678" value={bad()} onInput={e => setBad(e.currentTarget.value)} />
+        <label class="form-label">Known-good commit (SHA, branch or tag)</label>
+        <input class="form-input mono" autofocus placeholder="abc1234" value={good()} onInput={e => setGood(e.currentTarget.value)} />
+        <label class="form-label" style="margin-top:12px">Known-bad commit (SHA, branch or tag)</label>
+        <input class="form-input mono" placeholder="HEAD" value={bad()} onInput={e => setBad(e.currentTarget.value)} />
         <div class="bisect-tip">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path d="M7 3v5M7 10v1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
             <path d="M7 1.5l5.5 9.5H1.5L7 1.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
           </svg>
-          Git will checkout commits between good and bad. Mark each as good or bad until the regression commit is found.
+          Git checks out commits between good and bad. Mark each one Good, Bad or Skip until the first bad commit is found. Commit or stash your changes first.
         </div>
       </div>
     </ModalFrame>
