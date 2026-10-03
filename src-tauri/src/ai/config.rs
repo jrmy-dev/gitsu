@@ -37,6 +37,20 @@ impl AIProvider {
     pub fn to_str(&self) -> &'static str {
         self.keyring_user()
     }
+
+    /// Local Ollama servers are unauthenticated.
+    pub fn requires_key(&self) -> bool {
+        !matches!(self, Self::Ollama)
+    }
+
+    pub fn display_name(&self) -> &'static str {
+        match self {
+            Self::OpenRouter => "OpenRouter",
+            Self::Anthropic => "Anthropic",
+            Self::OpenAI => "OpenAI",
+            Self::Ollama => "Ollama",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -47,25 +61,19 @@ pub struct AIConfigFile {
     pub template: String,
 }
 
-fn config_path() -> PathBuf {
-    let mut p = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    p.push(".gitsu");
-    p.push("ai_config.json");
-    p
+fn config_path() -> GitResult<PathBuf> {
+    crate::settings_manager::config_file("ai_config.json").map_err(GitError::Git)
 }
 
 pub fn load_config() -> Option<AIConfigFile> {
-    let content = std::fs::read_to_string(config_path()).ok()?;
+    let content = std::fs::read_to_string(config_path().ok()?).ok()?;
     serde_json::from_str(&content).ok()
 }
 
 pub fn save_config(cfg: &AIConfigFile) -> GitResult<()> {
-    let path = config_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(GitError::Io)?;
-    }
+    let path = config_path()?;
     let json = serde_json::to_string_pretty(cfg).map_err(|e| GitError::Git(e.to_string()))?;
-    std::fs::write(&path, json).map_err(GitError::Io)
+    crate::settings_manager::write_atomic(&path, &json).map_err(GitError::Git)
 }
 
 pub fn store_key(provider: &AIProvider, key: &str) -> Result<(), String> {
@@ -73,6 +81,16 @@ pub fn store_key(provider: &AIProvider, key: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .set_password(key)
         .map_err(|e| e.to_string())
+}
+
+/// API key to use for `provider`: empty for keyless providers (Ollama), error if missing otherwise.
+pub fn resolve_key(provider: &AIProvider) -> Result<String, String> {
+    if !provider.requires_key() {
+        return Ok(get_key(provider).ok().flatten().unwrap_or_default());
+    }
+    get_key(provider)?.ok_or_else(|| {
+        format!("No API key saved for {} — open Settings · AI", provider.display_name())
+    })
 }
 
 pub fn get_key(provider: &AIProvider) -> Result<Option<String>, String> {

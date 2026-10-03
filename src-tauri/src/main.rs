@@ -9,11 +9,13 @@ pub mod repo_manager;
 mod settings;
 mod settings_manager;
 mod terminal;
+mod util;
 mod workspace;
 
 use commands::*;
 use repo_manager::RepoManager;
 use std::sync::Mutex;
+use tauri::Manager;
 
 use terminal::TerminalManager;
 
@@ -22,14 +24,36 @@ pub struct AppState {
     pub terminal_manager: TerminalManager,
 }
 
+/// Restored tabs start without status; fill it in off the main thread so startup stays fast.
+fn refresh_restored_repos(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let repos: Vec<(String, String)> = util::lock(&state.repo_manager)
+            .list_repos()
+            .into_iter()
+            .map(|r| (r.id, r.path))
+            .collect();
+        for (id, path) in repos {
+            let status = repo_manager::compute_repo_status(&path);
+            let _ = util::lock(&state.repo_manager).apply_status(&id, status);
+        }
+    });
+}
+
 fn main() {
+    settings_manager::migrate_legacy_config();
+
     let app_state = AppState {
-        repo_manager: Mutex::new(RepoManager::new()),
+        repo_manager: Mutex::new(RepoManager::load_default()),
         terminal_manager: TerminalManager::new(),
     };
 
     tauri::Builder::default()
         .manage(app_state)
+        .setup(|app| {
+            refresh_restored_repos(app.handle().clone());
+            Ok(())
+        })
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
@@ -39,6 +63,7 @@ fn main() {
             cmd_get_commit_graph,
             cmd_list_branches,
             cmd_list_tags,
+            cmd_list_remotes,
             cmd_list_stashes,
             cmd_get_commit_details,
             // Pilier 2 — Status & Staging
@@ -162,6 +187,9 @@ fn main() {
             cmd_start_bisect,
             cmd_bisect_good,
             cmd_bisect_bad,
+            cmd_bisect_skip,
+            cmd_get_bisect_status,
+            cmd_get_operation_state,
             cmd_abort_bisect,
             // Blame & semantic search
             cmd_get_blame,

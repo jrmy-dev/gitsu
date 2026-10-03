@@ -1,3 +1,5 @@
+use crate::util::truncate_str;
+
 pub enum CommitTemplate {
     Conventional,
     Gitmoji,
@@ -39,7 +41,7 @@ pub fn commit_prompt(diff: &str, recent: &[String], template: CommitTemplate) ->
     };
 
     // Truncate diff to keep tokens reasonable
-    let diff_trimmed = if diff.len() > 6000 { &diff[..6000] } else { diff };
+    let diff_trimmed = truncate_str(diff, 6000);
     let user = format!("{context}Staged diff:\n{diff_trimmed}");
 
     (system, user)
@@ -49,7 +51,7 @@ pub fn pr_summary_prompt(commits: &[String], diff_summary: &str) -> (String, Str
     let system = "You are a technical writer creating GitHub PR descriptions. \
                   Reply with ONLY the markdown, no preamble.".to_string();
 
-    let diff_trimmed = if diff_summary.len() > 4000 { &diff_summary[..4000] } else { diff_summary };
+    let diff_trimmed = truncate_str(diff_summary, 4000);
     let user = format!(
         "Generate a GitHub PR description for these commits:\n{}\n\nChanges:\n{}\n\n\
          Format:\n## Summary\n(2–3 sentences)\n\n## Changes\n- bullets\n\n## Testing\n(brief notes)",
@@ -93,6 +95,16 @@ mod tests {
         let big_diff = "x".repeat(10_000);
         let (_, user) = commit_prompt(&big_diff, &[], CommitTemplate::Freeform);
         assert!(user.len() < 7000);
+    }
+
+    #[test]
+    fn test_prompts_truncate_multibyte_without_panic() {
+        // 'é' is 2 bytes: byte 6000 / 4000 falls inside a char when prefixed by one ASCII byte.
+        let diff = format!("x{}", "é".repeat(5000));
+        let (_, user) = commit_prompt(&diff, &[], CommitTemplate::Conventional);
+        assert!(user.len() < 6100);
+        let (_, user) = pr_summary_prompt(&["c".to_string()], &diff);
+        assert!(user.len() < 4300);
     }
 
     #[test]

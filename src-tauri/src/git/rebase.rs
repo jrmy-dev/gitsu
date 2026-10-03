@@ -1,6 +1,8 @@
 use git2::{Oid, Repository, Sort};
 use std::collections::HashMap;
 use super::types::*;
+use super::engine::{ensure_clean_state, ensure_no_tracked_changes, resolve_commit, safe_checkout};
+use super::signing::{create_signed_commit, sign_enabled};
 
 pub struct RebaseEngine;
 
@@ -92,8 +94,19 @@ impl RebaseEngine {
         }
     }
 
+    /// Rewrites history according to `plan`. New commits are built in memory first;
+    /// the branch only moves (with a safe checkout) once every step succeeded, so a
+    /// conflict leaves the repository untouched.
     pub fn apply_rebase(repo_path: &str, plan: &RebasePlan) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
+        ensure_clean_state(&repo, "rebase")?;
+        ensure_no_tracked_changes(&repo, "rebase")?;
+        if let Some(c) = plan.commits.iter().find(|c| c.action == RebaseAction::Edit) {
+            return Err(GitError::Git(format!(
+                "The 'edit' action is not supported yet (commit {}). Use pick or reword instead.",
+                &c.sha[..c.sha.len().min(7)]
+            )));
+        }
 
         let head = repo.head()?;
         let orig_branch_ref = if head.is_branch() {
@@ -102,8 +115,7 @@ impl RebaseEngine {
             None
         };
 
-        let onto_oid = Oid::from_str(&plan.onto_sha)
-            .map_err(|_| GitError::Git(format!("Invalid SHA: {}", plan.onto_sha)))?;
+        let onto_oid = resolve_commit(&repo, &plan.onto_sha)?.id();
 
         let mut current_oid = onto_oid;
         let mut has_pick = false;
@@ -148,6 +160,11 @@ impl RebaseEngine {
             }
         }
 
+        // Update the working tree first: refuses (without side effects) if it would
+        // overwrite anything, e.g. an untracked file in the way.
+        let final_commit = repo.find_commit(current_oid)?;
+        safe_checkout(&repo, final_commit.as_object(), "rebase")?;
+
         // Point branch (or detached HEAD) at the final result
         if let Some(ref ref_name) = orig_branch_ref {
             let mut reference = repo.find_reference(ref_name)?;
@@ -156,8 +173,6 @@ impl RebaseEngine {
         } else {
             repo.set_head_detached(current_oid)?;
         }
-
-        repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))?;
         Ok(())
     }
 
@@ -169,9 +184,7 @@ impl RebaseEngine {
         onto_oid: Oid,
         override_msg: Option<&str>,
     ) -> GitResult<Oid> {
-        let commit_oid = Oid::from_str(commit_sha)
-            .map_err(|_| GitError::Git(format!("Invalid SHA: {}", commit_sha)))?;
-        let commit = repo.find_commit(commit_oid)?;
+        let commit = resolve_commit(repo, commit_sha)?;
         let onto = repo.find_commit(onto_oid)?;
 
         let base_tree = Self::parent_tree(repo, &commit)?;
@@ -189,12 +202,14 @@ impl RebaseEngine {
 
         let tree_oid = idx.write_tree_to(repo)?;
         let tree = repo.find_tree(tree_oid)?;
-        let msg = override_msg
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| commit.message().unwrap_or("").to_string());
+        let original = commit.message().unwrap_or("");
+        let msg = match override_msg {
+            Some(m) => reworded_message(original, m),
+            None => original.to_string(),
+        };
 
-        let new_oid = repo.commit(
-            None,
+        let new_oid = write_commit(
+            repo,
             &commit.author(),
             &commit.committer(),
             &msg,
@@ -212,9 +227,7 @@ impl RebaseEngine {
         current_oid: Oid,
         append_message: bool,
     ) -> GitResult<Oid> {
-        let commit_oid = Oid::from_str(commit_sha)
-            .map_err(|_| GitError::Git(format!("Invalid SHA: {}", commit_sha)))?;
-        let commit = repo.find_commit(commit_oid)?;
+        let commit = resolve_commit(repo, commit_sha)?;
         let current = repo.find_commit(current_oid)?;
 
         // 3-way merge: base = commit's original parent, ours = current, theirs = commit
@@ -249,8 +262,8 @@ impl RebaseEngine {
         let current_parents: Vec<git2::Commit<'_>> = current.parents().collect();
         let parents_refs: Vec<&git2::Commit<'_>> = current_parents.iter().collect();
 
-        let new_oid = repo.commit(
-            None,
+        let new_oid = write_commit(
+            repo,
             &current.author(),
             &current.committer(),
             &msg,
@@ -268,5 +281,39 @@ impl RebaseEngine {
             let empty_oid = repo.treebuilder(None)?.write()?;
             Ok(repo.find_tree(empty_oid)?)
         }
+    }
+}
+
+/// The plan carries only the subject line: a reword that keeps a single line
+/// replaces the subject and preserves the original body.
+fn reworded_message(original: &str, new_msg: &str) -> String {
+    let new_msg = new_msg.trim_end();
+    if new_msg.contains('\n') {
+        return format!("{}\n", new_msg);
+    }
+    let body = original
+        .split_once('\n')
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or("");
+    if body.is_empty() {
+        format!("{}\n", new_msg)
+    } else {
+        format!("{}\n\n{}\n", new_msg, body)
+    }
+}
+
+/// Rewritten commits are signed when `commit.gpgsign` is set, like `git rebase`.
+fn write_commit(
+    repo: &Repository,
+    author: &git2::Signature<'_>,
+    committer: &git2::Signature<'_>,
+    message: &str,
+    tree: &git2::Tree<'_>,
+    parents: &[&git2::Commit<'_>],
+) -> GitResult<Oid> {
+    if sign_enabled(repo, false) {
+        create_signed_commit(repo, author, committer, message, tree, parents)
+    } else {
+        Ok(repo.commit(None, author, committer, message, tree, parents)?)
     }
 }

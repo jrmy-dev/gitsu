@@ -21,21 +21,21 @@ fn new_id() -> String {
 }
 
 fn workspaces_dir() -> GitResult<std::path::PathBuf> {
-    let dir = dirs::home_dir()
-        .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join(".gitsu")
-        .join("workspaces");
+    let dir = crate::settings_manager::config_file("workspaces").map_err(GitError::Git)?;
     std::fs::create_dir_all(&dir).map_err(GitError::Io)?;
     Ok(dir)
 }
 
 fn workspace_path(id: &str) -> GitResult<std::path::PathBuf> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err(GitError::Git(format!("Invalid workspace id '{}'", id)));
+    }
     Ok(workspaces_dir()?.join(format!("{}.json", id)))
 }
 
 fn save(ws: &Workspace) -> GitResult<()> {
     let json = serde_json::to_string_pretty(ws).map_err(|e| GitError::Git(e.to_string()))?;
-    std::fs::write(workspace_path(&ws.id)?, json).map_err(GitError::Io)
+    crate::settings_manager::write_atomic(&workspace_path(&ws.id)?, &json).map_err(GitError::Git)
 }
 
 fn load_all() -> GitResult<Vec<Workspace>> {
@@ -43,7 +43,7 @@ fn load_all() -> GitResult<Vec<Workspace>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(&dir).map_err(GitError::Io)? {
         let path = entry.map_err(GitError::Io)?.path();
-        if path.extension().map_or(false, |e| e == "json") {
+        if path.extension().is_some_and(|e| e == "json") {
             if let Ok(content) = std::fs::read_to_string(&path) {
                 if let Ok(ws) = serde_json::from_str::<Workspace>(&content) {
                     out.push(ws);
@@ -51,13 +51,16 @@ fn load_all() -> GitResult<Vec<Workspace>> {
             }
         }
     }
-    out.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    out.sort_by_key(|w| w.created_at);
     Ok(out)
 }
 
 fn load_one(id: &str) -> GitResult<Workspace> {
     let path = workspace_path(id)?;
-    let content = std::fs::read_to_string(&path).map_err(GitError::Io)?;
+    let content = std::fs::read_to_string(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => GitError::Git(format!("Workspace '{}' not found", id)),
+        _ => GitError::Io(e),
+    })?;
     serde_json::from_str(&content).map_err(|e| GitError::Git(e.to_string()))
 }
 
@@ -98,7 +101,9 @@ impl WorkspaceEngine {
 
     pub fn add_repo(workspace_id: &str, repo_path: String) -> GitResult<()> {
         let mut ws = load_one(workspace_id)?;
-        if ws.repos.iter().any(|r| r.path == repo_path) {
+        let repo_path = crate::repo_manager::normalize_path(&repo_path);
+        let key = crate::repo_manager::path_key(&repo_path);
+        if ws.repos.iter().any(|r| crate::repo_manager::path_key(&r.path) == key) {
             return Err(GitError::Git("Repo already in workspace".to_string()));
         }
         // Validate it's actually a git repo
@@ -117,7 +122,8 @@ impl WorkspaceEngine {
 
     pub fn remove_repo(workspace_id: &str, repo_path: &str) -> GitResult<()> {
         let mut ws = load_one(workspace_id)?;
-        ws.repos.retain(|r| r.path != repo_path);
+        let key = crate::repo_manager::path_key(repo_path);
+        ws.repos.retain(|r| r.path != repo_path && crate::repo_manager::path_key(&r.path) != key);
         ws.updated_at = now();
         save(&ws)
     }
@@ -144,7 +150,7 @@ impl WorkspaceEngine {
             }
         }
 
-        all.sort_by(|a, b| b.commit.date.cmp(&a.commit.date));
+        all.sort_by_key(|c| std::cmp::Reverse(c.commit.date));
         all.truncate(limit);
         Ok(all)
     }
@@ -212,7 +218,7 @@ mod tests {
         WorkspaceEngine::add_repo(&ws.id, repo_path.clone()).unwrap();
         let loaded = WorkspaceEngine::get(&ws.id).unwrap();
         assert_eq!(loaded.repos.len(), 1);
-        assert_eq!(loaded.repos[0].path, repo_path);
+        assert_eq!(crate::repo_manager::path_key(&loaded.repos[0].path), crate::repo_manager::path_key(&repo_path));
 
         // Duplicate add should fail
         assert!(WorkspaceEngine::add_repo(&ws.id, repo_path.clone()).is_err());

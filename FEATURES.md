@@ -184,6 +184,24 @@ This document serves as the single source of truth for all features in Gitsu. Up
 
 ## Bug Fixes & Stabilization (v1-Polish Branch)
 
+### Full Audit — Backend Git Core & Infrastructure — 2026-10-03
+- ✅ **No more lost work**: FF merge/pull, checkout and interactive rebase use safe checkouts and refuse with "Your local changes … would be overwritten" instead of force-overwriting
+- ✅ **Push** reports server rejections (non-FF, protected branch) and sets upstream on first push
+- ✅ **Auth**: SSH agent → key files (ed25519/ecdsa/rsa), HTTPS credential helper → stored provider PAT, bounded attempts; local/file remotes need none
+- ✅ **Conflicts**: merge/cherry-pick/revert/pull keep a resolvable state; `status.conflicted`; `complete_merge`/commit honor MERGE_HEAD and cleanup state; abort works like `reset --merge`; rebase continue/abort via libgit2
+- ✅ **Staging**: stage_all/stage_file handle deletions; hunk and line staging rebuilt on index blobs (CRLF-safe, errors surfaced)
+- ✅ **Bisect** rewritten: checks out midpoints, good/bad/skip, own state file, restores original branch, accepts refs and short SHAs
+- ✅ **Revisions**: short SHAs, refs and `HEAD` accepted everywhere (tag, branch, cherry-pick, revert, reset, bisect, rebase)
+- ✅ **Checkout of remote branch** creates/reuses the local tracking branch; `is_head` correct; `origin/HEAD` hidden
+- ✅ **Commit**: amend and cherry-pick keep original author; settings identity fallback; GPG/X.509/SSH signing when requested or `commit.gpgsign=true`
+- ✅ **delete_branch** honors force (`git branch -d/-D` semantics)
+- ✅ **Blame** honors the revision, returns 1-based lines; **undo** of a checkout returns to the previous branch
+- ✅ **Concurrency**: all git work runs in `spawn_blocking`, repo lock never held during git operations, poison-tolerant locks
+- ✅ **Open repos persisted** across restarts (stable ids, order, active tab); paths normalized/deduplicated; config consolidated in one app dir with migration and atomic writes
+- ✅ **Clone** with auth callbacks into a chosen parent folder; terminal picks pwsh/powershell/COMSPEC, starts in repo, UTF-8 safe, exit event
+- ✅ **AI**: Ollama needs no key, `base_url` honored, UTF-8-safe truncation, request timeouts
+- ✅ **Errors** are clean human-readable strings; no console window flashes for `git` subprocesses
+
 ### Graph Lane Allocator Rewrite (GitKraken Parity) — 2026-07-10
 - ✅ **Main branch stays straight**: commits now land on the SMALLEST lane waiting for them; side branches no longer steal the shared ancestor's lane (main used to jump lanes)
 - ✅ **Multi-waiter model**: several lanes can wait on the same sha; branches run as parallel verticals until the ancestor's row, then curve into its dot (join edges)

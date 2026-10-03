@@ -59,3 +59,49 @@ impl From<GitsuError> for String {
         e.user_message()
     }
 }
+
+/// Converts any error into a message fit for the UI: no libgit2 `; class=..; code=..` suffix,
+/// no redundant "Git error: " prefix.
+pub fn user_error(e: impl std::fmt::Display) -> String {
+    clean_error_message(&e.to_string())
+}
+
+pub fn clean_error_message(msg: &str) -> String {
+    let mut s = msg.trim();
+    if let Some(i) = s.find("; class=") {
+        s = s[..i].trim_end();
+    }
+    while let Some(rest) = s.strip_prefix("Git error: ") {
+        s = rest;
+    }
+    if s.is_empty() {
+        "Unknown error".to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_libgit2_noise() {
+        let raw = "Git error: could not find repository at 'C:/x'; class=Repository (6); code=NotFound (-3)";
+        assert_eq!(clean_error_message(raw), "could not find repository at 'C:/x'");
+    }
+
+    #[test]
+    fn git2_error_display_is_cleaned() {
+        let err = git2::Repository::open("Z:/definitely/not/a/repo/gitsu").err().unwrap();
+        let msg = user_error(err);
+        assert!(!msg.contains("class="), "{msg}");
+        assert!(!msg.contains("code="), "{msg}");
+    }
+
+    #[test]
+    fn plain_messages_untouched() {
+        assert_eq!(clean_error_message("Repo 'x' not found"), "Repo 'x' not found");
+        assert_eq!(clean_error_message("  "), "Unknown error");
+    }
+}

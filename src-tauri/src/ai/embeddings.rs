@@ -57,9 +57,9 @@ pub fn simple_embedding(text: &str) -> Vec<f32> {
 
     for word in words {
         let hash = hash_word(word);
-        for i in 0..100 {
+        for (i, slot) in embedding.iter_mut().enumerate() {
             if (hash + i as u64) % 100 == i as u64 {
-                embedding[i] += 1.0;
+                *slot += 1.0;
             }
         }
     }

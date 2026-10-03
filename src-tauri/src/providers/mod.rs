@@ -7,6 +7,15 @@ pub use types::*;
 
 use keyring::Entry;
 
+/// HTTP client with timeouts so a stalled provider API never hangs the UI forever.
+pub fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+}
+
 pub fn store_token(provider: &ProviderType, token: &str) -> Result<(), String> {
     let entry = Entry::new(provider.keyring_service(), "pat").map_err(|e| e.to_string())?;
     entry.set_password(token).map_err(|e| e.to_string())

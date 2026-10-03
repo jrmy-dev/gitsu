@@ -1,7 +1,7 @@
 use crate::providers::types::*;
 
 pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .get("https://api.github.com/user")
         .header("Authorization", format!("Bearer {}", token))
@@ -24,7 +24,7 @@ pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
 }
 
 pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, String> {
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let url = format!(
         "https://api.github.com/repos/{}/{}/pulls?state=open&per_page=50",
         owner, repo
@@ -45,7 +45,7 @@ pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, S
 }
 
 pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData) -> Result<PR, String> {
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let url = format!("https://api.github.com/repos/{}/{}/pulls", owner, repo);
     let body = serde_json::json!({
         "title": data.title,
@@ -71,7 +71,7 @@ pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData
 }
 
 pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let url = format!(
         "https://api.github.com/repos/{}/{}/commits/{}/status",
         owner, repo, sha

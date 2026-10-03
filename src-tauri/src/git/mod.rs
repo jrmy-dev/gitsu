@@ -7,6 +7,7 @@ pub mod engine;
 pub mod layout;
 pub mod profiles;
 pub mod rebase;
+pub mod signing;
 pub mod submodules;
 pub mod types;
 pub mod worktrees;

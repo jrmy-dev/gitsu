@@ -11,15 +11,12 @@ pub struct GitProfile {
     pub gpg_key_id: Option<String>,
 }
 
-fn profiles_path() -> PathBuf {
-    let mut p = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    p.push(".gitsu");
-    p.push("profiles.json");
-    p
+fn profiles_path() -> GitResult<PathBuf> {
+    crate::settings_manager::config_file("profiles.json").map_err(GitError::Git)
 }
 
 pub fn get_profiles() -> GitResult<Vec<GitProfile>> {
-    let path = profiles_path();
+    let path = profiles_path()?;
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -66,25 +63,14 @@ fn run_git_config(repo_path: &str, key: &str, value: &str) -> GitResult<()> {
     if value.starts_with('-') {
         return Err(GitError::Git(format!("Invalid config value: '{}'", value)));
     }
-    let out = std::process::Command::new("git")
-        .args(["config", "--local", key, value])
-        .current_dir(repo_path)
-        .output()
-        .map_err(GitError::Io)?;
-    if !out.status.success() {
-        return Err(GitError::Git(
-            String::from_utf8_lossy(&out.stderr).into_owned(),
-        ));
-    }
-    Ok(())
+    crate::util::run_git(repo_path, &["config", "--local", key, value])
+        .map(|_| ())
+        .map_err(GitError::Git)
 }
 
 fn write_profiles(profiles: &[GitProfile]) -> GitResult<()> {
-    let path = profiles_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(GitError::Io)?;
-    }
+    let path = profiles_path()?;
     let content = serde_json::to_string_pretty(profiles)
         .map_err(|e| GitError::Git(e.to_string()))?;
-    std::fs::write(&path, content).map_err(GitError::Io)
+    crate::settings_manager::write_atomic(&path, &content).map_err(GitError::Git)
 }

@@ -1,9 +1,710 @@
-use git2::{BranchType, DiffOptions, Repository, Sort, Status, StatusOptions};
+use git2::{BranchType, DiffOptions, ErrorCode, Oid, Repository, RepositoryState, Sort, Status, StatusOptions};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashSet};
+use std::path::Path;
+use super::signing::{commit_on_head, create_signed_commit, sign_enabled, update_head};
 use super::types::*;
+
+/// Pseudo-SHA used by the graph for the working-directory row.
+pub const WIP_SHA: &str = "WIP";
 
 pub struct GitEngine {
     repo: Repository,
     path: String,
+}
+
+// ── Shared helpers (also used by conflicts.rs, rebase.rs, bisect.rs) ─────────
+
+fn git_err(msg: impl Into<String>) -> GitError {
+    GitError::Git(msg.into())
+}
+
+pub(crate) fn short_sha(oid: Oid) -> String {
+    oid.to_string()[..7].to_string()
+}
+
+fn normalize_path(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// Formats a list of paths for an error message, truncating long lists.
+pub(crate) fn list_paths(paths: &[String]) -> String {
+    const MAX: usize = 10;
+    let mut out = paths.iter().take(MAX).cloned().collect::<Vec<_>>().join(", ");
+    if paths.len() > MAX {
+        out.push_str(&format!(" and {} more", paths.len() - MAX));
+    }
+    out
+}
+
+pub(crate) fn overwrite_error(op: &str, paths: &[String]) -> GitError {
+    git_err(format!(
+        "Your local changes to the following files would be overwritten by {}: {}. Commit or stash them first.",
+        op,
+        list_paths(paths)
+    ))
+}
+
+/// "Merge conflict in 2 files: a.txt, b.txt"
+pub(crate) fn conflict_summary(label: &str, paths: &[String]) -> String {
+    format!(
+        "{} conflict in {} file{}: {}",
+        label,
+        paths.len(),
+        if paths.len() == 1 { "" } else { "s" },
+        list_paths(paths)
+    )
+}
+
+/// Resolves any user-provided revision (full/short SHA, branch, tag, `HEAD`, `HEAD~2`…) to a commit.
+pub(crate) fn resolve_commit<'r>(repo: &'r Repository, rev: &str) -> GitResult<git2::Commit<'r>> {
+    let rev = rev.trim();
+    if rev.is_empty() {
+        return Err(git_err("No revision specified"));
+    }
+    let obj = repo
+        .revparse_single(rev)
+        .map_err(|_| git_err(format!("Unknown revision '{}'", rev)))?;
+    obj.peel_to_commit()
+        .map_err(|_| git_err(format!("'{}' does not point to a commit", rev)))
+}
+
+pub(crate) fn signature(repo: &Repository) -> GitResult<git2::Signature<'static>> {
+    // Falls back to the author configured in Gitsu settings when Git has no identity.
+    crate::settings::repo_signature(repo).map_err(|_| {
+        git_err(
+            "Git identity is not configured. Set your name and email in Settings (Author) \
+             or run git config --global user.name \"Your Name\" / user.email \"you@example.com\".",
+        )
+    })
+}
+
+/// Checks out `target` without ever overwriting uncommitted work.
+/// HEAD is not moved; callers update refs afterwards.
+pub(crate) fn safe_checkout(repo: &Repository, target: &git2::Object<'_>, op: &str) -> GitResult<()> {
+    let blocked: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let result = {
+        let mut cb = git2::build::CheckoutBuilder::new();
+        cb.safe();
+        cb.notify_on(git2::CheckoutNotificationType::CONFLICT);
+        cb.notify(|_, path, _, _, _| {
+            if let Some(p) = path {
+                blocked.borrow_mut().push(normalize_path(p));
+            }
+            true
+        });
+        repo.checkout_tree(target, Some(&mut cb))
+    };
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let paths = blocked.into_inner();
+            if !paths.is_empty() {
+                Err(overwrite_error(op, &paths))
+            } else if e.code() == ErrorCode::Conflict {
+                Err(git_err(format!(
+                    "Your local changes would be overwritten by {}. Commit or stash them first.",
+                    op
+                )))
+            } else {
+                Err(e.into())
+            }
+        }
+    }
+}
+
+pub(crate) fn conflicted_paths(repo: &Repository) -> GitResult<Vec<String>> {
+    let index = repo.index()?;
+    let mut paths = BTreeSet::new();
+    for c in index.conflicts()? {
+        let c = c?;
+        if let Some(e) = c.our.as_ref().or(c.their.as_ref()).or(c.ancestor.as_ref()) {
+            paths.insert(String::from_utf8_lossy(&e.path).into_owned());
+        }
+    }
+    Ok(paths.into_iter().collect())
+}
+
+/// Refuses to start an operation while another one (merge, rebase…) is unfinished.
+pub(crate) fn ensure_clean_state(repo: &Repository, op: &str) -> GitResult<()> {
+    let what = match repo.state() {
+        RepositoryState::Clean | RepositoryState::Bisect => return Ok(()),
+        RepositoryState::Merge => "a merge",
+        RepositoryState::Revert | RepositoryState::RevertSequence => "a revert",
+        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => "a cherry-pick",
+        RepositoryState::Rebase
+        | RepositoryState::RebaseInteractive
+        | RepositoryState::RebaseMerge => "a rebase",
+        RepositoryState::ApplyMailbox | RepositoryState::ApplyMailboxOrRebase => "a patch application (git am)",
+    };
+    Err(git_err(format!(
+        "Cannot {}: {} is in progress. Complete or abort it first.",
+        op, what
+    )))
+}
+
+#[derive(Default)]
+pub(crate) struct LocalChanges {
+    pub staged: Vec<String>,
+    pub modified: Vec<String>,
+    pub untracked: Vec<String>,
+    pub conflicted: Vec<String>,
+}
+
+impl LocalChanges {
+    pub fn has_tracked_changes(&self) -> bool {
+        !self.staged.is_empty() || !self.modified.is_empty() || !self.conflicted.is_empty()
+    }
+}
+
+pub(crate) fn local_changes(repo: &Repository) -> GitResult<LocalChanges> {
+    let mut opts = StatusOptions::new();
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(false);
+    let statuses = repo.statuses(Some(&mut opts))?;
+    let mut out = LocalChanges::default();
+    for entry in statuses.iter() {
+        let path = entry.path().unwrap_or("").to_string();
+        let s = entry.status();
+        if s.is_conflicted() {
+            out.conflicted.push(path);
+            continue;
+        }
+        if s.intersects(
+            Status::INDEX_NEW
+                | Status::INDEX_MODIFIED
+                | Status::INDEX_DELETED
+                | Status::INDEX_RENAMED
+                | Status::INDEX_TYPECHANGE,
+        ) {
+            out.staged.push(path.clone());
+        }
+        if s.intersects(Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_RENAMED | Status::WT_TYPECHANGE) {
+            out.modified.push(path.clone());
+        }
+        if s.is_wt_new() {
+            out.untracked.push(path);
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn ensure_no_tracked_changes(repo: &Repository, op: &str) -> GitResult<()> {
+    let changes = local_changes(repo)?;
+    if changes.has_tracked_changes() {
+        let mut all: Vec<String> = changes
+            .conflicted
+            .iter()
+            .chain(changes.staged.iter())
+            .chain(changes.modified.iter())
+            .cloned()
+            .collect();
+        all.sort();
+        all.dedup();
+        return Err(git_err(format!(
+            "Cannot {}: you have uncommitted changes ({}). Commit or stash them first.",
+            op,
+            list_paths(&all)
+        )));
+    }
+    Ok(())
+}
+
+fn changed_paths(repo: &Repository, from: Option<&git2::Tree<'_>>, to: &git2::Tree<'_>) -> GitResult<HashSet<String>> {
+    let diff = repo.diff_tree_to_tree(from, Some(to), None)?;
+    let mut set = HashSet::new();
+    for d in diff.deltas() {
+        for p in [d.old_file().path(), d.new_file().path()].into_iter().flatten() {
+            set.insert(normalize_path(p));
+        }
+    }
+    Ok(set)
+}
+
+/// Pre-flight check for merge / cherry-pick / revert: never let the operation
+/// touch files that carry uncommitted work.
+fn ensure_safe_to_integrate(
+    repo: &Repository,
+    base: Option<&git2::Tree<'_>>,
+    theirs: &git2::Tree<'_>,
+    op: &str,
+) -> GitResult<()> {
+    let changes = local_changes(repo)?;
+    if !changes.conflicted.is_empty() {
+        return Err(git_err(format!(
+            "Cannot {}: unresolved conflicts in {}",
+            op,
+            list_paths(&changes.conflicted)
+        )));
+    }
+    if !changes.staged.is_empty() {
+        return Err(git_err(format!(
+            "Cannot {}: you have staged changes ({}). Commit or stash them first.",
+            op,
+            list_paths(&changes.staged)
+        )));
+    }
+    let touched = changed_paths(repo, base, theirs)?;
+    let blocked: Vec<String> = changes
+        .modified
+        .iter()
+        .chain(changes.untracked.iter())
+        .filter(|p| touched.contains(*p))
+        .cloned()
+        .collect();
+    if !blocked.is_empty() {
+        return Err(overwrite_error(op, &blocked));
+    }
+    Ok(())
+}
+
+/// Returns (full ref name, short name) of the checked-out branch; works on an unborn branch.
+pub(crate) fn current_branch(repo: &Repository) -> GitResult<(String, String)> {
+    let head = repo.find_reference("HEAD")?;
+    match head.symbolic_target() {
+        Some(t) if t.starts_with("refs/heads/") => {
+            Ok((t.to_string(), t["refs/heads/".len()..].to_string()))
+        }
+        _ => Err(git_err("HEAD is detached. Check out a branch first.")),
+    }
+}
+
+/// Finds a branch-like reference by user-facing name: local branch, remote branch, full ref or tag.
+fn find_branch_ref<'r>(repo: &'r Repository, name: &str) -> GitResult<git2::Reference<'r>> {
+    let candidates = [
+        format!("refs/heads/{}", name),
+        format!("refs/remotes/{}", name),
+        name.to_string(),
+        format!("refs/tags/{}", name),
+    ];
+    for c in candidates.iter() {
+        if let Ok(r) = repo.find_reference(c) {
+            return Ok(r);
+        }
+    }
+    Err(git_err(format!("Branch '{}' not found", name)))
+}
+
+fn read_git_file(repo: &Repository, name: &str) -> Option<String> {
+    std::fs::read_to_string(repo.path().join(name)).ok()
+}
+
+/// MERGE_MSG without git's comment lines.
+fn stored_merge_msg(repo: &Repository) -> Option<String> {
+    let raw = read_git_file(repo, "MERGE_MSG")?;
+    let msg = raw
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string();
+    if msg.is_empty() { None } else { Some(msg) }
+}
+
+pub(crate) fn merge_heads(repo: &Repository) -> GitResult<Vec<Oid>> {
+    let raw = read_git_file(repo, "MERGE_HEAD").unwrap_or_default();
+    raw.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| Oid::from_str(l).map_err(GitError::from))
+        .collect()
+}
+
+/// Moves `refname` (or a detached HEAD when None) to `target` after a safe checkout.
+fn fast_forward(repo: &Repository, refname: Option<&str>, target: Oid, op: &str, reflog: &str) -> GitResult<()> {
+    let commit = repo.find_commit(target)?;
+    safe_checkout(repo, commit.as_object(), op)?;
+    match refname {
+        Some(name) => {
+            match repo.find_reference(name) {
+                Ok(mut r) => {
+                    r.set_target(target, reflog)?;
+                }
+                Err(_) => {
+                    repo.reference(name, target, true, reflog)?;
+                }
+            }
+            repo.set_head(name)?;
+        }
+        None => repo.set_head_detached(target)?,
+    }
+    Ok(())
+}
+
+fn commit_rebase_step(rebase: &mut git2::Rebase<'_>, sig: &git2::Signature<'_>) -> GitResult<()> {
+    match rebase.commit(None, sig, None) {
+        Ok(_) => Ok(()),
+        // Patch already present upstream: nothing to commit for this step.
+        Err(e) if e.code() == ErrorCode::Applied => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Drives a libgit2 rebase until it finishes or stops on conflicts.
+/// When `commit_current` is true the current (resolved) step is committed first.
+pub(crate) fn drive_rebase(
+    repo: &Repository,
+    rebase: &mut git2::Rebase<'_>,
+    commit_current: bool,
+) -> GitResult<RebaseResult> {
+    let sig = signature(repo)?;
+    let total = rebase.len();
+    let stopped = |rebase: &mut git2::Rebase<'_>| -> GitResult<RebaseResult> {
+        let paths = conflicted_paths(repo)?;
+        Ok(RebaseResult {
+            success: false,
+            conflicts: GitEngine::collect_conflicts(repo)?,
+            current_commit: rebase.operation_current().map(|i| i + 1),
+            total_commits: Some(total),
+            message: format!(
+                "{}. Resolve the conflicts, then continue or abort the rebase.",
+                conflict_summary("Rebase", &paths)
+            ),
+        })
+    };
+
+    if commit_current && rebase.operation_current().is_some() {
+        if repo.index()?.has_conflicts() {
+            return stopped(rebase);
+        }
+        commit_rebase_step(rebase, &sig)?;
+    }
+
+    loop {
+        match rebase.next() {
+            None => break,
+            Some(Err(e)) => {
+                let msg = if e.code() == ErrorCode::Conflict || e.message().contains("conflict") {
+                    "Rebase stopped: local changes would be overwritten. Commit or stash them, then continue.".to_string()
+                } else {
+                    format!("Rebase failed: {}", e.message())
+                };
+                return Err(git_err(msg));
+            }
+            Some(Ok(_)) => {
+                if repo.index()?.has_conflicts() {
+                    return stopped(rebase);
+                }
+                commit_rebase_step(rebase, &sig)?;
+            }
+        }
+    }
+    rebase.finish(Some(&sig))?;
+    Ok(RebaseResult {
+        success: true,
+        conflicts: vec![],
+        current_commit: None,
+        total_commits: Some(total),
+        message: String::new(),
+    })
+}
+
+fn start_rebase<'r>(
+    repo: &'r Repository,
+    upstream: &git2::AnnotatedCommit<'r>,
+) -> GitResult<git2::Rebase<'r>> {
+    ensure_no_tracked_changes(repo, "rebase")?;
+    repo.rebase(None, Some(upstream), None, None).map_err(|e| {
+        if e.message().contains("uncommitted") {
+            git_err("Cannot rebase: you have uncommitted changes. Commit or stash them first.")
+        } else {
+            e.into()
+        }
+    })
+}
+
+/// Commits the result of a merge / cherry-pick / revert that stopped on conflicts.
+/// The commit is signed when `sign` is true or `commit.gpgsign` is set.
+pub(crate) fn finish_in_progress(repo: &Repository, message: Option<&str>, sign: bool) -> GitResult<String> {
+    let mut index = repo.index()?;
+    index.read(true)?;
+    if index.has_conflicts() {
+        let paths = conflicted_paths(repo)?;
+        return Err(git_err(format!(
+            "Cannot commit: unresolved conflicts remain in {}",
+            list_paths(&paths)
+        )));
+    }
+    let tree = repo.find_tree(index.write_tree()?)?;
+    let sig = signature(repo)?;
+    let head = repo.head()?.peel_to_commit()?;
+    let message = message.map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
+    let stored = stored_merge_msg(repo);
+
+    let oid = match repo.state() {
+        RepositoryState::Merge => {
+            let mut parents = vec![head];
+            for oid in merge_heads(repo)? {
+                parents.push(repo.find_commit(oid)?);
+            }
+            let msg = message.or(stored).unwrap_or_else(|| "Merge commit".to_string());
+            let refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+            commit_on_head(repo, &sig, &sig, &msg, &tree, &refs, sign)?
+        }
+        RepositoryState::CherryPick | RepositoryState::CherryPickSequence => {
+            let original = read_git_file(repo, "CHERRY_PICK_HEAD")
+                .and_then(|s| Oid::from_str(s.trim()).ok())
+                .and_then(|oid| repo.find_commit(oid).ok());
+            let author = original.as_ref().map(|c| c.author().to_owned()).unwrap_or_else(|| sig.clone());
+            let msg = message
+                .or(stored)
+                .or_else(|| original.as_ref().and_then(|c| c.message().map(str::to_string)))
+                .unwrap_or_else(|| "Cherry-pick".to_string());
+            commit_on_head(repo, &author, &sig, &msg, &tree, &[&head], sign)?
+        }
+        RepositoryState::Revert | RepositoryState::RevertSequence => {
+            let msg = message.or(stored).unwrap_or_else(|| "Revert".to_string());
+            commit_on_head(repo, &sig, &sig, &msg, &tree, &[&head], sign)?
+        }
+        _ => return Err(git_err("No merge, cherry-pick or revert is in progress")),
+    };
+    repo.cleanup_state()?;
+    Ok(oid.to_string())
+}
+
+/// Undoes an unfinished merge / cherry-pick / revert like `git merge --abort`:
+/// paths touched by the operation go back to HEAD, unrelated local edits are kept.
+pub(crate) fn abort_in_progress(repo: &Repository) -> GitResult<()> {
+    let head_tree = repo.head()?.peel_to_tree()?;
+    let mut index = repo.index()?;
+    let mut paths: BTreeSet<String> = conflicted_paths(repo)?.into_iter().collect();
+    let diff = repo.diff_tree_to_index(Some(&head_tree), Some(&index), None)?;
+    for d in diff.deltas() {
+        for p in [d.old_file().path(), d.new_file().path()].into_iter().flatten() {
+            paths.insert(normalize_path(p));
+        }
+    }
+
+    if !paths.is_empty() {
+        for p in &paths {
+            index.remove_path(Path::new(p))?;
+        }
+        index.write()?;
+
+        let in_head: Vec<&String> = paths
+            .iter()
+            .filter(|p| head_tree.get_path(Path::new(p.as_str())).is_ok())
+            .collect();
+        if !in_head.is_empty() {
+            let mut co = git2::build::CheckoutBuilder::new();
+            co.force();
+            for p in &in_head {
+                co.path(p.as_str());
+            }
+            repo.checkout_tree(head_tree.as_object(), Some(&mut co))?;
+        }
+        if let Some(workdir) = repo.workdir() {
+            for p in paths.iter().filter(|p| !in_head.contains(p)) {
+                let _ = std::fs::remove_file(workdir.join(p));
+            }
+        }
+    }
+    repo.cleanup_state()?;
+    Ok(())
+}
+
+/// Builds the index content of `path` from the unstaged diff, keeping only the
+/// lines for which `select(hunk_idx, line)` returns true. Never touches the workdir.
+fn stage_selection<F>(repo: &Repository, path: &str, select: F) -> GitResult<()>
+where
+    F: Fn(usize, &git2::DiffLine<'_>) -> bool,
+{
+    let path = path.replace('\\', "/");
+    let mut index = repo.index()?;
+    let mut opts = DiffOptions::new();
+    opts.pathspec(&path)
+        .disable_pathspec_match(true)
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .show_untracked_content(true);
+    let diff = repo.diff_index_to_workdir(Some(&index), Some(&mut opts))?;
+    if diff.deltas().len() == 0 {
+        return Err(git_err(format!("No unstaged changes in '{}'", path)));
+    }
+    let patch = git2::Patch::from_diff(&diff, 0)?
+        .ok_or_else(|| git_err(format!("Cannot stage part of binary file '{}'; stage the whole file", path)))?;
+    if patch.delta().flags().is_binary() {
+        return Err(git_err(format!(
+            "Cannot stage part of binary file '{}'; stage the whole file",
+            path
+        )));
+    }
+
+    let existing = index.get_path(Path::new(&path), 0);
+    let old_blob = match &existing {
+        Some(e) => repo.find_blob(e.id)?.content().to_vec(),
+        None => Vec::new(),
+    };
+    let old_lines: Vec<&[u8]> = old_blob.split_inclusive(|b| *b == b'\n').collect();
+
+    let mut out: Vec<u8> = Vec::with_capacity(old_blob.len());
+    let push = |out: &mut Vec<u8>, bytes: &[u8]| {
+        // A line without trailing newline followed by more content must not be glued to it.
+        if !out.is_empty() && !out.ends_with(b"\n") {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(bytes);
+    };
+
+    let mut old_pos = 0usize;
+    let mut selected_any = false;
+    let mut all_deletions_selected = true;
+    for h in 0..patch.num_hunks() {
+        let (hunk, line_count) = patch.hunk(h)?;
+        let start = hunk.old_start() as usize;
+        let copy_until = if hunk.old_lines() == 0 { start } else { start.saturating_sub(1) };
+        while old_pos < copy_until && old_pos < old_lines.len() {
+            push(&mut out, old_lines[old_pos]);
+            old_pos += 1;
+        }
+        for l in 0..line_count {
+            let line = patch.line_in_hunk(h, l)?;
+            match line.origin() {
+                ' ' => {
+                    push(&mut out, line.content());
+                    old_pos += 1;
+                }
+                '-' => {
+                    if select(h, &line) {
+                        selected_any = true;
+                    } else {
+                        all_deletions_selected = false;
+                        push(&mut out, line.content());
+                    }
+                    old_pos += 1;
+                }
+                '+' if select(h, &line) => {
+                    selected_any = true;
+                    push(&mut out, line.content());
+                }
+                _ => {}
+            }
+        }
+    }
+    while old_pos < old_lines.len() {
+        push(&mut out, old_lines[old_pos]);
+        old_pos += 1;
+    }
+
+    if !selected_any {
+        return Err(git_err("The selection contains no changed lines"));
+    }
+
+    if patch.delta().status() == git2::Delta::Deleted && all_deletions_selected {
+        index.remove_path(Path::new(&path))?;
+        index.write()?;
+        return Ok(());
+    }
+
+    let mode = existing.as_ref().map(|e| e.mode).unwrap_or(0o100644);
+    let entry = git2::IndexEntry {
+        ctime: git2::IndexTime::new(0, 0),
+        mtime: git2::IndexTime::new(0, 0),
+        dev: 0,
+        ino: 0,
+        mode,
+        uid: 0,
+        gid: 0,
+        file_size: out.len() as u32,
+        id: Oid::zero(),
+        flags: 0,
+        flags_extended: 0,
+        path: path.as_bytes().to_vec(),
+    };
+    index.add_frombuffer(&entry, &out)?;
+    index.write()?;
+    Ok(())
+}
+
+fn hunks_from_diff(diff: &git2::Diff<'_>, staged: bool) -> GitResult<Vec<HunkJson>> {
+    let hunks: RefCell<Vec<HunkJson>> = RefCell::new(Vec::new());
+    diff.foreach(
+        &mut |_, _| true,
+        None,
+        Some(&mut |_, hunk| {
+            let header = std::str::from_utf8(hunk.header())
+                .unwrap_or("")
+                .trim_end()
+                .to_string();
+            hunks.borrow_mut().push(HunkJson { header, lines: Vec::new(), staged });
+            true
+        }),
+        Some(&mut |_, _, line| {
+            let content = String::from_utf8_lossy(line.content()).into_owned();
+            let kind = match line.origin() {
+                '+' => Some("add".to_string()),
+                '-' => Some("del".to_string()),
+                ' ' => None,
+                _ => return true,
+            };
+            if let Some(h) = hunks.borrow_mut().last_mut() {
+                h.lines.push(LineJson { content, kind });
+            }
+            true
+        }),
+    )?;
+    Ok(hunks.into_inner())
+}
+
+fn changes_from_diff(diff: &git2::Diff<'_>) -> Vec<FileChange> {
+    let mut file_stats: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
+    let _ = diff.foreach(
+        &mut |_, _| true,
+        None,
+        None,
+        Some(&mut |delta, _, line| {
+            let path = delta
+                .new_file().path()
+                .or_else(|| delta.old_file().path())
+                .map(normalize_path)
+                .unwrap_or_default();
+            let entry = file_stats.entry(path).or_insert((0, 0));
+            match line.origin() {
+                '+' => entry.0 += 1,
+                '-' => entry.1 += 1,
+                _ => {}
+            }
+            true
+        }),
+    );
+
+    diff.deltas()
+        .map(|delta| {
+            let path = delta
+                .new_file()
+                .path()
+                .or_else(|| delta.old_file().path())
+                .map(normalize_path)
+                .unwrap_or_default();
+            let status = match delta.status() {
+                git2::Delta::Added | git2::Delta::Untracked => FileStatus::Added,
+                git2::Delta::Deleted => FileStatus::Deleted,
+                git2::Delta::Modified => FileStatus::Modified,
+                git2::Delta::Typechange => FileStatus::Typechange,
+                git2::Delta::Renamed => FileStatus::Renamed(path.clone()),
+                git2::Delta::Copied => FileStatus::Copied(path.clone()),
+                _ => FileStatus::Unknown,
+            };
+            let (additions, deletions) = file_stats.get(&path).copied().unwrap_or((0, 0));
+            FileChange { path, status, additions, deletions }
+        })
+        .collect()
+}
+
+fn commit_info(commit: &git2::Commit<'_>, refs: Vec<RefInfo>) -> CommitInfo {
+    let author = commit.author();
+    CommitInfo {
+        sha: commit.id().to_string(),
+        parents: commit.parent_ids().map(|p| p.to_string()).collect(),
+        author: author.name().unwrap_or("Unknown").to_string(),
+        author_email: author.email().unwrap_or("").to_string(),
+        date: commit.time().seconds().max(0) as u64,
+        message: commit.message().unwrap_or("").to_string(),
+        message_short: commit.summary().unwrap_or("").to_string(),
+        refs,
+    }
 }
 
 impl GitEngine {
@@ -20,36 +721,41 @@ impl GitEngine {
             .unwrap_or("unknown")
             .to_string();
 
-        let branch = self.repo.head()
-            .ok()
-            .and_then(|h| h.shorthand().map(|s| s.to_string()))
-            .unwrap_or_else(|| "HEAD".to_string());
+        let branch = match self.repo.head() {
+            Ok(h) if h.is_branch() => h.shorthand().unwrap_or("HEAD").to_string(),
+            Ok(_) => "HEAD".to_string(),
+            // Unborn branch (empty repo): report the branch HEAD points to.
+            Err(_) => current_branch(&self.repo)
+                .map(|(_, short)| short)
+                .unwrap_or_else(|_| "HEAD".to_string()),
+        };
 
         Ok(RepoInfo { path: self.path.clone(), name, branch })
     }
 
     pub fn list_branches(&self) -> GitResult<Vec<BranchInfo>> {
         let mut result = Vec::new();
-
-        let head_target = self.repo.head().ok().and_then(|h| h.target());
-
-        let branches = self.repo
-            .branches(None)
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
+        let branches = self.repo.branches(None)?;
 
         for item in branches {
-            let (branch, kind) = item.map_err(|e| GitError::Git(e.message().to_string()))?;
-
+            let (branch, kind) = item?;
             let name = match branch.name() {
                 Ok(Some(n)) => n.to_string(),
                 _ => continue,
             };
-
+            // Symbolic remote refs like origin/HEAD are not real branches.
+            if kind == BranchType::Remote && name.ends_with("/HEAD") {
+                continue;
+            }
             let is_local = kind == BranchType::Local;
-            let target_oid = branch.get().target();
-            let target_sha = target_oid.map(|o| o.to_string()).unwrap_or_default();
-            let is_head = is_local && head_target == target_oid;
-
+            let target_sha = branch
+                .get()
+                .resolve()
+                .ok()
+                .and_then(|r| r.target())
+                .map(|o| o.to_string())
+                .unwrap_or_default();
+            let is_head = is_local && branch.is_head();
             result.push(BranchInfo { name, is_local, is_head, target_sha });
         }
 
@@ -65,8 +771,7 @@ impl GitEngine {
                 let name = raw.trim_start_matches("refs/tags/").to_string();
                 result.push(TagInfo { name, sha: oid.to_string() });
                 true
-            })
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
+            })?;
 
         Ok(result)
     }
@@ -77,12 +782,11 @@ impl GitEngine {
             .stash_foreach(|index, message, oid| {
                 raw.push((index, message.to_string(), oid.to_string()));
                 true
-            })
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
+            })?;
 
         let mut result = Vec::new();
         for (index, message, sha) in raw {
-            let parent_sha = git2::Oid::from_str(&sha)
+            let parent_sha = Oid::from_str(&sha)
                 .ok()
                 .and_then(|oid| self.repo.find_commit(oid).ok())
                 .and_then(|c| c.parent(0).ok())
@@ -98,20 +802,20 @@ impl GitEngine {
             std::collections::HashMap::new();
 
         if let Ok(branches) = self.repo.branches(None) {
-            for item in branches.flatten() {
-                let (branch, branch_type) = item;
+            for (branch, branch_type) in branches.flatten() {
                 if let Ok(commit) = branch.get().peel_to_commit() {
-                    let sha = commit.id().to_string();
                     let name = branch.name().ok().flatten().unwrap_or("").to_string();
+                    if branch_type == BranchType::Remote && name.ends_with("/HEAD") {
+                        continue;
+                    }
                     let kind = match branch_type {
                         BranchType::Local  => "branch",
                         BranchType::Remote => "remote",
                     };
-                    let is_head = branch.is_head();
-                    ref_map.entry(sha).or_default().push(RefInfo {
+                    ref_map.entry(commit.id().to_string()).or_default().push(RefInfo {
                         name,
                         kind: kind.to_string(),
-                        is_head,
+                        is_head: branch.is_head(),
                     });
                 }
             }
@@ -120,9 +824,8 @@ impl GitEngine {
         if let Ok(tags) = self.repo.references_glob("refs/tags/*") {
             for tag in tags.flatten() {
                 if let Ok(commit) = tag.peel_to_commit() {
-                    let sha = commit.id().to_string();
                     let name = tag.shorthand().unwrap_or("").to_string();
-                    ref_map.entry(sha).or_default().push(RefInfo {
+                    ref_map.entry(commit.id().to_string()).or_default().push(RefInfo {
                         name,
                         kind: "tag".to_string(),
                         is_head: false,
@@ -141,29 +844,20 @@ impl GitEngine {
             });
         }
 
-        let mut revwalk = self.repo
-            .revwalk()
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
-
-        revwalk
-            .push_glob("refs/heads/*")
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
-
+        let mut revwalk = self.repo.revwalk()?;
+        // Each push may legitimately fail (unborn HEAD, no remotes, tags on non-commits).
+        let _ = revwalk.push_head();
+        let _ = revwalk.push_glob("refs/heads/*");
         let _ = revwalk.push_glob("refs/remotes/*");
+        let _ = revwalk.push_glob("refs/tags/*");
+        revwalk.set_sorting(Sort::TIME | Sort::TOPOLOGICAL)?;
 
-        revwalk
-            .set_sorting(Sort::TIME | Sort::TOPOLOGICAL)
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
+        let mut commits = Vec::with_capacity(limit.min(4096) + 1);
 
         // Prepend WIP pseudo-commit if repo has uncommitted changes
-        let mut commits = Vec::with_capacity(limit.min(4096) + 1);
-        let head_sha = self.repo.head().ok()
-            .and_then(|h| h.target())
-            .map(|id| id.to_string())
-            .unwrap_or_default();
-
+        let head_sha = self.repo.head().ok().and_then(|h| h.target()).map(|id| id.to_string());
         let is_dirty = {
-            let mut opts = git2::StatusOptions::new();
+            let mut opts = StatusOptions::new();
             opts.include_untracked(true).include_ignored(false);
             self.repo.statuses(Some(&mut opts))
                 .map(|s| !s.is_empty())
@@ -176,8 +870,8 @@ impl GitEngine {
                 .map(|d| d.as_secs())
                 .unwrap_or(0);
             commits.push(CommitInfo {
-                sha:           "WIP".to_string(),
-                parents:       vec![head_sha],
+                sha:           WIP_SHA.to_string(),
+                parents:       head_sha.into_iter().collect(),
                 author:        String::new(),
                 author_email:  String::new(),
                 date:          now,
@@ -188,190 +882,98 @@ impl GitEngine {
         }
 
         for oid_result in revwalk.take(limit) {
-            let oid = oid_result.map_err(|e| GitError::Git(e.message().to_string()))?;
-            let commit = self.repo
-                .find_commit(oid)
-                .map_err(|e| GitError::Git(e.message().to_string()))?;
-
-            let parents = (0..commit.parent_count())
-                .filter_map(|i| commit.parent_id(i).ok().map(|p| p.to_string()))
-                .collect();
-
-            let author = commit.author();
-            let sha_str = oid.to_string();
-            let refs = ref_map.remove(&sha_str).unwrap_or_default();
-
-            commits.push(CommitInfo {
-                sha:           sha_str,
-                parents,
-                author:        author.name().unwrap_or("Unknown").to_string(),
-                author_email:  author.email().unwrap_or("").to_string(),
-                date:          commit.time().seconds() as u64,
-                message:       commit.message().unwrap_or("").to_string(),
-                message_short: commit.summary().unwrap_or("").to_string(),
-                refs,
-            });
+            let oid = oid_result?;
+            let commit = self.repo.find_commit(oid)?;
+            let refs = ref_map.remove(&oid.to_string()).unwrap_or_default();
+            commits.push(commit_info(&commit, refs));
         }
 
         Ok(commits)
     }
 
-    pub fn get_commit_details(&self, sha: &str) -> GitResult<CommitDetailsInfo> {
-        let oid = git2::Oid::from_str(sha)
-            .map_err(|e| GitError::Git(format!("Invalid SHA '{}': {}", sha, e.message())))?;
-
-        let commit = self.repo
-            .find_commit(oid)
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
-
-        let parents = (0..commit.parent_count())
-            .filter_map(|i| commit.parent_id(i).ok().map(|p| p.to_string()))
-            .collect();
-
-        let author = commit.author();
-
-        let tree = commit.tree().map_err(|e| GitError::Git(e.message().to_string()))?;
-        let parent_tree = if commit.parent_count() > 0 {
-            let parent = commit.parent(0).map_err(|e| GitError::Git(e.message().to_string()))?;
-            Some(parent.tree().map_err(|e| GitError::Git(e.message().to_string()))?)
-        } else {
-            None
-        };
-
-        let diff = self.repo
-            .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
-
-        // Collect per-file line stats
-        let mut file_stats: std::collections::HashMap<String, (usize, usize)> = std::collections::HashMap::new();
-        let _ = diff.foreach(
-            &mut |_, _| true,
-            None,
-            None,
-            Some(&mut |delta, _, line| {
-                let path = delta
-                    .new_file().path()
-                    .or_else(|| delta.old_file().path())
-                    .and_then(|p| p.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                let entry = file_stats.entry(path).or_insert((0, 0));
-                match line.origin() {
-                    '+' => entry.0 += 1,
-                    '-' => entry.1 += 1,
-                    _ => {}
-                }
-                true
-            }),
-        );
-
-        let mut changed_files: Vec<FileChange> = Vec::new();
-
-        for delta in diff.deltas() {
-            let path = delta
-                .new_file()
-                .path()
-                .or_else(|| delta.old_file().path())
-                .and_then(|p| p.to_str())
-                .unwrap_or("")
-                .to_string();
-
-            let status = match delta.status() {
-                git2::Delta::Added => FileStatus::Added,
-                git2::Delta::Deleted => FileStatus::Deleted,
-                git2::Delta::Modified => FileStatus::Modified,
-                git2::Delta::Renamed => {
-                    let new_path = delta.new_file().path()
-                        .and_then(|p| p.to_str())
-                        .unwrap_or("")
-                        .to_string();
-                    FileStatus::Renamed(new_path)
-                }
-                git2::Delta::Copied => {
-                    let new_path = delta.new_file().path()
-                        .and_then(|p| p.to_str())
-                        .unwrap_or("")
-                        .to_string();
-                    FileStatus::Copied(new_path)
-                }
-                _ => FileStatus::Unknown,
-            };
-
-            let (additions, deletions) = file_stats.get(&path).copied().unwrap_or((0, 0));
-            changed_files.push(FileChange { path, status, additions, deletions });
-        }
-
+    /// Working-directory changes (HEAD → workdir, including staged and untracked files).
+    fn wip_details(&self) -> GitResult<CommitDetailsInfo> {
+        let head_tree = self.repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        let mut opts = DiffOptions::new();
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .show_untracked_content(true)
+            .ignore_submodules(true);
+        let diff = self.repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
+        let parents = self
+            .repo
+            .head()
+            .ok()
+            .and_then(|h| h.target())
+            .map(|o| vec![o.to_string()])
+            .unwrap_or_default();
         Ok(CommitDetailsInfo {
-            sha: oid.to_string(),
+            sha: WIP_SHA.to_string(),
             parents,
-            author: author.name().unwrap_or("Unknown").to_string(),
-            author_email: author.email().unwrap_or("").to_string(),
-            date: commit.time().seconds() as u64,
-            message: commit.message().unwrap_or("").to_string(),
-            message_short: commit.summary().unwrap_or("").to_string(),
-            changed_files,
+            author: String::new(),
+            author_email: String::new(),
+            date: 0,
+            message: "WIP".to_string(),
+            message_short: "WIP".to_string(),
+            changed_files: changes_from_diff(&diff),
         })
     }
 
-    pub fn get_commit_hunks(&self, sha: &str, path: &str) -> GitResult<Vec<HunkJson>> {
-        let oid = git2::Oid::from_str(sha)
-            .map_err(|e| GitError::Git(format!("Invalid SHA '{}': {}", sha, e.message())))?;
-        let commit = self.repo.find_commit(oid)
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
-
-        let tree = commit.tree().map_err(|e| GitError::Git(e.message().to_string()))?;
-        let parent_tree = if commit.parent_count() > 0 {
-            let parent = commit.parent(0).map_err(|e| GitError::Git(e.message().to_string()))?;
-            Some(parent.tree().map_err(|e| GitError::Git(e.message().to_string()))?)
-        } else {
-            None
+    pub fn get_commit_details(&self, sha: &str) -> GitResult<CommitDetailsInfo> {
+        if sha == WIP_SHA {
+            return self.wip_details();
+        }
+        let commit = resolve_commit(&self.repo, sha)?;
+        let tree = commit.tree()?;
+        let parent_tree = match commit.parent(0) {
+            Ok(p) => Some(p.tree()?),
+            Err(_) => None,
         };
+        let diff = self.repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
+        let info = commit_info(&commit, vec![]);
 
+        Ok(CommitDetailsInfo {
+            sha: info.sha,
+            parents: info.parents,
+            author: info.author,
+            author_email: info.author_email,
+            date: info.date,
+            message: info.message,
+            message_short: info.message_short,
+            changed_files: changes_from_diff(&diff),
+        })
+    }
+
+    /// Hunks of `path` in commit `sha`. For the `WIP` pseudo-commit, returns the
+    /// unstaged hunks first (their indices match `stage_hunk`), then the staged ones.
+    pub fn get_commit_hunks(&self, sha: &str, path: &str) -> GitResult<Vec<HunkJson>> {
         let mut opts = DiffOptions::new();
-        opts.pathspec(path);
+        opts.pathspec(path).disable_pathspec_match(true);
 
-        let diff = self.repo
-            .diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))
-            .map_err(|e| GitError::Git(e.message().to_string()))?;
+        if sha == WIP_SHA {
+            let index = self.repo.index()?;
+            opts.include_untracked(true)
+                .recurse_untracked_dirs(true)
+                .show_untracked_content(true);
+            let unstaged = self.repo.diff_index_to_workdir(Some(&index), Some(&mut opts))?;
+            let mut hunks = hunks_from_diff(&unstaged, false)?;
 
-        let hunks: std::cell::RefCell<Vec<HunkJson>> = std::cell::RefCell::new(Vec::new());
-        let current_hunk: std::cell::RefCell<Option<HunkJson>> = std::cell::RefCell::new(None);
-
-        diff.foreach(
-            &mut |_, _| true,
-            None,
-            Some(&mut |_, hunk| {
-                if let Some(h) = current_hunk.borrow_mut().take() {
-                    hunks.borrow_mut().push(h);
-                }
-                let header = std::str::from_utf8(hunk.header())
-                    .unwrap_or("")
-                    .trim_end()
-                    .to_string();
-                *current_hunk.borrow_mut() = Some(HunkJson { header, lines: Vec::new(), staged: false });
-                true
-            }),
-            Some(&mut |_, _, line| {
-                let content = std::str::from_utf8(line.content())
-                    .unwrap_or("")
-                    .to_string();
-                let kind = match line.origin() {
-                    '+' => Some("add".to_string()),
-                    '-' => Some("del".to_string()),
-                    _ => None,
-                };
-                if let Some(ref mut h) = *current_hunk.borrow_mut() {
-                    h.lines.push(LineJson { content, kind });
-                }
-                true
-            }),
-        ).map_err(|e| GitError::Git(e.message().to_string()))?;
-
-        if let Some(h) = current_hunk.into_inner() {
-            hunks.borrow_mut().push(h);
+            let head_tree = self.repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+            let mut staged_opts = DiffOptions::new();
+            staged_opts.pathspec(path).disable_pathspec_match(true);
+            let staged = self.repo.diff_tree_to_index(head_tree.as_ref(), Some(&index), Some(&mut staged_opts))?;
+            hunks.extend(hunks_from_diff(&staged, true)?);
+            return Ok(hunks);
         }
 
-        Ok(hunks.into_inner())
+        let commit = resolve_commit(&self.repo, sha)?;
+        let tree = commit.tree()?;
+        let parent_tree = match commit.parent(0) {
+            Ok(p) => Some(p.tree()?),
+            Err(_) => None,
+        };
+        let diff = self.repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), Some(&mut opts))?;
+        hunks_from_diff(&diff, false)
     }
 
     pub fn get_status(repo_path: &str) -> GitResult<StatusInfo> {
@@ -385,10 +987,16 @@ impl GitEngine {
         let mut staged: Vec<FileChange> = Vec::new();
         let mut unstaged: Vec<FileChange> = Vec::new();
         let mut untracked: Vec<String> = Vec::new();
+        let mut conflicted: Vec<String> = Vec::new();
 
         for entry in statuses.iter() {
             let path = entry.path().unwrap_or("").to_string();
             let s = entry.status();
+
+            if s.is_conflicted() {
+                conflicted.push(path);
+                continue;
+            }
 
             // Untracked-only entries
             if s.is_wt_new()
@@ -396,14 +1004,14 @@ impl GitEngine {
                     Status::INDEX_NEW
                         | Status::INDEX_MODIFIED
                         | Status::INDEX_DELETED
-                        | Status::INDEX_RENAMED,
+                        | Status::INDEX_RENAMED
+                        | Status::INDEX_TYPECHANGE,
                 )
             {
                 untracked.push(path);
                 continue;
             }
 
-            // Index (staged) changes
             if s.intersects(
                 Status::INDEX_NEW
                     | Status::INDEX_MODIFIED
@@ -415,20 +1023,19 @@ impl GitEngine {
                     FileStatus::Added
                 } else if s.is_index_deleted() {
                     FileStatus::Deleted
-                } else if s.is_index_renamed() {
-                    FileStatus::Modified // renamed files show as Modified in staged for simplicity
+                } else if s.is_index_typechange() {
+                    FileStatus::Typechange
                 } else {
                     FileStatus::Modified
                 };
                 staged.push(FileChange { path: path.clone(), status: file_status, additions: 0, deletions: 0 });
             }
 
-            // Workdir (unstaged) changes
-            if s.intersects(Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_RENAMED) {
+            if s.intersects(Status::WT_MODIFIED | Status::WT_DELETED | Status::WT_RENAMED | Status::WT_TYPECHANGE) {
                 let file_status = if s.is_wt_deleted() {
                     FileStatus::Deleted
-                } else if s.is_wt_renamed() {
-                    FileStatus::Modified // workdir rename treated as Modified for MVP simplicity
+                } else if s.is_wt_typechange() {
+                    FileStatus::Typechange
                 } else {
                     FileStatus::Modified
                 };
@@ -436,28 +1043,34 @@ impl GitEngine {
             }
         }
 
-        Ok(StatusInfo { staged, unstaged, untracked })
+        Ok(StatusInfo { staged, unstaged, untracked, conflicted })
     }
 
     pub fn stage_file(repo_path: &str, path: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
         let mut index = repo.index()?;
-        index.add_path(std::path::Path::new(path))?;
+        let rel = Path::new(path);
+        let on_disk = repo.workdir().map(|w| w.join(rel).symlink_metadata().is_ok()).unwrap_or(false);
+        if on_disk {
+            index.add_path(rel)?;
+        } else {
+            index.remove_path(rel)?;
+        }
         index.write()?;
         Ok(())
     }
 
     pub fn unstage_file(repo_path: &str, path: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        // For empty repo (no HEAD), just remove from index
-        if repo.head().is_err() {
-            let mut index = repo.index()?;
-            index.remove_path(std::path::Path::new(path))?;
-            index.write()?;
-            return Ok(());
+        match repo.head().and_then(|h| h.peel_to_commit()) {
+            Ok(head) => repo.reset_default(Some(head.as_object()), [path])?,
+            // Empty repo (no HEAD): just remove from index
+            Err(_) => {
+                let mut index = repo.index()?;
+                index.remove_path(Path::new(path))?;
+                index.write()?;
+            }
         }
-        let head = repo.head()?.peel_to_commit()?;
-        repo.reset_default(Some(head.as_object()), [path])?;
         Ok(())
     }
 
@@ -465,20 +1078,22 @@ impl GitEngine {
         let repo = Repository::open(repo_path)?;
         let mut index = repo.index()?;
         index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)?;
+        // add_all ignores files deleted from the workdir; update_all records them.
+        index.update_all(["*"].iter(), None)?;
         index.write()?;
         Ok(())
     }
 
     pub fn unstage_all(repo_path: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        if repo.head().is_err() {
-            let mut index = repo.index()?;
-            index.clear()?;
-            index.write()?;
-            return Ok(());
+        match repo.head().and_then(|h| h.peel_to_commit()) {
+            Ok(head) => repo.reset_default(Some(head.as_object()), std::iter::empty::<&str>())?,
+            Err(_) => {
+                let mut index = repo.index()?;
+                index.clear()?;
+                index.write()?;
+            }
         }
-        let head = repo.head()?.peel_to_commit()?;
-        repo.reset_default(Some(head.as_object()), std::iter::empty::<&str>())?;
         Ok(())
     }
 
@@ -490,60 +1105,104 @@ impl GitEngine {
         Ok(())
     }
 
+    /// Stages hunk `hunk_idx` of the unstaged (index → workdir) diff of `path`.
+    /// Indices match the unstaged hunks returned by `get_commit_hunks("WIP", path)`.
     pub fn stage_hunk(repo_path: &str, path: &str, hunk_idx: usize) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        let mut diff_opts = DiffOptions::new();
-        diff_opts.pathspec(path);
-        let index = repo.index()?;
-        let diff = repo.diff_index_to_workdir(Some(&index), Some(&mut diff_opts))?;
+        stage_selection(&repo, path, |h, _| h == hunk_idx).map_err(|e| match e {
+            GitError::Git(m) if m.contains("no changed lines") => git_err(format!(
+                "Hunk {} does not exist in the unstaged changes of '{}'",
+                hunk_idx, path
+            )),
+            other => other,
+        })
+    }
 
-        if diff.deltas().count() == 0 {
-            return Ok(());
-        }
-
-        let mut patch = git2::Patch::from_diff(&diff, 0)?
-            .ok_or_else(|| GitError::Git("No patch found for file".to_string()))?;
-
-        let buf = patch.to_buf()?;
-        let full = std::str::from_utf8(&buf)
-            .map_err(|e| GitError::Git(e.to_string()))?;
-
-        let partial = extract_hunk_as_patch(full, hunk_idx)?;
-        let filtered = git2::Diff::from_buffer(partial.as_bytes())?;
-        repo.apply(&filtered, git2::ApplyLocation::Index, None)?;
-        Ok(())
+    /// Stages selected lines of the unstaged diff of `path`.
+    /// Ranges are 1-based inclusive: an added line is selected by its line number in the
+    /// working-tree file, a removed line by its line number in the index (old) file.
+    pub fn stage_lines(
+        repo_path: &str,
+        path: &str,
+        line_ranges: Vec<(usize, usize)>,
+    ) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        let in_ranges = |n: Option<u32>| {
+            n.map(|n| line_ranges.iter().any(|(a, b)| (*a..=*b).contains(&(n as usize))))
+                .unwrap_or(false)
+        };
+        stage_selection(&repo, path, |_, line| match line.origin() {
+            '+' => in_ranges(line.new_lineno()),
+            '-' => in_ranges(line.old_lineno()),
+            _ => false,
+        })
     }
 
     pub fn create_commit(
         repo_path: &str,
         message: &str,
         amend: bool,
-        _sign: bool, // GPG/SSH signing not implemented in v1
+        sign: bool,
     ) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
+        if message.trim().is_empty() {
+            return Err(git_err("Commit message cannot be empty"));
+        }
+        if repo.index()?.has_conflicts() {
+            let paths = conflicted_paths(&repo)?;
+            return Err(git_err(format!(
+                "Cannot commit: unresolved conflicts in {}. Resolve them first.",
+                list_paths(&paths)
+            )));
+        }
+
+        match repo.state() {
+            RepositoryState::Merge
+            | RepositoryState::CherryPick
+            | RepositoryState::CherryPickSequence
+            | RepositoryState::Revert
+            | RepositoryState::RevertSequence => {
+                if amend {
+                    return Err(git_err("Cannot amend while a merge, cherry-pick or revert is in progress"));
+                }
+                return finish_in_progress(&repo, Some(message), sign);
+            }
+            RepositoryState::Rebase | RepositoryState::RebaseInteractive | RepositoryState::RebaseMerge => {
+                return Err(git_err("A rebase is in progress. Resolve conflicts and continue the rebase instead of committing."));
+            }
+            _ => {}
+        }
+
         let mut index = repo.index()?;
-        let tree_id = index.write_tree()?;
-        let tree = repo.find_tree(tree_id)?;
-        let sig = repo.signature()?;
+        let tree = repo.find_tree(index.write_tree()?)?;
+        let sig = signature(&repo)?;
 
         if amend {
-            let head = repo.head()?.peel_to_commit()?;
-            let oid = head.amend(
-                Some("HEAD"),
-                Some(&sig),
-                Some(&sig),
-                None,
-                Some(message),
-                Some(&tree),
-            )?;
+            let head = repo
+                .head()
+                .and_then(|h| h.peel_to_commit())
+                .map_err(|_| git_err("Nothing to amend: the repository has no commits yet"))?;
+            if sign_enabled(&repo, sign) {
+                let parents: Vec<git2::Commit<'_>> = head.parents().collect();
+                let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
+                let oid = create_signed_commit(&repo, &head.author(), &sig, message, &tree, &parent_refs)?;
+                let summary = message.lines().next().unwrap_or("");
+                update_head(&repo, oid, &format!("commit (amend): {}", summary))?;
+                return Ok(oid.to_string());
+            }
+            // Author is kept (None); only the committer is refreshed.
+            let oid = head.amend(Some("HEAD"), None, Some(&sig), None, Some(message), Some(&tree))?;
             return Ok(oid.to_string());
         }
 
-        // Get parent commit (None if empty repo)
         let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        if let Some(parent) = &parent_commit {
+            if parent.tree_id() == tree.id() {
+                return Err(git_err("Nothing to commit: no staged changes"));
+            }
+        }
         let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-
-        let oid = repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)?;
+        let oid = commit_on_head(&repo, &sig, &sig, message, &tree, &parents, sign)?;
         Ok(oid.to_string())
     }
 
@@ -555,24 +1214,55 @@ impl GitEngine {
         from_sha: Option<&str>,
     ) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        let commit = if let Some(sha) = from_sha {
-            repo.find_commit(git2::Oid::from_str(sha)?)?
-        } else {
-            repo.head()?.peel_to_commit()?
+        let commit = match from_sha {
+            Some(rev) => resolve_commit(&repo, rev)?,
+            None => repo
+                .head()
+                .and_then(|h| h.peel_to_commit())
+                .map_err(|_| git_err("Cannot create a branch: the repository has no commits yet"))?,
         };
-        repo.branch(name, &commit, false)?;
+        repo.branch(name, &commit, false).map_err(|e| {
+            if e.code() == ErrorCode::Exists {
+                git_err(format!("A branch named '{}' already exists", name))
+            } else {
+                e.into()
+            }
+        })?;
         Ok(())
     }
 
+    /// Deletes a local branch. Without `force`, refuses when its commits are not
+    /// reachable from HEAD (or from its upstream), like `git branch -d`.
     pub fn delete_branch(repo_path: &str, name: &str, force: bool) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        let mut branch = repo.find_branch(name, BranchType::Local)?;
-        if force || !branch.is_head() {
-            branch.delete()?;
-            Ok(())
-        } else {
-            Err(GitError::Git("Cannot delete the currently checked out branch".to_string()))
+        let mut branch = repo
+            .find_branch(name, BranchType::Local)
+            .map_err(|_| git_err(format!("Branch '{}' not found", name)))?;
+        if branch.is_head() {
+            return Err(git_err(format!(
+                "Cannot delete branch '{}': it is currently checked out. Switch to another branch first.",
+                name
+            )));
         }
+        if !force {
+            if let Some(tip) = branch.get().target() {
+                let merged_into = |target: Option<Oid>| {
+                    target
+                        .map(|t| t == tip || repo.graph_descendant_of(t, tip).unwrap_or(false))
+                        .unwrap_or(false)
+                };
+                let head_tip = repo.head().ok().and_then(|h| h.target());
+                let upstream_tip = branch.upstream().ok().and_then(|u| u.get().target());
+                if !merged_into(head_tip) && !merged_into(upstream_tip) {
+                    return Err(git_err(format!(
+                        "Branch '{}' is not fully merged. Use force delete to discard its commits.",
+                        name
+                    )));
+                }
+            }
+        }
+        branch.delete()?;
+        Ok(())
     }
 
     pub fn rename_branch(repo_path: &str, old_name: &str, new_name: &str) -> GitResult<()> {
@@ -582,38 +1272,73 @@ impl GitEngine {
         Ok(())
     }
 
+    fn checkout_local_branch(repo: &Repository, refname: &str) -> GitResult<()> {
+        let commit = repo.find_reference(refname)?.peel_to_commit()?;
+        safe_checkout(repo, commit.as_object(), "checkout")?;
+        repo.set_head(refname)?;
+        Ok(())
+    }
+
+    /// Checks out a local branch, a remote branch (via a local tracking branch) or any revision (detached).
     pub fn checkout(repo_path: &str, ref_name: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        let (object, reference) = repo.revparse_ext(ref_name)?;
-        repo.checkout_tree(&object, None)?;
+        if repo.index()?.has_conflicts() {
+            return Err(git_err("Cannot checkout: resolve the current conflicts first"));
+        }
+        let name = ref_name.strip_prefix("refs/heads/").unwrap_or(ref_name);
+
+        if repo.find_branch(name, BranchType::Local).is_ok() {
+            return Self::checkout_local_branch(&repo, &format!("refs/heads/{}", name));
+        }
+
+        let remote_short = name.strip_prefix("refs/remotes/").unwrap_or(name);
+        if let Ok(remote_branch) = repo.find_branch(remote_short, BranchType::Remote) {
+            let full = remote_branch
+                .get()
+                .name()
+                .ok_or_else(|| git_err("Invalid remote branch name"))?
+                .to_string();
+            let remote_name = repo
+                .branch_remote_name(&full)
+                .ok()
+                .and_then(|b| b.as_str().map(str::to_string))
+                .ok_or_else(|| git_err(format!("Cannot determine the remote of '{}'", remote_short)))?;
+            let local_name = full
+                .strip_prefix(&format!("refs/remotes/{}/", remote_name))
+                .unwrap_or(remote_short)
+                .to_string();
+            let local_ref = format!("refs/heads/{}", local_name);
+
+            if repo.find_reference(&local_ref).is_err() {
+                let commit = remote_branch.get().peel_to_commit()?;
+                safe_checkout(&repo, commit.as_object(), "checkout")?;
+                let mut local = repo.branch(&local_name, &commit, false)?;
+                local.set_upstream(Some(remote_short))?;
+                repo.set_head(&local_ref)?;
+                return Ok(());
+            }
+            return Self::checkout_local_branch(&repo, &local_ref);
+        }
+
+        let (object, reference) = repo
+            .revparse_ext(ref_name)
+            .map_err(|_| git_err(format!("Unknown branch or revision '{}'", ref_name)))?;
+        let commit = object.peel_to_commit()?;
+        safe_checkout(&repo, commit.as_object(), "checkout")?;
         match reference {
-            Some(gref) => repo.set_head(gref.name().unwrap())?,
-            None => repo.set_head_detached(object.id())?,
+            Some(r) if r.is_branch() => repo.set_head(r.name().unwrap_or("HEAD"))?,
+            _ => repo.set_head_detached(commit.id())?,
         }
         Ok(())
     }
 
     // ── Task 7: Merge + Rebase ───────────────────────────────────────────────
 
-    fn collect_conflicts(repo: &Repository) -> GitResult<Vec<ConflictFile>> {
-        let index = repo.index()?;
-        let mut conflicts = Vec::new();
-        for item in index.conflicts()? {
-            let item = item?;
-            let path = item
-                .our
-                .as_ref()
-                .or(item.their.as_ref())
-                .map(|e| String::from_utf8_lossy(&e.path).to_string())
-                .unwrap_or_default();
-            conflicts.push(ConflictFile {
-                path,
-                ours: String::new(),
-                theirs: String::new(),
-                base: None,
-            });
-        }
-        Ok(conflicts)
+    pub(crate) fn collect_conflicts(repo: &Repository) -> GitResult<Vec<ConflictFile>> {
+        Ok(conflicted_paths(repo)?
+            .into_iter()
+            .map(|path| ConflictFile { path, ours: String::new(), theirs: String::new(), base: None })
+            .collect())
     }
 
     pub fn merge(
@@ -622,136 +1347,160 @@ impl GitEngine {
         commit_message: Option<&str>,
     ) -> GitResult<MergeResult> {
         let repo = Repository::open(repo_path)?;
-        let branch = repo.find_branch(from_branch, BranchType::Local)?;
-        let branch_commit = branch.get().peel_to_commit()?;
-        let annotated = repo.reference_to_annotated_commit(branch.get())?;
+        ensure_clean_state(&repo, "merge")?;
+        let their_ref = find_branch_ref(&repo, from_branch)?;
+        let their_commit = their_ref.peel_to_commit()?;
+        let annotated = repo.reference_to_annotated_commit(&their_ref)?;
         let (analysis, _) = repo.merge_analysis(&[&annotated])?;
 
         if analysis.is_up_to_date() {
-            return Ok(MergeResult { success: true, conflicts: vec![] });
+            return Ok(MergeResult { success: true, conflicts: vec![], message: "Already up to date.".to_string() });
         }
 
-        if analysis.is_fast_forward() {
-            let refname = repo.head()?.name().unwrap().to_string();
-            let mut reference = repo.find_reference(&refname)?;
-            reference.set_target(branch_commit.id(), "Fast-forward")?;
-            repo.set_head(&refname)?;
-            repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))?;
-            return Ok(MergeResult { success: true, conflicts: vec![] });
+        if analysis.is_unborn() || analysis.is_fast_forward() {
+            let head_ref = current_branch(&repo).ok().map(|(full, _)| full);
+            fast_forward(
+                &repo,
+                head_ref.as_deref(),
+                their_commit.id(),
+                "merge",
+                &format!("merge {}: Fast-forward", from_branch),
+            )?;
+            return Ok(MergeResult { success: true, conflicts: vec![], message: "Fast-forward".to_string() });
         }
+
+        let head_commit = repo.head()?.peel_to_commit()?;
+        let base_tree = repo
+            .merge_base(head_commit.id(), their_commit.id())
+            .ok()
+            .and_then(|b| repo.find_commit(b).ok())
+            .and_then(|c| c.tree().ok());
+        ensure_safe_to_integrate(&repo, base_tree.as_ref(), &their_commit.tree()?, "merge")?;
 
         repo.merge(&[&annotated], None, None)?;
 
-        let conflicts = Self::collect_conflicts(&repo)?;
-        if !conflicts.is_empty() {
-            return Ok(MergeResult { success: false, conflicts });
+        let paths = conflicted_paths(&repo)?;
+        if !paths.is_empty() {
+            return Ok(MergeResult {
+                success: false,
+                conflicts: Self::collect_conflicts(&repo)?,
+                message: conflict_summary("Merge", &paths),
+            });
         }
 
         let msg = commit_message
-            .map(|s| s.to_string())
+            .map(str::to_string)
+            .or_else(|| stored_merge_msg(&repo))
             .unwrap_or_else(|| format!("Merge branch '{}'", from_branch));
         let mut index = repo.index()?;
-        let tree_id = index.write_tree()?;
-        let tree = repo.find_tree(tree_id)?;
-        let sig = repo.signature()?;
-        let head = repo.head()?.peel_to_commit()?;
-        repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &[&head, &branch_commit])?;
+        let tree = repo.find_tree(index.write_tree()?)?;
+        let sig = signature(&repo)?;
+        commit_on_head(&repo, &sig, &sig, &msg, &tree, &[&head_commit, &their_commit], false)?;
         repo.cleanup_state()?;
 
-        Ok(MergeResult { success: true, conflicts: vec![] })
+        Ok(MergeResult { success: true, conflicts: vec![], message: String::new() })
     }
 
     pub fn rebase(repo_path: &str, onto_branch: &str) -> GitResult<RebaseResult> {
         let repo = Repository::open(repo_path)?;
-        let onto_ref = repo.find_branch(onto_branch, BranchType::Local)?;
-        let onto_annotated = repo.reference_to_annotated_commit(onto_ref.get())?;
-        let sig = repo.signature()?;
-
-        let mut rebase = repo.rebase(None, None, Some(&onto_annotated), None)?;
-        let total = rebase.len();
-        let mut current = 0usize;
-
-        loop {
-            match rebase.next() {
-                None => break,
-                Some(Err(e)) => return Err(e.into()),
-                Some(Ok(_)) => {
-                    current += 1;
-                    let idx = repo.index()?;
-                    if idx.has_conflicts() {
-                        let conflicts = Self::collect_conflicts(&repo)?;
-                        return Ok(RebaseResult {
-                            success: false,
-                            conflicts,
-                            current_commit: Some(current),
-                            total_commits: Some(total),
-                        });
-                    }
-                    rebase.commit(None, &sig, None)?;
-                }
-            }
-        }
-
-        rebase.finish(None)?;
-        Ok(RebaseResult {
-            success: true,
-            conflicts: vec![],
-            current_commit: None,
-            total_commits: None,
-        })
+        ensure_clean_state(&repo, "rebase")?;
+        let onto_ref = find_branch_ref(&repo, onto_branch)?;
+        let onto_annotated = repo.reference_to_annotated_commit(&onto_ref)?;
+        let mut rebase = start_rebase(&repo, &onto_annotated)?;
+        drive_rebase(&repo, &mut rebase, false)
     }
 
     // ── Task 8: Cherry-pick, Revert, Reset ──────────────────────────────────
 
+    /// Cherry-picks a commit. On conflicts the repository is left in the
+    /// cherry-pick state (resolve, then commit or abort) and an error describes it.
     pub fn cherry_pick(repo_path: &str, commit_sha: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        let oid = git2::Oid::from_str(commit_sha)?;
-        let commit = repo.find_commit(oid)?;
-        repo.cherrypick(&commit, None)?;
+        ensure_clean_state(&repo, "cherry-pick")?;
+        let commit = resolve_commit(&repo, commit_sha)?;
+        let head = repo
+            .head()
+            .and_then(|h| h.peel_to_commit())
+            .map_err(|_| git_err("Cannot cherry-pick into a repository without commits"))?;
 
-        if repo.index()?.has_conflicts() {
-            repo.cleanup_state()?;
-            return Err(GitError::Git("Cherry-pick resulted in conflicts".to_string()));
+        let base_tree = commit.parent(0).ok().and_then(|p| p.tree().ok());
+        ensure_safe_to_integrate(&repo, base_tree.as_ref(), &commit.tree()?, "cherry-pick")?;
+
+        let mut opts = git2::CherrypickOptions::new();
+        if commit.parent_count() > 1 {
+            opts.mainline(1);
+        }
+        repo.cherrypick(&commit, Some(&mut opts))?;
+
+        let paths = conflicted_paths(&repo)?;
+        if !paths.is_empty() {
+            return Err(git_err(format!(
+                "Cherry-pick of {} stopped. {}. Resolve the conflicts and commit, or abort.",
+                short_sha(commit.id()),
+                conflict_summary("Merge", &paths)
+            )));
         }
 
         let mut index = repo.index()?;
-        let tree_id = index.write_tree()?;
-        let tree = repo.find_tree(tree_id)?;
-        let sig = repo.signature()?;
-        let head = repo.head()?.peel_to_commit()?;
+        let tree = repo.find_tree(index.write_tree()?)?;
+        if tree.id() == head.tree_id() {
+            repo.cleanup_state()?;
+            return Err(git_err(format!(
+                "Nothing to cherry-pick: the changes of {} are already on the current branch",
+                short_sha(commit.id())
+            )));
+        }
+        let sig = signature(&repo)?;
         let msg = commit.message().unwrap_or("Cherry-pick commit").to_string();
-        repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &[&head])?;
+        commit_on_head(&repo, &commit.author(), &sig, &msg, &tree, &[&head], false)?;
         repo.cleanup_state()?;
         Ok(())
     }
 
+    /// Reverts a commit. On conflicts the repository is left in the revert state.
     pub fn revert(repo_path: &str, commit_sha: &str) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
-        let oid = git2::Oid::from_str(commit_sha)?;
-        let commit = repo.find_commit(oid)?;
-        repo.revert(&commit, None)?;
+        ensure_clean_state(&repo, "revert")?;
+        let commit = resolve_commit(&repo, commit_sha)?;
+        let head = repo.head()?.peel_to_commit()?;
 
-        if repo.index()?.has_conflicts() {
-            repo.cleanup_state()?;
-            return Err(GitError::Git("Revert resulted in conflicts".to_string()));
+        let target_tree = match commit.parent(0) {
+            Ok(p) => p.tree()?,
+            Err(_) => repo.find_tree(repo.treebuilder(None)?.write()?)?,
+        };
+        ensure_safe_to_integrate(&repo, Some(&commit.tree()?), &target_tree, "revert")?;
+
+        let mut opts = git2::RevertOptions::new();
+        if commit.parent_count() > 1 {
+            opts.mainline(1);
+        }
+        repo.revert(&commit, Some(&mut opts))?;
+
+        let paths = conflicted_paths(&repo)?;
+        if !paths.is_empty() {
+            return Err(git_err(format!(
+                "Revert of {} stopped. {}. Resolve the conflicts and commit, or abort.",
+                short_sha(commit.id()),
+                conflict_summary("Merge", &paths)
+            )));
         }
 
         let mut index = repo.index()?;
-        let tree_id = index.write_tree()?;
-        let tree = repo.find_tree(tree_id)?;
-        let sig = repo.signature()?;
-        let head = repo.head()?.peel_to_commit()?;
-        let first_line = commit.message().unwrap_or("unknown").lines().next().unwrap_or("unknown");
-        let msg = format!("Revert \"{}\"", first_line);
-        let new_oid = repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &[&head])?;
+        let tree = repo.find_tree(index.write_tree()?)?;
+        let sig = signature(&repo)?;
+        let msg = format!(
+            "Revert \"{}\"\n\nThis reverts commit {}.\n",
+            commit.summary().unwrap_or("unknown"),
+            commit.id()
+        );
+        let new_oid = commit_on_head(&repo, &sig, &sig, &msg, &tree, &[&head], false)?;
         repo.cleanup_state()?;
         Ok(new_oid.to_string())
     }
 
     pub fn reset(repo_path: &str, to_sha: &str, mode: ResetMode) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        let oid = git2::Oid::from_str(to_sha)?;
-        let commit = repo.find_commit(oid)?;
+        let commit = resolve_commit(&repo, to_sha)?;
         let reset_type = match mode {
             ResetMode::Soft => git2::ResetType::Soft,
             ResetMode::Mixed => git2::ResetType::Mixed,
@@ -770,7 +1519,7 @@ impl GitEngine {
         keep_index: bool,
     ) -> GitResult<()> {
         let mut repo = Repository::open(repo_path)?;
-        let sig = repo.signature()?;
+        let sig = signature(&repo)?;
         let msg = message.unwrap_or("WIP stash");
         let mut flags = git2::StashFlags::DEFAULT;
         if include_untracked {
@@ -779,21 +1528,36 @@ impl GitEngine {
         if keep_index {
             flags |= git2::StashFlags::KEEP_INDEX;
         }
-        repo.stash_save(&sig, msg, Some(flags))?;
+        repo.stash_save(&sig, msg, Some(flags)).map_err(|e| {
+            if e.code() == ErrorCode::NotFound {
+                git_err("No local changes to stash")
+            } else {
+                e.into()
+            }
+        })?;
         Ok(())
     }
 
     pub fn stash_apply(repo_path: &str, index: usize) -> GitResult<()> {
         let mut repo = Repository::open(repo_path)?;
-        repo.stash_apply(index, None)?;
+        repo.stash_apply(index, None).map_err(Self::stash_error)?;
         Ok(())
     }
 
     pub fn stash_pop(repo_path: &str, index: usize) -> GitResult<()> {
         let mut repo = Repository::open(repo_path)?;
-        repo.stash_apply(index, None)?;
+        repo.stash_apply(index, None).map_err(Self::stash_error)?;
         repo.stash_drop(index)?;
         Ok(())
+    }
+
+    fn stash_error(e: git2::Error) -> GitError {
+        match e.code() {
+            ErrorCode::Conflict | ErrorCode::MergeConflict => git_err(
+                "Cannot apply stash: it conflicts with your local changes. Commit or stash them first.",
+            ),
+            _ => e.into(),
+        }
     }
 
     pub fn stash_drop(repo_path: &str, index: usize) -> GitResult<()> {
@@ -811,14 +1575,22 @@ impl GitEngine {
         message: Option<&str>,
     ) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
-        let oid = git2::Oid::from_str(sha)?;
-        let obj = repo.find_object(oid, None)?;
-        if let Some(msg) = message {
-            let sig = repo.signature()?;
-            repo.tag(name, &obj, &sig, msg, false)?;
-        } else {
-            repo.tag_lightweight(name, &obj, false)?;
-        }
+        let commit = resolve_commit(&repo, sha)?;
+        let obj = commit.as_object();
+        let result = match message.filter(|m| !m.trim().is_empty()) {
+            Some(msg) => {
+                let sig = signature(&repo)?;
+                repo.tag(name, obj, &sig, msg, false)
+            }
+            None => repo.tag_lightweight(name, obj, false),
+        };
+        result.map_err(|e| {
+            if e.code() == ErrorCode::Exists {
+                git_err(format!("A tag named '{}' already exists", name))
+            } else {
+                e.into()
+            }
+        })?;
         Ok(())
     }
 
@@ -834,12 +1606,10 @@ impl GitEngine {
         let remotes = repo.remotes()?;
         let mut result = vec![];
 
-        for name in remotes.iter() {
-            if let Some(name_str) = name {
-                if let Ok(remote) = repo.find_remote(name_str) {
-                    if let Some(url) = remote.url() {
-                        result.push((name_str.to_string(), url.to_string()));
-                    }
+        for name_str in remotes.iter().flatten() {
+            if let Ok(remote) = repo.find_remote(name_str) {
+                if let Some(url) = remote.url() {
+                    result.push((name_str.to_string(), url.to_string()));
                 }
             }
         }
@@ -847,79 +1617,158 @@ impl GitEngine {
         Ok(result)
     }
 
-    pub fn push_tags(repo_path: &str, remote: &str) -> GitResult<()> {
+    fn find_remote<'r>(repo: &'r Repository, name: &str) -> GitResult<git2::Remote<'r>> {
+        repo.find_remote(name)
+            .map_err(|_| git_err(format!("Remote '{}' not found", name)))
+    }
+
+    fn network_error(action: &str, remote: &str, e: git2::Error) -> GitError {
+        match e.code() {
+            ErrorCode::NotFastForward => git_err(format!(
+                "Push to '{}' rejected: the remote branch contains commits you do not have. Pull first, or force push.",
+                remote
+            )),
+            _ => git_err(format!("{} '{}' failed: {}", action, remote, e.message())),
+        }
+    }
+
+    /// Pushes `refspecs`, turning server-side ref rejections into errors.
+    fn push_refspecs(repo: &Repository, remote_name: &str, refspecs: &[&str]) -> GitResult<()> {
         use crate::git::auth;
-        let repo = Repository::open(repo_path)?;
-        let mut git_remote = repo.find_remote(remote)?;
-        let mut push_opts = git2::PushOptions::new();
-        push_opts.remote_callbacks(auth::make_callbacks());
-        git_remote.push(&["refs/tags/*:refs/tags/*"], Some(&mut push_opts))?;
+        let mut remote = Self::find_remote(repo, remote_name)?;
+        let rejected: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        {
+            let mut callbacks = auth::make_callbacks_for_repo(repo);
+            callbacks.push_update_reference(|refname, status| {
+                if let Some(msg) = status {
+                    rejected.borrow_mut().push(format!("{} ({})", refname, msg));
+                }
+                Ok(())
+            });
+            let mut push_opts = git2::PushOptions::new();
+            push_opts.remote_callbacks(callbacks);
+            remote
+                .push(refspecs, Some(&mut push_opts))
+                .map_err(|e| Self::network_error("Push to", remote_name, e))?;
+        }
+        let rejected = rejected.into_inner();
+        if !rejected.is_empty() {
+            return Err(git_err(format!(
+                "Push rejected by '{}': {}",
+                remote_name,
+                rejected.join(", ")
+            )));
+        }
         Ok(())
+    }
+
+    pub fn push_tags(repo_path: &str, remote: &str) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        Self::push_refspecs(&repo, remote, &["refs/tags/*:refs/tags/*"])
+    }
+
+    fn fetch_remote(repo: &Repository, remote_name: &str) -> GitResult<()> {
+        use crate::git::auth;
+        let mut remote = Self::find_remote(repo, remote_name)?;
+        let mut fetch_opts = git2::FetchOptions::new();
+        fetch_opts.remote_callbacks(auth::make_callbacks_for_repo(repo));
+        remote
+            .fetch(&[] as &[&str], Some(&mut fetch_opts), None)
+            .map_err(|e| Self::network_error("Fetch from", remote_name, e))?;
+        Ok(())
+    }
+
+    fn default_remote(repo: &Repository) -> String {
+        current_branch(repo)
+            .ok()
+            .and_then(|(full, _)| repo.branch_upstream_remote(&full).ok())
+            .and_then(|b| b.as_str().map(str::to_string))
+            .unwrap_or_else(|| "origin".to_string())
     }
 
     pub fn fetch(repo_path: &str, remote: Option<&str>) -> GitResult<()> {
-        use crate::git::auth;
         let repo = Repository::open(repo_path)?;
-        let remote_name = remote.unwrap_or("origin");
-        let mut git_remote = repo.find_remote(remote_name)?;
-        let mut fetch_opts = git2::FetchOptions::new();
-        fetch_opts.remote_callbacks(auth::make_callbacks());
-        git_remote.fetch(&[] as &[&str], Some(&mut fetch_opts), None)?;
-        Ok(())
+        let remote_name = remote.map(str::to_string).unwrap_or_else(|| Self::default_remote(&repo));
+        Self::fetch_remote(&repo, &remote_name)
     }
 
+    /// Fetches then integrates the branch's upstream (fast-forward, merge or rebase).
+    /// Conflicts leave the repository in the merge/rebase state and return an error describing them.
     pub fn pull(repo_path: &str, remote: Option<&str>, rebase: bool) -> GitResult<()> {
-        // Step 1: fetch
-        Self::fetch(repo_path, remote)?;
-
         let repo = Repository::open(repo_path)?;
-        let remote_name = remote.unwrap_or("origin");
-        let head = repo.head()?;
-        let branch_name = head.shorthand().unwrap_or("main").to_string();
-        let tracking_ref = format!("refs/remotes/{}/{}", remote_name, branch_name);
+        ensure_clean_state(&repo, "pull")?;
+        let (branch_ref, branch_name) = current_branch(&repo)
+            .map_err(|_| git_err("Cannot pull: HEAD is detached. Check out a branch first."))?;
 
-        let remote_ref = repo.find_reference(&tracking_ref)?;
+        let upstream_remote = repo
+            .branch_upstream_remote(&branch_ref)
+            .ok()
+            .and_then(|b| b.as_str().map(str::to_string));
+        let remote_name = remote
+            .map(str::to_string)
+            .or_else(|| upstream_remote.clone())
+            .unwrap_or_else(|| "origin".to_string());
+
+        Self::fetch_remote(&repo, &remote_name)?;
+
+        let configured = repo
+            .branch_upstream_name(&branch_ref)
+            .ok()
+            .and_then(|b| b.as_str().map(str::to_string))
+            .filter(|_| upstream_remote.as_deref() == Some(remote_name.as_str()));
+        let upstream_ref = configured
+            .unwrap_or_else(|| format!("refs/remotes/{}/{}", remote_name, branch_name));
+        let remote_ref = repo.find_reference(&upstream_ref).map_err(|_| {
+            git_err(format!(
+                "No remote branch to pull from ('{}'). Push the branch first or set its upstream.",
+                upstream_ref.trim_start_matches("refs/remotes/")
+            ))
+        })?;
+        let upstream_short = remote_ref.shorthand().unwrap_or(&upstream_ref).to_string();
         let remote_annotated = repo.reference_to_annotated_commit(&remote_ref)?;
-        let remote_commit_id = remote_annotated.id();
+        let remote_commit = repo.find_commit(remote_annotated.id())?;
         let (analysis, _) = repo.merge_analysis(&[&remote_annotated])?;
 
         if analysis.is_up_to_date() {
             return Ok(());
         }
 
-        if rebase {
-            let sig = repo.signature()?;
-            let mut rb = repo.rebase(None, Some(&remote_annotated), None, None)?;
-            loop {
-                match rb.next() {
-                    None => break,
-                    Some(Err(e)) => return Err(e.into()),
-                    Some(Ok(_)) => { rb.commit(None, &sig, None)?; }
-                }
-            }
-            rb.finish(None)?;
-        } else if analysis.is_fast_forward() {
-            let refname = head.name().unwrap().to_string();
-            let mut reference = repo.find_reference(&refname)?;
-            reference.set_target(remote_commit_id, "pull: Fast-forward")?;
-            repo.set_head(&refname)?;
-            repo.checkout_head(Some(git2::build::CheckoutBuilder::default().force()))?;
-        } else {
-            let msg = format!("Merge remote-tracking branch '{}/{}'", remote_name, branch_name);
-            let remote_commit = repo.find_commit(remote_commit_id)?;
-            repo.merge(&[&remote_annotated], None, None)?;
-            if repo.index()?.has_conflicts() {
-                return Err(GitError::Git("Pull resulted in merge conflicts".to_string()));
-            }
-            let mut index = repo.index()?;
-            let tree_id = index.write_tree()?;
-            let tree = repo.find_tree(tree_id)?;
-            let sig = repo.signature()?;
-            let head_commit = repo.head()?.peel_to_commit()?;
-            repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &[&head_commit, &remote_commit])?;
-            repo.cleanup_state()?;
+        if analysis.is_unborn() || analysis.is_fast_forward() {
+            return fast_forward(&repo, Some(&branch_ref), remote_commit.id(), "pull", "pull: Fast-forward");
         }
 
+        if rebase {
+            let mut rb = start_rebase(&repo, &remote_annotated)?;
+            let result = drive_rebase(&repo, &mut rb, false)?;
+            if !result.success {
+                return Err(git_err(format!("Pull (rebase) stopped. {}", result.message)));
+            }
+            return Ok(());
+        }
+
+        let head_commit = repo.head()?.peel_to_commit()?;
+        let base_tree = repo
+            .merge_base(head_commit.id(), remote_commit.id())
+            .ok()
+            .and_then(|b| repo.find_commit(b).ok())
+            .and_then(|c| c.tree().ok());
+        ensure_safe_to_integrate(&repo, base_tree.as_ref(), &remote_commit.tree()?, "pull")?;
+
+        repo.merge(&[&remote_annotated], None, None)?;
+        let paths = conflicted_paths(&repo)?;
+        if !paths.is_empty() {
+            return Err(git_err(format!(
+                "Pull stopped. {}. Resolve the conflicts and commit to complete the merge, or abort it.",
+                conflict_summary("Merge", &paths)
+            )));
+        }
+
+        let msg = format!("Merge remote-tracking branch '{}'", upstream_short);
+        let mut index = repo.index()?;
+        let tree = repo.find_tree(index.write_tree()?)?;
+        let sig = signature(&repo)?;
+        commit_on_head(&repo, &sig, &sig, &msg, &tree, &[&head_commit, &remote_commit], false)?;
+        repo.cleanup_state()?;
         Ok(())
     }
 
@@ -929,23 +1778,56 @@ impl GitEngine {
         branch: Option<&str>,
         force: bool,
     ) -> GitResult<()> {
-        use crate::git::auth;
         let repo = Repository::open(repo_path)?;
-        let remote_name = remote.unwrap_or("origin");
-        let mut git_remote = repo.find_remote(remote_name)?;
-        let branch_name = branch
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| {
-                repo.head()
-                    .ok()
-                    .and_then(|h| h.shorthand().map(|s| s.to_string()))
-                    .unwrap_or_else(|| "main".to_string())
-            });
-        let prefix = if force { "+" } else { "" };
-        let refspec = format!("{}refs/heads/{}:refs/heads/{}", prefix, branch_name, branch_name);
-        let mut push_opts = git2::PushOptions::new();
-        push_opts.remote_callbacks(auth::make_callbacks());
-        git_remote.push(&[refspec.as_str()], Some(&mut push_opts))?;
+        let branch_name = match branch {
+            Some(b) => b.to_string(),
+            None => current_branch(&repo)
+                .map_err(|_| git_err("Cannot push: HEAD is detached. Check out a branch first."))?
+                .1,
+        };
+        let local = repo
+            .find_branch(&branch_name, BranchType::Local)
+            .map_err(|_| git_err(format!("Local branch '{}' not found", branch_name)))?;
+        if local.get().target().is_none() {
+            return Err(git_err("Cannot push: the branch has no commits yet"));
+        }
+        let local_ref = format!("refs/heads/{}", branch_name);
+
+        let upstream_remote = repo
+            .branch_upstream_remote(&local_ref)
+            .ok()
+            .and_then(|b| b.as_str().map(str::to_string));
+        let remote_name = remote
+            .map(str::to_string)
+            .or_else(|| upstream_remote.clone())
+            .unwrap_or_else(|| "origin".to_string());
+
+        // Push to the configured upstream branch name when it lives on this remote.
+        let remote_branch = repo
+            .branch_upstream_name(&local_ref)
+            .ok()
+            .and_then(|b| b.as_str().map(str::to_string))
+            .filter(|_| upstream_remote.as_deref() == Some(remote_name.as_str()))
+            .and_then(|up| {
+                up.strip_prefix(&format!("refs/remotes/{}/", remote_name))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| branch_name.clone());
+
+        let refspec = format!(
+            "{}{}:refs/heads/{}",
+            if force { "+" } else { "" },
+            local_ref,
+            remote_branch
+        );
+        Self::push_refspecs(&repo, &remote_name, &[refspec.as_str()])?;
+
+        // Like `git push -u` on first push: track the branch we just created.
+        if upstream_remote.is_none() {
+            if let Ok(mut b) = repo.find_branch(&branch_name, BranchType::Local) {
+                let _ = b.set_upstream(Some(&format!("{}/{}", remote_name, remote_branch)));
+            }
+        }
         Ok(())
     }
 
@@ -994,10 +1876,7 @@ impl GitEngine {
 
     pub fn get_workdir_diff(repo_path: &str) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
-        let head_tree = match repo.head() {
-            Ok(head) => Some(head.peel_to_commit()?.tree()?),
-            Err(_) => None,
-        };
+        let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
         let mut opts = DiffOptions::new();
         opts.include_untracked(true)
             .recurse_untracked_dirs(true)
@@ -1022,10 +1901,7 @@ impl GitEngine {
         let mut index = repo.index()?;
         index.read(false)?;
 
-        let head_tree = match repo.head() {
-            Ok(head) => Some(head.peel_to_commit()?.tree()?),
-            Err(_) => None,
-        };
+        let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
 
         let diff = repo.diff_tree_to_index(head_tree.as_ref(), Some(&index), None)?;
         let mut buf: Vec<u8> = Vec::new();
@@ -1045,41 +1921,20 @@ impl GitEngine {
         let repo = Repository::open(repo_path)?;
         let mut revwalk = repo.revwalk()?;
         revwalk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-
-        let head_oid = git2::Oid::from_str(head_sha)
-            .map_err(|e| GitError::Git(format!("Invalid head SHA: {}", e.message())))?;
-        revwalk.push(head_oid)?;
-
-        let base_oid = git2::Oid::from_str(base_sha)
-            .map_err(|e| GitError::Git(format!("Invalid base SHA: {}", e.message())))?;
-        revwalk.hide(base_oid)?;
+        revwalk.push(resolve_commit(&repo, head_sha)?.id())?;
+        revwalk.hide(resolve_commit(&repo, base_sha)?.id())?;
 
         let mut commits = Vec::new();
         for oid_result in revwalk {
-            let oid = oid_result?;
-            let commit = repo.find_commit(oid)?;
-            let parents = (0..commit.parent_count())
-                .filter_map(|i| commit.parent_id(i).ok().map(|p| p.to_string()))
-                .collect();
-            let author = commit.author();
-            commits.push(CommitInfo {
-                sha: oid.to_string(),
-                parents,
-                author: author.name().unwrap_or("Unknown").to_string(),
-                author_email: author.email().unwrap_or("").to_string(),
-                date: commit.time().seconds() as u64,
-                message: commit.message().unwrap_or("").to_string(),
-                message_short: commit.summary().unwrap_or("").to_string(),
-                refs: vec![],
-            });
+            let commit = repo.find_commit(oid_result?)?;
+            commits.push(commit_info(&commit, vec![]));
         }
         Ok(commits)
     }
 
     pub fn get_file_at_commit(repo_path: &str, sha: &str, path: &str) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
-        let obj = repo.revparse_single(sha)?;
-        let commit = obj.peel_to_commit()?;
+        let commit = resolve_commit(&repo, sha)?;
         let tree = commit.tree()?;
         let entry = tree.get_path(std::path::Path::new(path))?;
         let blob = repo.find_blob(entry.id())?;
@@ -1101,133 +1956,61 @@ impl GitEngine {
         Ok(entries)
     }
 
+    /// Undoes the last HEAD movement recorded in the reflog.
+    /// A checkout is undone by checking out the previous branch; anything else
+    /// (commit, merge, reset…) moves the current branch back with a mixed reset,
+    /// so the working tree content is never lost.
     pub fn undo_last_operation(repo_path: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
+        ensure_clean_state(&repo, "undo")?;
         let reflog = repo.reflog("HEAD")?;
         let entry = reflog
             .iter()
             .next()
-            .ok_or_else(|| GitError::Git("No reflog entries — nothing to undo".to_string()))?;
+            .ok_or_else(|| git_err("Nothing to undo"))?;
+        let message = entry.message().unwrap_or("").to_string();
         let prev_oid = entry.id_old();
-        if prev_oid == git2::Oid::zero() {
-            return Err(GitError::Git("No previous state to restore".to_string()));
+        drop(reflog);
+
+        if let Some(rest) = message.strip_prefix("checkout: moving from ") {
+            let from = rest.split(" to ").next().unwrap_or("").trim();
+            if !from.is_empty() && repo.find_branch(from, BranchType::Local).is_ok() {
+                return Self::checkout(repo_path, from);
+            }
+            if prev_oid.is_zero() {
+                return Err(git_err("Nothing to undo"));
+            }
+            let commit = repo.find_commit(prev_oid)?;
+            safe_checkout(&repo, commit.as_object(), "undo")?;
+            repo.set_head_detached(prev_oid)?;
+            return Ok(());
+        }
+
+        if prev_oid.is_zero() {
+            return Err(git_err("Nothing to undo: this is the first commit of the branch"));
         }
         let commit = repo.find_commit(prev_oid)?;
         repo.reset(commit.as_object(), git2::ResetType::Mixed, None)?;
         Ok(())
     }
 
-    pub fn stage_lines(
-        repo_path: &str,
-        path: &str,
-        line_ranges: Vec<(usize, usize)>,
-    ) -> GitResult<()> {
+    /// Repository operation in progress: "clean", "merge", "cherry-pick", "revert", "rebase", "bisect" or "am".
+    #[allow(dead_code)]
+    pub fn operation_state(repo_path: &str) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
-        let mut diff_opts = DiffOptions::new();
-        diff_opts.pathspec(path);
-        let index = repo.index()?;
-        let diff = repo.diff_index_to_workdir(Some(&index), Some(&mut diff_opts))?;
-
-        if diff.deltas().count() == 0 {
-            return Ok(());
-        }
-
-        let mut patch = git2::Patch::from_diff(&diff, 0)?
-            .ok_or_else(|| GitError::Git("No patch found".to_string()))?;
-        let buf = patch.to_buf()?;
-        let full = std::str::from_utf8(&buf)
-            .map_err(|e| GitError::Git(e.to_string()))?;
-
-        let selected: std::collections::HashSet<usize> = line_ranges
-            .iter()
-            .flat_map(|(a, b)| *a..=*b)
-            .collect();
-
-        let mut out_lines: Vec<String> = Vec::new();
-        let mut new_line_num: usize = 0;
-
-        for line in full.lines() {
-            if line.starts_with("diff ")
-                || line.starts_with("index ")
-                || line.starts_with("--- ")
-                || line.starts_with("+++ ")
-            {
-                out_lines.push(line.to_string());
-            } else if line.starts_with("@@") {
-                out_lines.push(line.to_string());
-                // Parse new_start from @@ -old +new @@
-                if let Some(plus_pos) = line.find('+') {
-                    let rest = &line[plus_pos + 1..];
-                    let end = rest.find(|c: char| c == ',' || c == ' ').unwrap_or(rest.len());
-                    new_line_num = rest[..end].parse::<usize>().unwrap_or(1).saturating_sub(1);
-                }
-            } else if line.starts_with('+') && !line.starts_with("+++") {
-                new_line_num += 1;
-                if selected.contains(&new_line_num) {
-                    out_lines.push(line.to_string());
-                }
-                // Unselected additions are omitted (not staged)
-            } else if line.starts_with('-') && !line.starts_with("---") {
-                out_lines.push(line.to_string());
-            } else {
-                new_line_num += 1;
-                out_lines.push(line.to_string());
+        let s = match repo.state() {
+            RepositoryState::Clean => {
+                if repo.path().join(crate::git::bisect::STATE_FILE).exists() { "bisect" } else { "clean" }
             }
-        }
-
-        let partial = out_lines.join("\n") + "\n";
-        if let Ok(filtered) = git2::Diff::from_buffer(partial.as_bytes()) {
-            repo.apply(&filtered, git2::ApplyLocation::Index, None)?;
-        }
-        Ok(())
+            RepositoryState::Merge => "merge",
+            RepositoryState::CherryPick | RepositoryState::CherryPickSequence => "cherry-pick",
+            RepositoryState::Revert | RepositoryState::RevertSequence => "revert",
+            RepositoryState::Rebase | RepositoryState::RebaseInteractive | RepositoryState::RebaseMerge => "rebase",
+            RepositoryState::Bisect => "bisect",
+            RepositoryState::ApplyMailbox | RepositoryState::ApplyMailboxOrRebase => "am",
+        };
+        Ok(s.to_string())
     }
-}
-
-fn extract_hunk_as_patch(full_patch: &str, hunk_idx: usize) -> GitResult<String> {
-    let lines: Vec<&str> = full_patch.split('\n').collect();
-    let mut header_lines: Vec<&str> = Vec::new();
-    let mut hunk_starts: Vec<usize> = Vec::new();
-    let mut in_header = true;
-
-    for (i, line) in lines.iter().enumerate() {
-        if line.starts_with("@@") {
-            in_header = false;
-            hunk_starts.push(i);
-        } else if in_header {
-            header_lines.push(line);
-        }
-    }
-
-    // Fix end indices: each hunk ends where the next one starts
-    let hunk_ranges: Vec<(usize, usize)> = hunk_starts
-        .iter()
-        .enumerate()
-        .map(|(i, &start)| {
-            let end = if i + 1 < hunk_starts.len() {
-                hunk_starts[i + 1]
-            } else {
-                lines.len()
-            };
-            (start, end)
-        })
-        .collect();
-
-    if hunk_idx >= hunk_ranges.len() {
-        return Err(GitError::Git(format!(
-            "Hunk index {} out of range (file has {} hunks)",
-            hunk_idx,
-            hunk_ranges.len()
-        )));
-    }
-
-    let (start, end) = hunk_ranges[hunk_idx];
-    let mut result = header_lines.join("\n");
-    result.push('\n');
-    result.push_str(&lines[start..end].join("\n"));
-    if !result.ends_with('\n') {
-        result.push('\n');
-    }
-    Ok(result)
 }
 
 #[cfg(test)]
@@ -1616,5 +2399,613 @@ mod tests {
         let entries = GitEngine::get_reflog(&path, 10).unwrap();
         assert!(!entries.is_empty(), "should have reflog entries");
         assert_eq!(entries[0].sha.len(), 40, "SHA should be 40 chars");
+    }
+
+    // ── Safety / correctness regression tests ───────────────────────────────
+
+    fn git(path: &str, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").args(args).current_dir(path).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn read(path: &str, file: &str) -> String {
+        std::fs::read_to_string(format!("{}/{}", path, file)).unwrap()
+    }
+
+    fn head_sha(path: &str) -> String {
+        git(path, &["rev-parse", "HEAD"])
+    }
+
+    fn init_main_repo() -> (TempDir, String) {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+        git(&path, &["init", "--initial-branch=main"]);
+        git(&path, &["config", "user.email", "test@test.com"]);
+        git(&path, &["config", "user.name", "Test"]);
+        git(&path, &["config", "core.autocrlf", "false"]);
+        (dir, path)
+    }
+
+    /// base: file.txt="base", other.txt="other"; feature: file.txt="feature"; main: file.txt="main".
+    fn diverged_repo() -> (TempDir, String) {
+        let (dir, path) = init_main_repo();
+        std::fs::write(format!("{}/other.txt", path), "other\n").unwrap();
+        make_commit(&path, "file.txt", "base\n");
+        git(&path, &["checkout", "-b", "feature"]);
+        make_commit(&path, "file.txt", "feature\n");
+        git(&path, &["checkout", "main"]);
+        make_commit(&path, "file.txt", "main\n");
+        (dir, path)
+    }
+
+    /// seed repo pushed to a bare remote, then cloned twice (a, b).
+    fn remote_setup() -> (TempDir, String, String, String) {
+        let root = TempDir::new().unwrap();
+        let r = root.path().to_string_lossy().to_string();
+        let seed = format!("{}/seed", r);
+        std::fs::create_dir_all(&seed).unwrap();
+        git(&seed, &["init", "--initial-branch=main"]);
+        git(&seed, &["config", "user.email", "s@s.com"]);
+        git(&seed, &["config", "user.name", "Seed"]);
+        make_commit(&seed, "a.txt", "a\n");
+        git(&seed, &["checkout", "-b", "feature"]);
+        make_commit(&seed, "feat.txt", "feat\n");
+        git(&seed, &["checkout", "main"]);
+        let remote = format!("{}/remote.git", r);
+        git(&r, &["clone", "--bare", &seed, &remote]);
+        let a = format!("{}/a", r);
+        let b = format!("{}/b", r);
+        git(&r, &["-c", "core.autocrlf=false", "clone", &remote, &a]);
+        git(&r, &["-c", "core.autocrlf=false", "clone", &remote, &b]);
+        for c in [&a, &b] {
+            git(c, &["config", "core.autocrlf", "false"]);
+            git(c, &["config", "user.email", "c@c.com"]);
+            git(c, &["config", "user.name", "Cloner"]);
+        }
+        (root, remote, a, b)
+    }
+
+    #[test]
+    fn test_ff_merge_refuses_dirty_tree() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "base\n");
+        let base = head_sha(&path);
+        git(&path, &["checkout", "-b", "feature"]);
+        make_commit(&path, "a.txt", "feature\n");
+        git(&path, &["checkout", "main"]);
+        std::fs::write(format!("{}/a.txt", path), "local edit\n").unwrap();
+
+        let err = GitEngine::merge(&path, "feature", None).unwrap_err().to_string();
+        assert!(err.contains("would be overwritten") && err.contains("a.txt"), "{}", err);
+        assert_eq!(read(&path, "a.txt"), "local edit\n", "local work must survive");
+        assert_eq!(head_sha(&path), base, "branch must not move");
+    }
+
+    #[test]
+    fn test_ff_merge_keeps_unrelated_local_changes() {
+        let (_dir, path) = init_main_repo();
+        std::fs::write(format!("{}/b.txt", path), "b\n").unwrap();
+        make_commit(&path, "a.txt", "base\n");
+        git(&path, &["checkout", "-b", "feature"]);
+        make_commit(&path, "a.txt", "feature\n");
+        let feature = head_sha(&path);
+        git(&path, &["checkout", "main"]);
+        std::fs::write(format!("{}/b.txt", path), "local b\n").unwrap();
+
+        let result = GitEngine::merge(&path, "feature", None).unwrap();
+        assert!(result.success);
+        assert_eq!(head_sha(&path), feature);
+        assert_eq!(read(&path, "a.txt"), "feature\n");
+        assert_eq!(read(&path, "b.txt"), "local b\n");
+    }
+
+    #[test]
+    fn test_merge_conflict_status_then_complete() {
+        let (_dir, path) = diverged_repo();
+        let result = GitEngine::merge(&path, "feature", None).unwrap();
+        assert!(!result.success);
+        assert_eq!(result.conflicts.len(), 1);
+        assert_eq!(result.message, "Merge conflict in 1 file: file.txt");
+
+        let status = GitEngine::get_status(&path).unwrap();
+        assert_eq!(status.conflicted, vec!["file.txt".to_string()]);
+        assert!(!status.staged.iter().any(|f| f.path == "file.txt"));
+        assert!(!status.unstaged.iter().any(|f| f.path == "file.txt"));
+        assert!(GitEngine::is_in_merge_state(&path).unwrap());
+        assert!(GitEngine::complete_merge(&path, None).is_err(), "unresolved conflicts must block");
+
+        GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Theirs).unwrap();
+        GitEngine::complete_merge(&path, None).unwrap();
+
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Clean, "MERGE_HEAD must be cleaned up");
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_count(), 2);
+        assert!(head.message().unwrap().contains("Merge branch 'feature'"));
+        assert_eq!(read(&path, "file.txt"), "feature\n");
+    }
+
+    #[test]
+    fn test_create_commit_concludes_merge() {
+        let (_dir, path) = diverged_repo();
+        GitEngine::merge(&path, "feature", None).unwrap();
+        GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Both).unwrap();
+        assert_eq!(read(&path, "file.txt"), "main\nfeature\n");
+        GitEngine::create_commit(&path, "merged by hand", false, false).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Clean);
+        assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().parent_count(), 2);
+    }
+
+    #[test]
+    fn test_merge_abort_keeps_unrelated_changes() {
+        let (_dir, path) = diverged_repo();
+        std::fs::write(format!("{}/other.txt", path), "local other\n").unwrap();
+        let result = GitEngine::merge(&path, "feature", None).unwrap();
+        assert!(!result.success);
+        GitEngine::abort_merge(&path).unwrap();
+
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Clean);
+        assert_eq!(read(&path, "file.txt"), "main\n");
+        assert_eq!(read(&path, "other.txt"), "local other\n");
+        assert!(GitEngine::get_status(&path).unwrap().conflicted.is_empty());
+    }
+
+    #[test]
+    fn test_cherry_pick_conflict_keeps_state_and_author() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "f.txt", "base\n");
+        git(&path, &["checkout", "-b", "side"]);
+        std::fs::write(format!("{}/f.txt", path), "side\n").unwrap();
+        git(&path, &["-c", "user.name=Side Author", "-c", "user.email=side@x.com", "commit", "-am", "side change"]);
+        let side = head_sha(&path);
+        git(&path, &["checkout", "main"]);
+        make_commit(&path, "f.txt", "main\n");
+
+        let err = GitEngine::cherry_pick(&path, &side[..8]).unwrap_err().to_string();
+        assert!(err.contains("conflict") && err.contains("f.txt"), "{}", err);
+        {
+            let repo = Repository::open(&path).unwrap();
+            assert_eq!(repo.state(), RepositoryState::CherryPick);
+        }
+        assert_eq!(GitEngine::get_status(&path).unwrap().conflicted, vec!["f.txt".to_string()]);
+        assert!(GitEngine::is_in_merge_state(&path).unwrap());
+
+        GitEngine::resolve_conflict(&path, "f.txt", ConflictStrategy::Theirs).unwrap();
+        GitEngine::create_commit(&path, "side change", false, false).unwrap();
+
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Clean);
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_count(), 1);
+        assert_eq!(head.author().name(), Some("Side Author"));
+        assert_eq!(head.committer().name(), Some("Test"));
+    }
+
+    #[test]
+    fn test_cherry_pick_keeps_original_author() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "base\n");
+        git(&path, &["checkout", "-b", "side"]);
+        std::fs::write(format!("{}/s.txt", path), "s\n").unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["-c", "user.name=Orig", "-c", "user.email=o@x.com", "commit", "-m", "side"]);
+        let side = head_sha(&path);
+        git(&path, &["checkout", "main"]);
+        GitEngine::cherry_pick(&path, &side).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.author().name(), Some("Orig"));
+    }
+
+    #[test]
+    fn test_stage_all_with_deletion() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        make_commit(&path, "b.txt", "b");
+        std::fs::remove_file(format!("{}/b.txt", path)).unwrap();
+        std::fs::write(format!("{}/c.txt", path), "c").unwrap();
+        GitEngine::stage_all(&path).unwrap();
+        let status = GitEngine::get_status(&path).unwrap();
+        assert!(status.staged.iter().any(|f| f.path == "b.txt" && f.status == FileStatus::Deleted));
+        assert!(status.staged.iter().any(|f| f.path == "c.txt" && f.status == FileStatus::Added));
+        assert!(status.unstaged.is_empty());
+    }
+
+    #[test]
+    fn test_stage_file_deleted() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        make_commit(&path, "b.txt", "b");
+        std::fs::remove_file(format!("{}/a.txt", path)).unwrap();
+        GitEngine::stage_file(&path, "a.txt").unwrap();
+        let status = GitEngine::get_status(&path).unwrap();
+        assert!(status.staged.iter().any(|f| f.path == "a.txt" && f.status == FileStatus::Deleted));
+        assert!(status.unstaged.is_empty());
+    }
+
+    #[test]
+    fn test_stage_lines_partial() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
+        std::fs::write(format!("{}/a.txt", path), "1\nA\n2\n3\n4\n6\n7\n8\n9\n10\nB\n").unwrap();
+
+        // Added line "A" is line 2 of the working file.
+        GitEngine::stage_lines(&path, "a.txt", vec![(2, 2)]).unwrap();
+        assert_eq!(git(&path, &["show", ":a.txt"]), "1\nA\n2\n3\n4\n5\n6\n7\n8\n9\n10");
+
+        // Removed line "5" is line 6 of the (updated) index file.
+        GitEngine::stage_lines(&path, "a.txt", vec![(6, 6)]).unwrap();
+        assert_eq!(git(&path, &["show", ":a.txt"]), "1\nA\n2\n3\n4\n6\n7\n8\n9\n10");
+
+        assert_eq!(read(&path, "a.txt"), "1\nA\n2\n3\n4\n6\n7\n8\n9\n10\nB\n", "workdir untouched");
+        let status = GitEngine::get_status(&path).unwrap();
+        assert!(status.staged.iter().any(|f| f.path == "a.txt"));
+        assert!(status.unstaged.iter().any(|f| f.path == "a.txt"), "line B stays unstaged");
+    }
+
+    #[test]
+    fn test_stage_hunk_second_hunk_and_untracked() {
+        let (_dir, path) = init_main_repo();
+        let original: String = (1..=20).map(|i| format!("{}\n", i)).collect();
+        make_commit(&path, "a.txt", &original);
+        let modified: String = (1..=20)
+            .map(|i| match i {
+                2 => "two\n".to_string(),
+                19 => "nineteen\n".to_string(),
+                _ => format!("{}\n", i),
+            })
+            .collect();
+        std::fs::write(format!("{}/a.txt", path), &modified).unwrap();
+
+        let engine = GitEngine::open_repo(&path).unwrap();
+        let hunks = engine.get_commit_hunks(WIP_SHA, "a.txt").unwrap();
+        assert_eq!(hunks.iter().filter(|h| !h.staged).count(), 2);
+
+        GitEngine::stage_hunk(&path, "a.txt", 1).unwrap();
+        let staged = git(&path, &["show", ":a.txt"]);
+        assert!(staged.contains("nineteen") && !staged.contains("two"), "{}", staged);
+
+        std::fs::write(format!("{}/new.txt", path), "hello\n").unwrap();
+        GitEngine::stage_hunk(&path, "new.txt", 0).unwrap();
+        let status = GitEngine::get_status(&path).unwrap();
+        assert!(status.staged.iter().any(|f| f.path == "new.txt" && f.status == FileStatus::Added));
+    }
+
+    #[test]
+    fn test_wip_details_lists_working_changes() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a\n");
+        std::fs::write(format!("{}/a.txt", path), "changed\n").unwrap();
+        std::fs::write(format!("{}/n.txt", path), "new\n").unwrap();
+        let engine = GitEngine::open_repo(&path).unwrap();
+        let details = engine.get_commit_details(WIP_SHA).unwrap();
+        assert_eq!(details.changed_files.len(), 2);
+    }
+
+    #[test]
+    fn test_checkout_remote_branch_creates_tracking_branch() {
+        let (_root, _remote, a, _b) = remote_setup();
+        GitEngine::checkout(&a, "origin/feature").unwrap();
+        let repo = Repository::open(&a).unwrap();
+        let head = repo.head().unwrap();
+        assert_eq!(head.name(), Some("refs/heads/feature"));
+        let branch = repo.find_branch("feature", BranchType::Local).unwrap();
+        assert_eq!(branch.upstream().unwrap().name().unwrap(), Some("origin/feature"));
+        assert!(std::path::Path::new(&format!("{}/feat.txt", a)).exists());
+
+        // Second time: the existing local branch is reused.
+        GitEngine::checkout(&a, "main").unwrap();
+        GitEngine::checkout(&a, "origin/feature").unwrap();
+        assert_eq!(Repository::open(&a).unwrap().head().unwrap().name(), Some("refs/heads/feature"));
+    }
+
+    #[test]
+    fn test_checkout_refuses_to_overwrite_local_changes() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "base\n");
+        git(&path, &["checkout", "-b", "other"]);
+        make_commit(&path, "a.txt", "other\n");
+        git(&path, &["checkout", "main"]);
+        std::fs::write(format!("{}/a.txt", path), "mine\n").unwrap();
+        let err = GitEngine::checkout(&path, "other").unwrap_err().to_string();
+        assert!(err.contains("would be overwritten"), "{}", err);
+        assert_eq!(read(&path, "a.txt"), "mine\n");
+        assert_eq!(git(&path, &["symbolic-ref", "--short", "HEAD"]), "main");
+    }
+
+    #[test]
+    fn test_pull_fast_forward_from_local_bare_remote() {
+        let (_root, _remote, a, b) = remote_setup();
+        make_commit(&b, "b.txt", "from b\n");
+        GitEngine::push(&b, None, None, false).unwrap();
+        let b_head = head_sha(&b);
+
+        std::fs::write(format!("{}/untracked.txt", a), "keep\n").unwrap();
+        GitEngine::pull(&a, None, false).unwrap();
+        assert_eq!(head_sha(&a), b_head);
+        assert_eq!(read(&a, "b.txt"), "from b\n");
+        assert_eq!(read(&a, "untracked.txt"), "keep\n");
+    }
+
+    #[test]
+    fn test_pull_merge_conflict_leaves_merge_state() {
+        let (_root, _remote, a, b) = remote_setup();
+        make_commit(&b, "a.txt", "b version\n");
+        GitEngine::push(&b, None, None, false).unwrap();
+        make_commit(&a, "a.txt", "a version\n");
+
+        let err = GitEngine::pull(&a, None, false).unwrap_err().to_string();
+        assert!(err.contains("Merge conflict in 1 file: a.txt"), "{}", err);
+        assert!(GitEngine::is_in_merge_state(&a).unwrap());
+        GitEngine::resolve_conflict(&a, "a.txt", ConflictStrategy::Ours).unwrap();
+        GitEngine::complete_merge(&a, None).unwrap();
+        let repo = Repository::open(&a).unwrap();
+        assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().parent_count(), 2);
+    }
+
+    #[test]
+    fn test_pull_rebase_from_local_bare_remote() {
+        let (_root, _remote, a, b) = remote_setup();
+        make_commit(&b, "b.txt", "b\n");
+        GitEngine::push(&b, None, None, false).unwrap();
+        let b_head = head_sha(&b);
+        make_commit(&a, "c.txt", "c\n");
+
+        GitEngine::pull(&a, None, true).unwrap();
+        let repo = Repository::open(&a).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_id(0).unwrap().to_string(), b_head);
+        assert_eq!(repo.state(), RepositoryState::Clean);
+    }
+
+    #[test]
+    fn test_push_and_non_fast_forward_rejection() {
+        let (_root, remote, a, b) = remote_setup();
+        make_commit(&a, "x.txt", "x\n");
+        GitEngine::push(&a, Some("origin"), Some("main"), false).unwrap();
+        assert_eq!(git(&remote, &["rev-parse", "main"]), head_sha(&a));
+
+        make_commit(&b, "y.txt", "y\n");
+        let err = GitEngine::push(&b, None, None, false);
+        assert!(err.is_err(), "non fast-forward push must fail");
+        assert_eq!(git(&remote, &["rev-parse", "main"]), head_sha(&a), "remote unchanged");
+
+        GitEngine::push(&b, None, None, true).unwrap();
+        assert_eq!(git(&remote, &["rev-parse", "main"]), head_sha(&b), "force push succeeds");
+    }
+
+    #[test]
+    fn test_push_new_branch_sets_upstream() {
+        let (_root, remote, a, _b) = remote_setup();
+        git(&a, &["checkout", "-b", "topic"]);
+        make_commit(&a, "t.txt", "t\n");
+        GitEngine::push(&a, None, None, false).unwrap();
+        assert_eq!(git(&remote, &["rev-parse", "topic"]), head_sha(&a));
+        let repo = Repository::open(&a).unwrap();
+        let branch = repo.find_branch("topic", BranchType::Local).unwrap();
+        assert_eq!(branch.upstream().unwrap().name().unwrap(), Some("origin/topic"));
+    }
+
+    #[test]
+    fn test_walk_commits_unborn_with_changes_has_rootless_wip() {
+        let (_dir, path) = init_test_repo();
+        std::fs::write(format!("{}/a.txt", path), "a").unwrap();
+        let engine = GitEngine::open_repo(&path).unwrap();
+        let commits = engine.walk_commits(100).unwrap();
+        assert_eq!(commits.len(), 1);
+        assert_eq!(commits[0].sha, WIP_SHA);
+        assert!(commits[0].parents.is_empty());
+        let status = GitEngine::get_status(&path).unwrap();
+        assert_eq!(status.untracked, vec!["a.txt".to_string()]);
+        assert!(engine.get_repo_info().is_ok());
+    }
+
+    #[test]
+    fn test_walk_commits_detached_head_and_tags() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        make_commit(&path, "b.txt", "b");
+        git(&path, &["checkout", "--detach"]);
+        make_commit(&path, "c.txt", "c");
+        let detached = head_sha(&path);
+        git(&path, &["tag", "only-tag"]);
+        git(&path, &["checkout", "main"]);
+        git(&path, &["checkout", "--detach"]);
+        make_commit(&path, "d.txt", "d");
+        let detached2 = head_sha(&path);
+
+        let engine = GitEngine::open_repo(&path).unwrap();
+        let commits = engine.walk_commits(100).unwrap();
+        let shas: Vec<&str> = commits.iter().map(|c| c.sha.as_str()).collect();
+        assert!(shas.contains(&detached.as_str()), "tag-only commit must be listed");
+        assert!(shas.contains(&detached2.as_str()), "detached HEAD commit must be listed");
+        assert_eq!(commits.len(), 4);
+    }
+
+    #[test]
+    fn test_amend_keeps_author() {
+        let (_dir, path) = init_main_repo();
+        std::fs::write(format!("{}/a.txt", path), "a").unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["-c", "user.name=Original", "-c", "user.email=orig@x.com", "commit", "-m", "first"]);
+
+        GitEngine::create_commit(&path, "reworded", true, false).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.message(), Some("reworded"));
+        assert_eq!(head.author().name(), Some("Original"));
+        assert_eq!(head.committer().name(), Some("Test"));
+    }
+
+    #[test]
+    fn test_create_tag_and_branch_accept_revisions() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        make_commit(&path, "b.txt", "b");
+        GitEngine::create_tag(&path, "v1", "HEAD", None).unwrap();
+        GitEngine::create_branch(&path, "prev", Some("HEAD~1")).unwrap();
+        assert_eq!(git(&path, &["rev-parse", "v1"]), head_sha(&path));
+        assert_eq!(git(&path, &["rev-parse", "prev"]), git(&path, &["rev-parse", "HEAD~1"]));
+    }
+
+    #[test]
+    fn test_list_branches_is_head_uses_checked_out_branch() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        git(&path, &["branch", "same-target"]);
+        let engine = GitEngine::open_repo(&path).unwrap();
+        let heads: Vec<String> = engine
+            .list_branches()
+            .unwrap()
+            .into_iter()
+            .filter(|b| b.is_head)
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(heads, vec!["main".to_string()]);
+    }
+
+    #[test]
+    fn test_undo_checkout_returns_to_previous_branch() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        let main_sha = head_sha(&path);
+        git(&path, &["checkout", "-b", "other"]);
+        make_commit(&path, "b.txt", "b");
+        GitEngine::checkout(&path, "main").unwrap();
+        GitEngine::checkout(&path, "other").unwrap();
+        GitEngine::undo_last_operation(&path).unwrap();
+        assert_eq!(git(&path, &["symbolic-ref", "--short", "HEAD"]), "main");
+        assert_eq!(head_sha(&path), main_sha);
+        assert_ne!(git(&path, &["rev-parse", "other"]), main_sha, "other branch untouched");
+    }
+
+    #[test]
+    fn test_rebase_onto_branch() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        git(&path, &["checkout", "-b", "topic"]);
+        make_commit(&path, "t.txt", "t");
+        git(&path, &["checkout", "main"]);
+        make_commit(&path, "m.txt", "m");
+        let main_sha = head_sha(&path);
+        git(&path, &["checkout", "topic"]);
+        let result = GitEngine::rebase(&path, "main").unwrap();
+        assert!(result.success);
+        let repo = Repository::open(&path).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_id(0).unwrap().to_string(), main_sha);
+    }
+
+    #[test]
+    fn test_rebase_conflict_continue() {
+        let (_dir, path) = diverged_repo();
+        git(&path, &["checkout", "feature"]);
+        let result = GitEngine::rebase(&path, "main").unwrap();
+        assert!(!result.success);
+        assert_eq!(result.conflicts.len(), 1);
+        assert!(!GitEngine::is_in_merge_state(&path).unwrap(), "rebase is not a merge");
+        GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Theirs).unwrap();
+        GitEngine::continue_rebase(&path).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Clean);
+        assert_eq!(repo.head().unwrap().name(), Some("refs/heads/feature"));
+    }
+
+    #[test]
+    fn test_delete_branch_requires_force_when_unmerged() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        git(&path, &["branch", "merged"]);
+        git(&path, &["checkout", "-b", "unmerged"]);
+        make_commit(&path, "u.txt", "u");
+        git(&path, &["checkout", "main"]);
+
+        let err = GitEngine::delete_branch(&path, "unmerged", false).unwrap_err().to_string();
+        assert_eq!(err, "Branch 'unmerged' is not fully merged. Use force delete to discard its commits.");
+        GitEngine::delete_branch(&path, "unmerged", true).unwrap();
+        GitEngine::delete_branch(&path, "merged", false).unwrap();
+
+        let err = GitEngine::delete_branch(&path, "main", true).unwrap_err().to_string();
+        assert!(err.contains("currently checked out"), "{}", err);
+        let repo = Repository::open(&path).unwrap();
+        assert!(repo.find_branch("unmerged", BranchType::Local).is_err());
+        assert!(repo.find_branch("merged", BranchType::Local).is_err());
+        assert!(repo.find_branch("main", BranchType::Local).is_ok());
+    }
+
+    /// Fake gpg printing a fixed armored signature.
+    fn fake_gpg(dir: &std::path::Path) -> String {
+        #[cfg(windows)]
+        {
+            let p = dir.join("fakegpg.bat");
+            std::fs::write(
+                &p,
+                "@echo off\r\necho -----BEGIN PGP SIGNATURE-----\r\necho.\r\necho ZmFrZQ==\r\necho -----END PGP SIGNATURE-----\r\nexit /b 0\r\n",
+            )
+            .unwrap();
+            p.to_string_lossy().to_string()
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join("fakegpg.sh");
+            std::fs::write(
+                &p,
+                "#!/bin/sh\ncat >/dev/null\nprintf -- '-----BEGIN PGP SIGNATURE-----\n\nZmFrZQ==\n-----END PGP SIGNATURE-----\n'\n",
+            )
+            .unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p.to_string_lossy().to_string()
+        }
+    }
+
+    #[test]
+    fn test_signed_commit_and_amend() {
+        let (dir, path) = init_main_repo();
+        let tools = TempDir::new().unwrap();
+        let program = fake_gpg(tools.path());
+        {
+            let repo = Repository::open(&path).unwrap();
+            let mut cfg = repo.config().unwrap();
+            cfg.set_str("gpg.program", &program).unwrap();
+            cfg.set_str("user.signingkey", "TESTKEY").unwrap();
+        }
+        std::fs::write(dir.path().join("a.txt"), "a").unwrap();
+        GitEngine::stage_file(&path, "a.txt").unwrap();
+        let sha = GitEngine::create_commit(&path, "signed", false, true).unwrap();
+
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.head().unwrap().name(), Some("refs/heads/main"));
+        assert_eq!(repo.head().unwrap().target().unwrap().to_string(), sha);
+        let (signature, _) = repo.extract_signature(&Oid::from_str(&sha).unwrap(), None).unwrap();
+        assert!(signature.as_str().unwrap().contains("BEGIN PGP SIGNATURE"));
+        assert!(!repo.reflog("HEAD").unwrap().is_empty(), "HEAD reflog updated");
+
+        let amended = GitEngine::create_commit(&path, "signed amend", true, true).unwrap();
+        let commit = repo.find_commit(Oid::from_str(&amended).unwrap()).unwrap();
+        assert_eq!(commit.parent_count(), 0);
+        assert_eq!(commit.message(), Some("signed amend"));
+        assert!(repo.extract_signature(&commit.id(), None).is_ok());
+        assert_eq!(head_sha(&path), amended);
+    }
+
+    #[test]
+    fn test_signing_with_missing_program_fails_cleanly() {
+        let (dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        let before = head_sha(&path);
+        {
+            let repo = Repository::open(&path).unwrap();
+            let mut cfg = repo.config().unwrap();
+            cfg.set_str("gpg.program", "gitsu-missing-gpg-program").unwrap();
+            cfg.set_bool("commit.gpgsign", true).unwrap();
+        }
+        std::fs::write(dir.path().join("b.txt"), "b").unwrap();
+        GitEngine::stage_file(&path, "b.txt").unwrap();
+        let err = GitEngine::create_commit(&path, "will fail", false, false).unwrap_err().to_string();
+        assert!(err.contains("not found"), "{}", err);
+        assert_eq!(head_sha(&path), before, "HEAD must not move");
     }
 }

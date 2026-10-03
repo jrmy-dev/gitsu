@@ -43,6 +43,9 @@ pub struct StatusInfo {
     pub staged: Vec<FileChange>,
     pub unstaged: Vec<FileChange>,
     pub untracked: Vec<String>,
+    /// Paths with unresolved merge conflicts (never listed in staged/unstaged).
+    #[serde(default)]
+    pub conflicted: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,6 +76,9 @@ pub enum ConflictStrategy {
 pub struct MergeResult {
     pub success: bool,
     pub conflicts: Vec<ConflictFile>,
+    /// Human-readable summary, e.g. "Merge conflict in 2 files: a.txt, b.txt".
+    #[serde(default)]
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +87,8 @@ pub struct RebaseResult {
     pub conflicts: Vec<ConflictFile>,
     pub current_commit: Option<usize>,
     pub total_commits: Option<usize>,
+    #[serde(default)]
+    pub message: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,7 +186,7 @@ pub struct CommitGraph {
 
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
-    #[error("Git error: {0}")]
+    #[error("{0}")]
     Git(String),
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),

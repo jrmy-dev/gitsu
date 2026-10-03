@@ -1,56 +1,139 @@
-use git2::{Cred, CredentialType, RemoteCallbacks};
+use git2::{Config, Cred, CredentialType, RemoteCallbacks, Repository};
+use std::path::PathBuf;
 
+/// Private keys tried after the SSH agent, in order.
+const SSH_KEY_FILES: [&str; 3] = ["id_ed25519", "id_ecdsa", "id_rsa"];
+/// Hard stop: libgit2 calls the credential callback again after every rejection.
+const MAX_ATTEMPTS: u32 = 10;
+
+/// Callbacks using the global git config for credential helpers.
 pub fn make_callbacks<'a>() -> RemoteCallbacks<'a> {
+    build_callbacks(Config::open_default().ok())
+}
+
+/// Callbacks using the repository config (repo + global + system) for credential helpers.
+pub fn make_callbacks_for_repo<'a>(repo: &Repository) -> RemoteCallbacks<'a> {
+    build_callbacks(repo.config().ok().or_else(|| Config::open_default().ok()))
+}
+
+fn build_callbacks<'a>(config: Option<Config>) -> RemoteCallbacks<'a> {
     let mut callbacks = RemoteCallbacks::new();
-    let mut attempts = 0u32;
+    let mut state = CredentialState::default();
     callbacks.credentials(move |url, username, allowed| {
-        attempts += 1;
-        if attempts > 3 {
-            return Err(git2::Error::from_str("Authentication failed after multiple attempts"));
+        state.next(url, username, allowed, config.as_ref())
+    });
+    callbacks
+}
+
+/// Walks through credential sources, one per callback invocation, so a rejected
+/// credential moves on to the next source instead of looping forever.
+#[derive(Default)]
+struct CredentialState {
+    attempts: u32,
+    username_sent: bool,
+    ssh_step: usize,
+    http_step: usize,
+    default_tried: bool,
+}
+
+impl CredentialState {
+    fn next(
+        &mut self,
+        url: &str,
+        username: Option<&str>,
+        allowed: CredentialType,
+        config: Option<&Config>,
+    ) -> Result<Cred, git2::Error> {
+        self.attempts += 1;
+        if self.attempts > MAX_ATTEMPTS {
+            return Err(auth_failed(url));
         }
 
-        let user = username.unwrap_or("git");
+        // SSH URLs without "user@": libgit2 first asks for the username alone.
+        if allowed.contains(CredentialType::USERNAME) && !self.username_sent {
+            self.username_sent = true;
+            return Cred::username(username.unwrap_or("git"));
+        }
 
         if allowed.contains(CredentialType::SSH_KEY) {
-            if let Ok(cred) = Cred::ssh_key_from_agent(user) {
-                return Ok(cred);
-            }
-            if let Some(home) = dirs::home_dir() {
-                for key in &["id_ed25519", "id_rsa", "id_ecdsa"] {
-                    let p = home.join(".ssh").join(key);
-                    if p.exists() {
-                        if let Ok(cred) = Cred::ssh_key(user, None, &p, None) {
-                            return Ok(cred);
-                        }
+            let user = username.unwrap_or("git");
+            while self.ssh_step <= SSH_KEY_FILES.len() {
+                let step = self.ssh_step;
+                self.ssh_step += 1;
+                if step == 0 {
+                    if let Ok(cred) = Cred::ssh_key_from_agent(user) {
+                        return Ok(cred);
+                    }
+                    continue;
+                }
+                if let Some((private, public)) = ssh_key_paths(SSH_KEY_FILES[step - 1]) {
+                    if let Ok(cred) = Cred::ssh_key(user, public.as_deref(), &private, None) {
+                        return Ok(cred);
                     }
                 }
             }
         }
 
         if allowed.contains(CredentialType::USER_PASS_PLAINTEXT) {
-            // Git Credential Manager / credential helper (handles Windows + GCM)
-            if let Ok(cfg) = git2::Config::open_default() {
-                if let Ok(cred) = Cred::credential_helper(&cfg, url, username) {
-                    return Ok(cred);
-                }
-            }
-            // Fallback: keyring
-            if let Ok(entry) = keyring::Entry::new("gitsu", user) {
-                if let Ok(pw) = entry.get_password() {
-                    return Cred::userpass_plaintext(user, &pw);
+            while self.http_step < 2 {
+                let step = self.http_step;
+                self.http_step += 1;
+                if step == 0 {
+                    if let Some(cfg) = config {
+                        if let Ok(cred) = Cred::credential_helper(cfg, url, username) {
+                            return Ok(cred);
+                        }
+                    }
+                } else if let Some((user, token)) = provider_token(url, username) {
+                    return Cred::userpass_plaintext(&user, &token);
                 }
             }
         }
 
-        if allowed.contains(CredentialType::DEFAULT) {
-            if let Ok(cred) = Cred::default() {
-                return Ok(cred);
-            }
+        if allowed.contains(CredentialType::DEFAULT) && !self.default_tried {
+            self.default_tried = true;
+            return Cred::default();
         }
 
-        Err(git2::Error::from_str(
-            "No credentials available — configure SSH agent, GCM, or store token in keyring",
-        ))
-    });
-    callbacks
+        Err(auth_failed(url))
+    }
+}
+
+fn auth_failed(url: &str) -> git2::Error {
+    git2::Error::from_str(&format!(
+        "Authentication failed for {}. Configure an SSH key or agent, a git credential helper, \
+         or add a personal access token in Settings.",
+        url
+    ))
+}
+
+fn ssh_key_paths(name: &str) -> Option<(PathBuf, Option<PathBuf>)> {
+    let dir = dirs::home_dir()?.join(".ssh");
+    let private = dir.join(name);
+    if !private.exists() {
+        return None;
+    }
+    let public = dir.join(format!("{}.pub", name));
+    Some((private, public.exists().then_some(public)))
+}
+
+/// Personal access token stored by the provider settings (see providers/mod.rs),
+/// with the username each host expects for token authentication.
+fn provider_token(url: &str, username: Option<&str>) -> Option<(String, String)> {
+    let host = url.to_ascii_lowercase();
+    let (service, default_user) = if host.contains("github") {
+        ("gitsu-github", "x-access-token")
+    } else if host.contains("gitlab") {
+        ("gitsu-gitlab", "oauth2")
+    } else if host.contains("bitbucket") {
+        ("gitsu-bitbucket", "x-token-auth")
+    } else {
+        return None;
+    };
+    let token = keyring::Entry::new(service, "pat").ok()?.get_password().ok()?;
+    if token.is_empty() {
+        return None;
+    }
+    let user = username.filter(|u| !u.is_empty()).unwrap_or(default_user);
+    Some((user.to_string(), token))
 }

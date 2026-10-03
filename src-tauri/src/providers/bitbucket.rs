@@ -1,7 +1,7 @@
 use crate::providers::types::*;
 
 pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .get("https://api.bitbucket.org/2.0/user")
         .header("Authorization", format!("Bearer {}", token))
@@ -26,7 +26,7 @@ pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, S
         "https://api.bitbucket.org/2.0/repositories/{}/{}/pullrequests?state=OPEN",
         owner, repo
     );
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .get(&url)
         .header("Authorization", format!("Bearer {}", token))
@@ -52,7 +52,7 @@ pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData
         "source": { "branch": { "name": data.head } },
         "destination": { "branch": { "name": data.base } },
     });
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .post(&url)
         .header("Authorization", format!("Bearer {}", token))
@@ -72,7 +72,7 @@ pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) 
         "https://api.bitbucket.org/2.0/repositories/{}/{}/commit/{}/statuses",
         owner, repo, sha
     );
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .get(&url)
         .header("Authorization", format!("Bearer {}", token))

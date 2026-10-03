@@ -17,8 +17,23 @@ impl AIClient {
             api_key,
             model: cfg.model.clone(),
             base_url: cfg.base_url.clone(),
-            http: Client::new(),
+            http: Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(10))
+                .timeout(std::time::Duration::from_secs(120))
+                .build()
+                .unwrap_or_else(|_| Client::new()),
         }
+    }
+
+    /// Configured base URL (without trailing slash) or the provider default.
+    fn base(&self, default: &str) -> String {
+        self.base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .unwrap_or(default)
+            .trim_end_matches('/')
+            .to_string()
     }
 
     pub async fn complete(&self, system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
@@ -32,11 +47,10 @@ impl AIClient {
     }
 
     async fn openai_compat(&self, system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
-        let base = match &self.provider {
+        let base = self.base(match &self.provider {
             AIProvider::OpenRouter => "https://openrouter.ai/api/v1",
-            AIProvider::OpenAI => "https://api.openai.com/v1",
-            _ => unreachable!(),
-        };
+            _ => "https://api.openai.com/v1",
+        });
         let body = serde_json::json!({
             "model": self.model,
             "messages": [
@@ -46,9 +60,11 @@ impl AIClient {
             "temperature": 0.4,
             "max_tokens": max_tokens,
         });
-        let resp = self.http
-            .post(format!("{base}/chat/completions"))
-            .bearer_auth(&self.api_key)
+        let mut req = self.http.post(format!("{base}/chat/completions"));
+        if !self.api_key.is_empty() {
+            req = req.bearer_auth(&self.api_key);
+        }
+        let resp = req
             .json(&body)
             .send()
             .await
@@ -57,7 +73,7 @@ impl AIClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(format!("API {status}: {text}"));
+            return Err(format!("API {status}: {}", crate::util::truncate_str(text.trim(), 500)));
         }
         let json: Value = resp.json().await.map_err(|e| format!("Parse error: {e}"))?;
         json["choices"][0]["message"]["content"]
@@ -73,8 +89,9 @@ impl AIClient {
             "system": system,
             "messages": [{"role": "user", "content": user}],
         });
+        let base = self.base("https://api.anthropic.com/v1");
         let resp = self.http
-            .post("https://api.anthropic.com/v1/messages")
+            .post(format!("{base}/messages"))
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2023-06-01")
             .json(&body)
@@ -85,7 +102,7 @@ impl AIClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(format!("API {status}: {text}"));
+            return Err(format!("API {status}: {}", crate::util::truncate_str(text.trim(), 500)));
         }
         let json: Value = resp.json().await.map_err(|e| format!("Parse error: {e}"))?;
         json["content"][0]["text"]
@@ -95,7 +112,7 @@ impl AIClient {
     }
 
     async fn ollama(&self, system: &str, user: &str) -> Result<String, String> {
-        let base = self.base_url.as_deref().unwrap_or("http://localhost:11434");
+        let base = self.base("http://localhost:11434");
         let body = serde_json::json!({
             "model": self.model,
             "messages": [
@@ -114,7 +131,7 @@ impl AIClient {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(format!("Ollama {status}: {text}"));
+            return Err(format!("Ollama {status}: {}", crate::util::truncate_str(text.trim(), 500)));
         }
         let json: Value = resp.json().await.map_err(|e| format!("Parse error: {e}"))?;
         json["message"]["content"]

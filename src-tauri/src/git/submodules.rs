@@ -1,3 +1,4 @@
+use crate::util::run_git;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14,46 +15,37 @@ pub struct SubmoduleEngine;
 
 impl SubmoduleEngine {
     pub fn list_submodules(repo_path: &str) -> Result<Vec<SubmoduleInfo>, String> {
-        // Use `git submodule status` for status info
-        let status_output = std::process::Command::new("git")
-            .args(["submodule", "status"])
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to get submodule status: {}", e))?;
+        let repo = git2::Repository::open(repo_path).map_err(crate::error::user_error)?;
+        let submodules = repo.submodules().map_err(crate::error::user_error)?;
+        let mut result = Vec::with_capacity(submodules.len());
 
-        let status_text = String::from_utf8_lossy(&status_output.stdout);
+        for sm in &submodules {
+            let path = sm.path().to_string_lossy().replace('\\', "/");
+            let name = sm.name().unwrap_or(&path).to_string();
+            let status = repo
+                .submodule_status(&name, git2::SubmoduleIgnore::None)
+                .unwrap_or(git2::SubmoduleStatus::empty());
 
-        // Use git2 to get URL and branch from config
-        let repo = git2::Repository::open(repo_path).map_err(|e| e.to_string())?;
-        let mut result = Vec::new();
-
-        for line in status_text.lines() {
-            if line.len() < 42 { continue; }
-            let prefix = &line[..1];
-            let rest = &line[1..];
-            let parts: Vec<&str> = rest.splitn(3, ' ').collect();
-            if parts.len() < 2 { continue; }
-
-            let sha = parts[0].to_string();
-            let path = parts[1].to_string();
-            let is_initialized = prefix != "-";
-            let has_changes = prefix == "+";
-
-            // Get URL from git config
-            let url_key = format!("submodule.{}.url", path);
-            let url = repo.config()
-                .and_then(|cfg| cfg.get_string(&url_key))
+            // Same semantics as the `git submodule status` prefixes: '-' uninitialized, '+' commit differs.
+            let is_initialized = !status.contains(git2::SubmoduleStatus::WD_UNINITIALIZED)
+                && status.contains(git2::SubmoduleStatus::IN_WD);
+            let has_changes = status.intersects(
+                git2::SubmoduleStatus::WD_MODIFIED
+                    | git2::SubmoduleStatus::WD_INDEX_MODIFIED
+                    | git2::SubmoduleStatus::WD_WD_MODIFIED,
+            );
+            let sha = sm
+                .workdir_id()
+                .or_else(|| sm.index_id())
+                .or_else(|| sm.head_id())
+                .map(|id| id.to_string())
                 .unwrap_or_default();
-
-            let branch_key = format!("submodule.{}.branch", path);
-            let branch = repo.config()
-                .and_then(|cfg| cfg.get_string(&branch_key))
-                .unwrap_or_else(|_| "HEAD".to_string());
 
             result.push(SubmoduleInfo {
                 path,
-                url,
-                branch,
+                // `url()` reads .git/config first and falls back to .gitmodules.
+                url: sm.url().unwrap_or_default().to_string(),
+                branch: sm.branch().unwrap_or("HEAD").to_string(),
                 sha,
                 is_initialized,
                 has_changes,
@@ -67,16 +59,9 @@ impl SubmoduleEngine {
         let mut args = vec!["submodule", "init"];
         if let Some(p) = path { args.push(p); }
 
-        let output = std::process::Command::new("git")
-            .args(&args)
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to init submodules: {}", e))?;
-
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
-        Ok(())
+        run_git(repo_path, &args)
+            .map(|_| ())
+            .map_err(|e| format!("Failed to init submodules: {}", e))
     }
 
     pub fn update_submodules(repo_path: &str, path: Option<&str>, recursive: bool, init: bool) -> Result<(), String> {
@@ -85,31 +70,17 @@ impl SubmoduleEngine {
         if recursive { args.push("--recursive"); }
         if let Some(p) = path { args.push(p); }
 
-        let output = std::process::Command::new("git")
-            .args(&args)
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to update submodules: {}", e))?;
-
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
-        Ok(())
+        run_git(repo_path, &args)
+            .map(|_| ())
+            .map_err(|e| format!("Failed to update submodules: {}", e))
     }
 
     pub fn sync_submodules(repo_path: &str, recursive: bool) -> Result<(), String> {
         let mut args = vec!["submodule", "sync"];
         if recursive { args.push("--recursive"); }
 
-        let output = std::process::Command::new("git")
-            .args(&args)
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to sync submodules: {}", e))?;
-
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
-        Ok(())
+        run_git(repo_path, &args)
+            .map(|_| ())
+            .map_err(|e| format!("Failed to sync submodules: {}", e))
     }
 }

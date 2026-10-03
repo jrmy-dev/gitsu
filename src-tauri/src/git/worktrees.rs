@@ -1,3 +1,4 @@
+use crate::util::run_git;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -15,27 +16,17 @@ pub struct WorktreeEngine;
 
 impl WorktreeEngine {
     pub fn list_worktrees(repo_path: &str) -> Result<Vec<WorktreeInfo>, String> {
-        let output = std::process::Command::new("git")
-            .args(["worktree", "list", "--porcelain"])
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to list worktrees: {}", e))?;
-
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = run_git(repo_path, &["worktree", "list", "--porcelain"])?;
         let mut worktrees = Vec::new();
         let mut current: Option<WorktreeInfo> = None;
 
         for line in stdout.lines() {
-            if line.starts_with("worktree ") {
+            if let Some(wt_path) = line.strip_prefix("worktree ") {
                 if let Some(wt) = current.take() {
                     worktrees.push(wt);
                 }
                 current = Some(WorktreeInfo {
-                    path: line[9..].to_string(),
+                    path: wt_path.to_string(),
                     branch: String::new(),
                     head_sha: String::new(),
                     is_main: worktrees.is_empty(),
@@ -43,13 +34,13 @@ impl WorktreeEngine {
                     is_detached: false,
                     is_locked: false,
                 });
-            } else if line.starts_with("HEAD ") {
+            } else if let Some(sha) = line.strip_prefix("HEAD ") {
                 if let Some(ref mut wt) = current {
-                    wt.head_sha = line[5..].to_string();
+                    wt.head_sha = sha.to_string();
                 }
-            } else if line.starts_with("branch ") {
+            } else if let Some(branch) = line.strip_prefix("branch ") {
                 if let Some(ref mut wt) = current {
-                    wt.branch = line[7..].to_string();
+                    wt.branch = branch.to_string();
                 }
             } else if line == "detached" {
                 if let Some(ref mut wt) = current {
@@ -74,58 +65,40 @@ impl WorktreeEngine {
     }
 
     pub fn add_worktree(repo_path: &str, path: &str, branch: &str) -> Result<(), String> {
-        let output = std::process::Command::new("git")
-            .args(["worktree", "add", path, branch])
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to add worktree: {}", e))?;
-
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
-        Ok(())
+        reject_option_like(&[path, branch])?;
+        run_git(repo_path, &["worktree", "add", path, branch])
+            .map(|_| ())
+            .map_err(|e| format!("Failed to add worktree: {}", e))
     }
 
     pub fn add_worktree_new_branch(repo_path: &str, path: &str, branch: &str) -> Result<(), String> {
-        let output = std::process::Command::new("git")
-            .args(["worktree", "add", "-b", branch, path])
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to add worktree with new branch: {}", e))?;
-
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
-        Ok(())
+        reject_option_like(&[path, branch])?;
+        run_git(repo_path, &["worktree", "add", "-b", branch, path])
+            .map(|_| ())
+            .map_err(|e| format!("Failed to add worktree with new branch: {}", e))
     }
 
     pub fn remove_worktree(repo_path: &str, path: &str, force: bool) -> Result<(), String> {
+        reject_option_like(&[path])?;
         let mut args = vec!["worktree", "remove"];
         if force { args.push("--force"); }
         args.push(path);
 
-        let output = std::process::Command::new("git")
-            .args(&args)
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to remove worktree: {}", e))?;
-
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
-        Ok(())
+        run_git(repo_path, &args)
+            .map(|_| ())
+            .map_err(|e| format!("Failed to remove worktree: {}", e))
     }
 
     pub fn prune_worktrees(repo_path: &str) -> Result<(), String> {
-        let output = std::process::Command::new("git")
-            .args(["worktree", "prune"])
-            .current_dir(repo_path)
-            .output()
-            .map_err(|e| format!("Failed to prune worktrees: {}", e))?;
+        run_git(repo_path, &["worktree", "prune"])
+            .map(|_| ())
+            .map_err(|e| format!("Failed to prune worktrees: {}", e))
+    }
+}
 
-        if !output.status.success() {
-            return Err(String::from_utf8_lossy(&output.stderr).to_string());
-        }
-        Ok(())
+fn reject_option_like(values: &[&str]) -> Result<(), String> {
+    match values.iter().find(|v| v.trim().is_empty() || v.starts_with('-')) {
+        Some(v) => Err(format!("Invalid worktree argument: '{}'", v)),
+        None => Ok(()),
     }
 }

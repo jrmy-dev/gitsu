@@ -27,19 +27,19 @@ fn hash(key: &str) -> u64 {
 
 pub fn get(key: &str) -> Option<String> {
     let k = hash(key);
-    let guard = store().lock().unwrap();
+    let guard = crate::util::lock(store());
     guard.get(&k).and_then(|e| {
         if e.created.elapsed() < TTL { Some(e.value.clone()) } else { None }
     })
 }
 
 pub fn set(key: &str, value: String) {
-    store().lock().unwrap().insert(hash(key), Entry { value, created: Instant::now() });
+    crate::util::lock(store()).insert(hash(key), Entry { value, created: Instant::now() });
 }
 
 pub fn check_rate_limit() -> Result<(), String> {
     let last_cell = LAST_REQ.get_or_init(|| Mutex::new(None));
-    let mut last = last_cell.lock().unwrap();
+    let mut last = crate::util::lock(last_cell);
     if let Some(t) = *last {
         let elapsed = t.elapsed().as_millis();
         if elapsed < MIN_GAP_MS {

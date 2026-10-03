@@ -1,7 +1,7 @@
 use crate::providers::types::*;
 
 pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .get("https://gitlab.com/api/v4/user")
         .header("PRIVATE-TOKEN", token)
@@ -27,7 +27,7 @@ pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, S
         "https://gitlab.com/api/v4/projects/{}/merge_requests?state=opened&per_page=50",
         encoded
     );
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .get(&url)
         .header("PRIVATE-TOKEN", token)
@@ -50,7 +50,7 @@ pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData
         "source_branch": data.head,
         "target_branch": data.base,
     });
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .post(&url)
         .header("PRIVATE-TOKEN", token)
@@ -68,7 +68,7 @@ pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData
 pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
     let encoded = format!("{}/{}", owner, repo).replace('/', "%2F");
     let url = format!("https://gitlab.com/api/v4/projects/{}/statuses/{}", encoded, sha);
-    let client = reqwest::Client::new();
+    let client = super::http_client();
     let resp = client
         .get(&url)
         .header("PRIVATE-TOKEN", token)
@@ -95,7 +95,7 @@ pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) 
 }
 
 fn compute_overall_status(statuses: &[&str]) -> StatusState {
-    if statuses.iter().any(|s| *s == "failed") { StatusState::Failure }
+    if statuses.contains(&"failed") { StatusState::Failure }
     else if statuses.iter().any(|s| *s == "running" || *s == "pending") { StatusState::Pending }
     else if !statuses.is_empty() && statuses.iter().all(|s| *s == "success") { StatusState::Success }
     else { StatusState::Unknown }
