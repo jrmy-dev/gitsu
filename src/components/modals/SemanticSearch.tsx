@@ -1,7 +1,8 @@
 import { createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
-import { closeModal } from '../../stores/appStore';
+import { closeModal, openModal } from '../../stores/appStore';
+import { errorMessage } from '../../utils/errorHandler';
 import { setSelectedCommitSha, getActiveRepo } from '../../stores/repoStore';
 
 const EXAMPLES = [
@@ -21,17 +22,23 @@ export function SemanticSearch() {
   const [results, setResults] = createSignal<SearchResult[]>([]);
   const [loading, setLoading] = createSignal(false);
 
+  const [error, setError] = createSignal<string | null>(null);
+  const [searched, setSearched] = createSignal(false);
+
   async function doSearch() {
-    if (!query()) return;
-    setLoading(true); setResults([]);
+    const repoId = getActiveRepo()?.id;
+    const q = query().trim();
+    if (!q || !repoId || loading()) return;
+    setLoading(true); setResults([]); setError(null);
     try {
-      const r = await invoke<SearchResult[]>('cmd_semantic_search', {
-        repoId: getActiveRepo()?.id,
-        query: query(),
-      });
+      const r = await invoke<SearchResult[]>('cmd_semantic_search', { repoId, query: q });
       setResults(r);
-    } catch {}
-    setLoading(false);
+    } catch (e) {
+      setError(errorMessage(e, 'Search failed'));
+    } finally {
+      setSearched(true);
+      setLoading(false);
+    }
   }
 
   return (
@@ -72,6 +79,18 @@ export function SemanticSearch() {
             <div class="spinner" />
             <span style="font-family:'Geist Mono',monospace;font-size:12px;color:var(--accent-2)">searching…</span>
           </div>
+        </Show>
+
+        <Show when={error()}>
+          <div class="repo-picker-error" role="alert">
+            <span>{error()}</span>
+            <Show when={/api key|not configured|provider|unauthori[sz]ed|401/i.test(error() ?? '')}>
+              <button class="btn-secondary repo-picker-error-btn" onClick={() => openModal('ai-settings')}>AI settings…</button>
+            </Show>
+          </div>
+        </Show>
+        <Show when={searched() && !loading() && !error() && results().length === 0}>
+          <p class="staging-empty-hint">No matching commits.</p>
         </Show>
 
         <For each={results()}>

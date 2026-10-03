@@ -1,4 +1,5 @@
-import { createSignal, onMount, onCleanup, Show } from 'solid-js';
+import { createSignal, createEffect, onMount, onCleanup, Show } from 'solid-js';
+import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { Titlebar } from './components/Titlebar';
 import { ActionToolbar } from './components/ActionToolbar';
@@ -36,46 +37,150 @@ import { StashActions } from './components/modals/StashActions';
 import {
   terminalOpen,
   prPanelOpen,
+  setPrPanelOpen,
   activeModal,
   loadAppSettings,
   closeModal,
   openModal,
+  appSettings,
 } from './stores/appStore';
 import {
-  bisect,
   selectedCommitSha,
-  setSelectedCommitSha,
   selectedFilePath,
   activeRepoId,
   openRepo,
   initRepos,
-  getActiveRepo,
   commitCount,
+  openRepos,
+  setOpenRepos,
+  setRepoVersion,
+  notifyRepoChanged,
+  type ManagedRepo,
 } from './stores/repoStore';
 import { initOnboarding } from './stores/onboardingStore';
+import { registerGlobalShortcuts } from './shortcuts';
+import { busyOp } from './gitActions';
+import { toastError } from './utils/errorHandler';
+import { repoStatusChanged } from './utils/shellUtils';
+import { showToast } from './components/Toast';
 
 export type ViewId = 'main' | 'details' | 'ai' | 'repo' | 'empty' | 'loading' | 'workspace';
 export type DiffMode = 'inline' | 'split';
 
+const STATUS_POLL_MS = 5000;
+const FOCUS_DEBOUNCE_MS = 250;
+
+/** Lightweight status poll: only bumps repoVersion (full reload of views) when something changed. */
+async function pollActiveRepoStatus(): Promise<void> {
+  const id = activeRepoId();
+  if (!id) return;
+  let updated: ManagedRepo;
+  try {
+    updated = await invoke<ManagedRepo>('cmd_refresh_repo_status', { repoId: id });
+  } catch {
+    return;
+  }
+  const before = openRepos().find(r => r.id === id);
+  if (!before) return;
+  setOpenRepos(prev => prev.map(r => (r.id === id ? updated : r)));
+  if (activeRepoId() === id && repoStatusChanged(before, updated)) setRepoVersion(v => v + 1);
+}
+
 export default function App() {
-  const [diffMode, setDiffMode] = createSignal<DiffMode>('inline');
+  const [dropActive, setDropActive] = createSignal(false);
 
   let unlistenDrop: (() => void) | undefined;
-  onCleanup(() => unlistenDrop?.());
+  let disposed = false;
+  onCleanup(() => { disposed = true; unlistenDrop?.(); });
+  onCleanup(registerGlobalShortcuts());
+
+  // ── Refresh on focus + light periodic polling while focused ───────────────
+  let focusTimer: ReturnType<typeof setTimeout> | undefined;
+  const onFocus = () => {
+    clearTimeout(focusTimer);
+    focusTimer = setTimeout(() => { if (activeRepoId()) notifyRepoChanged(); }, FOCUS_DEBOUNCE_MS);
+  };
+  window.addEventListener('focus', onFocus);
+  const pollTimer = setInterval(() => {
+    if (document.hasFocus() && document.visibilityState === 'visible') void pollActiveRepoStatus();
+  }, STATUS_POLL_MS);
+  onCleanup(() => {
+    window.removeEventListener('focus', onFocus);
+    clearTimeout(focusTimer);
+    clearInterval(pollTimer);
+  });
+
+  // ── Auto-fetch (Settings > General); 0 disables it ────────────────────────
+  const fetchFailedFor = new Set<string>();
+  createEffect(() => {
+    const secs = appSettings().auto_fetch_interval_secs;
+    const id = activeRepoId();
+    if (!id || !secs || secs <= 0) return;
+    const timer = setInterval(async () => {
+      // Never overlap a user-initiated fetch/pull/push.
+      if (busyOp() || activeRepoId() !== id) return;
+      try {
+        await invoke('cmd_fetch', { repoId: id, remote: null });
+        fetchFailedFor.delete(id);
+        notifyRepoChanged();
+      } catch (e) {
+        // Report once per repo so an offline laptop doesn't get a toast every interval.
+        if (!fetchFailedFor.has(id)) {
+          fetchFailedFor.add(id);
+          toastError(e, 'Auto-fetch failed');
+        }
+      }
+    }, Math.max(30, secs) * 1000);
+    onCleanup(() => clearInterval(timer));
+  });
+
+  // ── Escape closes the topmost overlay ─────────────────────────────────────
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== 'Escape' || e.defaultPrevented) return;
+    // Escape belongs to the shell (vim, less...) while the terminal has focus.
+    if ((e.target as HTMLElement | null)?.closest?.('.terminal-panel')) return;
+    if (activeModal()) {
+      // ModalFrame closes itself; only close modals that don't use it.
+      if (!document.querySelector('.modal-backdrop')) closeModal();
+      return;
+    }
+    if (prPanelOpen()) setPrPanelOpen(false);
+  };
+  window.addEventListener('keydown', onKeyDown);
+  onCleanup(() => window.removeEventListener('keydown', onKeyDown));
+
+  async function openDropped(paths: string[]) {
+    for (const path of paths) {
+      try {
+        const repo = await openRepo(path);
+        if (activeModal()?.name === 'repo-picker') closeModal();
+        showToast(`Opened ${repo.name}`, 'success');
+      } catch (e) {
+        toastError(e, `Could not open ${path}`);
+      }
+    }
+  }
 
   onMount(async () => {
     await loadAppSettings();
-    initOnboarding();
-    initRepos();
+    await initRepos();
+    // First-run tour only makes sense before the user has any repository open.
+    if (openRepos().length === 0) initOnboarding();
 
-    const win = getCurrentWebviewWindow();
-    unlistenDrop = await win.onDragDropEvent(async (event) => {
-      const { type } = event.payload;
-      if (type === 'drop') {
-        const paths = (event.payload as any).paths as string[];
-        if (paths?.length) await openRepo(paths[0]);
-      }
-    });
+    try {
+      const unlisten = await getCurrentWebviewWindow().onDragDropEvent((event) => {
+        const p = event.payload;
+        if (p.type === 'enter' || p.type === 'over') setDropActive(true);
+        else if (p.type === 'leave') setDropActive(false);
+        else if (p.type === 'drop') {
+          setDropActive(false);
+          if (p.paths?.length) void openDropped(p.paths);
+        }
+      });
+      if (disposed) unlisten(); else unlistenDrop = unlisten;
+    } catch {
+      // Not running inside Tauri (tests / plain browser) — drag & drop simply unavailable.
+    }
   });
 
   return (
@@ -83,6 +188,7 @@ export default function App() {
       <div class="app-shell">
         <Titlebar />
         <ActionToolbar />
+        {/* Operation banners (bisect / merge / rebase in progress) mount here, above the main area. */}
         <BisectBanner />
         <div class="app-main" style="position:relative;overflow:hidden">
           <Sidebar />
@@ -122,15 +228,23 @@ export default function App() {
           </Show>
         </div>
         <Show when={terminalOpen()}>
-          <IntegratedTerminal />
+          {/* Keyed on the repo so the shell always starts in the active repository. */}
+          <Show when={activeRepoId() ?? 'none'} keyed>
+            {(id) => <IntegratedTerminal repoId={id === 'none' ? null : id} />}
+          </Show>
         </Show>
         <StatusBar />
+        <Show when={dropActive()}>
+          <div class="app-drop-overlay">
+            <div class="app-drop-card">Drop a folder to open it as a repository</div>
+          </div>
+        </Show>
         {/* Modals, overlays, toasts */}
         <ToastContainer />
         <RadialMenu />
         <OnboardingModal />
         <Show when={activeModal()?.name === 'repo-picker'}>
-          <RepoPicker onClose={() => closeModal()} onOpen={openRepo} />
+          <RepoPicker onClose={() => closeModal()} />
         </Show>
         <Show when={activeModal()?.name === 'commit-details'}>
           <CommitDetails sha={activeModal()?.props as string} repoId={activeRepoId() ?? ''} onClose={() => closeModal()} />

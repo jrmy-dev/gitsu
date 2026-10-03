@@ -6,6 +6,8 @@ import {
   completeOnboarding,
   skipOnboarding,
 } from '../stores/onboardingStore';
+import { openModal } from '../stores/appStore';
+import { shortcutHint } from '../shortcuts';
 
 const STEPS = [
   {
@@ -17,7 +19,7 @@ const STEPS = [
     emoji: '📁',
     title: 'Open a Repository',
     description:
-      'Click the + button or drag a folder onto the window to open a Git repository. Work with multiple repos at once using tabs.',
+      'Click + in the tab bar, or drop a folder onto the window, to open a Git repository. Each repository gets its own tab.',
   },
   {
     emoji: '📊',
@@ -34,12 +36,13 @@ const STEPS = [
   {
     emoji: '⌨️',
     title: 'Keyboard Shortcuts',
-    description: 'Ctrl+O: Open repo\nCtrl+K: Command palette\nCtrl+S: Stage all\nCtrl+Shift+C: Commit',
+    // Filled at render time from the live shortcut table (platform-specific keys).
+    description: '',
   },
   {
     emoji: '🚀',
     title: "You're Ready!",
-    description: 'Open a repository and start working. Check Settings (⚙️) to customize your experience.',
+    description: 'Open a repository to start. Settings (gear icon) has themes, Git identity, AI and account connections.',
   },
 ] as const;
 
@@ -56,9 +59,18 @@ export function OnboardingModal() {
     onCleanup(() => document.removeEventListener('keydown', handler));
   });
 
+  const shortcutText = () => [
+    `${shortcutHint('openRepo')}: open a repository`,
+    `${shortcutHint('search')}: search / ask AI`,
+    `${shortcutHint('fetch')} · ${shortcutHint('pull')} · ${shortcutHint('push')}: fetch · pull · push`,
+    `${shortcutHint('terminal')}: toggle terminal`,
+    `${shortcutHint('settings')}: settings`,
+  ].join('\n');
+
   const handleNext = () => {
     if (isLast()) {
       completeOnboarding();
+      openModal('repo-picker');
     } else {
       setOnboardingStep((s) => s + 1);
     }
@@ -76,6 +88,11 @@ export function OnboardingModal() {
           background: 'oklch(0 0 0 / 0.7)',
           display: 'flex', 'align-items': 'center', 'justify-content': 'center',
         }}
+        onClick={(e) => { if (e.target === e.currentTarget) skipOnboarding(); }}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Welcome to Gitsu"
+        class="onboarding-backdrop"
       >
         <div
           style={{
@@ -104,7 +121,7 @@ export function OnboardingModal() {
             'text-align': 'center', 'line-height': '1.6',
             'white-space': 'pre-line', 'max-width': '360px',
           }}>
-            {step().description}
+            {step().description || shortcutText()}
           </p>
 
           {/* Progress dots */}
@@ -156,7 +173,7 @@ export function OnboardingModal() {
                 cursor: 'pointer', 'font-weight': '600',
               }}
             >
-              {isLast() ? 'Get Started' : 'Next →'}
+              {isLast() ? 'Open a repository' : 'Next →'}
             </button>
           </div>
 

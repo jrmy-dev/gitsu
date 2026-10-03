@@ -1,6 +1,9 @@
 import { createSignal, createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { GitProfile } from '../types';
+import type { GitProfile } from '../types';
+import { errorMessage, toastError } from '../utils/errorHandler';
+import { showToast } from './Toast';
+import { confirm } from './ConfirmDialog';
 
 interface Props {
   repoId: string;
@@ -31,32 +34,50 @@ export function GitProfileManager(props: Props) {
   const [applying, setApplying] = createSignal<string | null>(null);
   const [error, setError] = createSignal<string | null>(null);
 
-  const [profiles, { refetch }] = createResource<GitProfile[]>(() =>
-    invoke<GitProfile[]>('cmd_get_profiles').catch(() => [])
-  );
+  const [profiles, { refetch }] = createResource<GitProfile[]>(async () => {
+    try {
+      return await invoke<GitProfile[]>('cmd_get_profiles');
+    } catch (e) {
+      toastError(e, 'Could not load Git profiles');
+      return [];
+    }
+  });
 
   const save = async () => {
     const p = editing();
-    if (!p || !p.name.trim() || !p.email.trim()) return;
+    if (!p) return;
+    if (!p.name.trim() || !p.email.trim()) { setError('Name and email are required'); return; }
+    if (!/^[^\s@]+@[^\s@]+$/.test(p.email.trim())) { setError('Enter a valid email address'); return; }
     setError(null);
     try {
-      await invoke('cmd_save_profile', { profile: p });
+      await invoke('cmd_save_profile', { profile: { ...p, name: p.name.trim(), email: p.email.trim() } });
       setEditing(null);
+      showToast('Profile saved', 'success');
       refetch();
     } catch (e: unknown) {
-      setError(typeof e === 'string' ? e : 'Save failed');
+      setError(errorMessage(e, 'Save failed'));
     }
   };
 
-  const remove = async (id: string) => {
-    await invoke('cmd_delete_profile', { id });
+  const remove = async (p: GitProfile) => {
+    const ok = await confirm({ title: 'Delete profile', message: `Delete the Git profile “${p.name} <${p.email}>”?`, confirmLabel: 'Delete', dangerConfirm: true });
+    if (!ok) return;
+    try {
+      await invoke('cmd_delete_profile', { id: p.id });
+    } catch (e) {
+      toastError(e, 'Delete failed');
+    }
     refetch();
   };
 
-  const apply = async (id: string) => {
-    setApplying(id);
+  const apply = async (p: GitProfile) => {
+    if (!props.repoId) return;
+    setApplying(p.id);
     try {
-      await invoke('cmd_apply_profile', { repoId: props.repoId, profileId: id });
+      await invoke('cmd_apply_profile', { repoId: props.repoId, profileId: p.id });
+      showToast(`Applied ${p.name} to this repository`, 'success', p.email);
+    } catch (e) {
+      toastError(e, 'Could not apply profile');
     } finally {
       setApplying(null);
     }
@@ -66,7 +87,7 @@ export function GitProfileManager(props: Props) {
     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px', padding: '12px' }}>
       <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
         <span style={{ 'font-size': '12px', 'font-weight': 600, color: 'var(--fg-2)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em' }}>Git Profiles</span>
-        <button class="btn sm primary" onClick={() => setEditing(newProfile())}>+ New</button>
+        <button class="btn-primary provider-btn" onClick={() => setEditing(newProfile())}>+ New</button>
       </div>
 
       <Show when={editing()}>
@@ -104,8 +125,8 @@ export function GitProfileManager(props: Props) {
               {(err) => <p style={{ 'font-size': '11px', color: 'var(--rem)', margin: 0 }}>{err()}</p>}
             </Show>
             <div style={{ display: 'flex', gap: '6px' }}>
-              <button class="btn sm primary" onClick={save} style={{ flex: 1 }}>Save</button>
-              <button class="btn sm" onClick={() => setEditing(null)} style={{ flex: 1 }}>Cancel</button>
+              <button class="btn-primary provider-btn" onClick={save} style={{ flex: 1 }}>Save</button>
+              <button class="btn-secondary provider-btn" onClick={() => setEditing(null)} style={{ flex: 1 }}>Cancel</button>
             </div>
           </div>
         )}
@@ -123,14 +144,15 @@ export function GitProfileManager(props: Props) {
             </div>
             <div style={{ display: 'flex', gap: '4px', 'flex-shrink': 0 }}>
               <button
-                class="btn sm primary"
-                onClick={() => apply(p.id)}
-                disabled={applying() === p.id}
+                class="btn-primary provider-btn"
+                onClick={() => apply(p)}
+                disabled={!props.repoId || applying() === p.id}
+                title={props.repoId ? 'Write user.name / user.email to the active repository config' : 'Open a repository to apply a profile'}
               >
                 {applying() === p.id ? '…' : 'Apply'}
               </button>
-              <button class="btn sm" onClick={() => setEditing(p)}>Edit</button>
-              <button class="btn sm" style={{ color: 'var(--rem)' }} onClick={() => remove(p.id)}>Delete</button>
+              <button class="btn-secondary provider-btn" onClick={() => setEditing(p)}>Edit</button>
+              <button class="btn-secondary provider-btn" style={{ color: 'var(--rem)' }} onClick={() => remove(p)}>Delete</button>
             </div>
           </div>
         )}

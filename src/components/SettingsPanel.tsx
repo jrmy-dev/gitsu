@@ -1,48 +1,73 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createResource, createSignal, For, Show } from 'solid-js';
+import { getVersion } from '@tauri-apps/api/app';
 import { ModalFrame } from './modals/ModalFrame';
-import { closeModal, appSettings, updateAppSettings } from '../stores/appStore';
+import { closeModal, openModal, activeModal, appSettings, updateAppSettings } from '../stores/appStore';
 import type { AppSettings } from '../stores/appStore';
 import { ProviderSettings } from './ProviderSettings';
 import { GitProfileManager } from './GitProfileManager';
 import { getActiveRepo } from '../stores/repoStore';
+import { shortcutRows } from '../shortcuts';
+import { validateRefName } from '../utils/refNames';
 
-type Tab = 'general' | 'appearance' | 'git' | 'accounts' | 'shortcuts';
+type Tab = 'appearance' | 'general' | 'git' | 'ai' | 'accounts' | 'shortcuts' | 'about';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'appearance', label: 'Appearance' },
   { id: 'general',    label: 'General' },
   { id: 'git',        label: 'Git' },
+  { id: 'ai',         label: 'AI' },
   { id: 'accounts',   label: 'Accounts' },
   { id: 'shortcuts',  label: 'Shortcuts' },
+  { id: 'about',      label: 'About' },
 ];
 
-const SHORTCUTS = [
-  { action: 'Open repo',       kbd: 'Ctrl+O' },
-  { action: 'New branch',      kbd: 'Ctrl+B' },
-  { action: 'Fetch',           kbd: 'Ctrl+Shift+F' },
-  { action: 'Pull',            kbd: 'Ctrl+Shift+P' },
-  { action: 'Push',            kbd: 'Ctrl+Shift+U' },
-  { action: 'Toggle terminal', kbd: 'Ctrl+`' },
-  { action: 'Search / Ask AI', kbd: 'Ctrl+P' },
-  { action: 'Settings',        kbd: 'Ctrl+,' },
-  { action: 'Stage all',       kbd: 'Ctrl+S' },
-  { action: 'Commit',          kbd: 'Ctrl+Shift+C' },
+const THEMES: { id: AppSettings['theme']; label: string }[] = [
+  { id: 'dark', label: 'Dark' },
+  { id: 'light', label: 'Light' },
+  { id: 'system', label: 'System' },
 ];
+
+const DENSITIES: AppSettings['density'][] = ['compact', 'regular', 'comfy'];
 
 export function SettingsPanel() {
-  const [activeTab, setActiveTab] = createSignal<Tab>('appearance');
+  const initial = activeModal()?.props;
+  const [activeTab, setActiveTab] = createSignal<Tab>(
+    TABS.some(t => t.id === initial) ? (initial as Tab) : 'appearance',
+  );
   const s = appSettings;
+  const [version] = createResource(() => getVersion().catch(() => null));
+  const [fetchDraft, setFetchDraft] = createSignal<string | null>(null);
+
+  const fetchError = () => {
+    const v = fetchDraft();
+    if (v === null) return null;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0) return 'Enter a whole number of seconds';
+    if (n > 0 && n < 30) return 'Minimum is 30 seconds (or 0 to disable)';
+    return null;
+  };
+
+  const commitFetch = () => {
+    const v = fetchDraft();
+    if (v === null || fetchError()) return;
+    updateAppSettings({ auto_fetch_interval_secs: Number(v) });
+    setFetchDraft(null);
+  };
+
+  const branchError = () => validateRefName(s().default_branch || '', 'branch');
 
   return (
     <ModalFrame title="Settings" width="820px" footer={
-      <button class="btn-primary" onClick={closeModal}>Done</button>
+      <button class="btn-primary" onClick={() => { commitFetch(); closeModal(); }}>Done</button>
     }>
       <div class="settings-layout">
-        <nav class="settings-nav">
+        <nav class="settings-nav" role="tablist">
           <For each={TABS}>
             {(tab) => (
               <button
                 class="settings-nav-item"
+                role="tab"
+                aria-selected={activeTab() === tab.id}
                 classList={{ active: activeTab() === tab.id }}
                 onClick={() => setActiveTab(tab.id)}
               >
@@ -58,92 +83,120 @@ export function SettingsPanel() {
             <div class="settings-section" style="padding-top:8px">
               <h3 class="settings-section-title">Theme</h3>
               <div class="theme-cards">
-                {(['dark', 'light', 'system'] as AppSettings['theme'][]).map(t => (
-                  <button
-                    class="theme-card"
-                    classList={{ active: s()?.theme === t }}
-                    onClick={() => updateAppSettings({ theme: t })}
-                  >
-                    <div class="theme-card-preview" data-theme={t} />
-                    <span>{t.charAt(0).toUpperCase() + t.slice(1)}</span>
-                  </button>
-                ))}
+                <For each={THEMES}>
+                  {(t) => (
+                    <button
+                      class="theme-card"
+                      data-theme-option={t.id}
+                      aria-pressed={s().theme === t.id}
+                      classList={{ active: s().theme === t.id }}
+                      onClick={() => updateAppSettings({ theme: t.id })}
+                    >
+                      <div class="theme-card-preview" data-theme={t.id} />
+                      <span>{t.label}</span>
+                    </button>
+                  )}
+                </For>
               </div>
+              <Show when={s().theme === 'system'}>
+                <p class="settings-hint">Follows your operating system's light / dark mode, live.</p>
+              </Show>
 
               <h3 class="settings-section-title" style="margin-top:20px">Density</h3>
               <div class="filter-scope">
-                {(['compact', 'regular', 'comfy'] as AppSettings['density'][]).map(d => (
-                  <button
-                    class="scope-btn"
-                    classList={{ active: s()?.density === d }}
-                    onClick={() => updateAppSettings({ density: d })}
-                  >{d}</button>
-                ))}
+                <For each={DENSITIES}>
+                  {(d) => (
+                    <button
+                      class="scope-btn"
+                      data-density-option={d}
+                      aria-pressed={s().density === d}
+                      classList={{ active: s().density === d }}
+                      onClick={() => updateAppSettings({ density: d })}
+                    >{d}</button>
+                  )}
+                </For>
               </div>
             </div>
           </Show>
 
           <Show when={activeTab() === 'general'}>
             <div class="settings-section modal-form" style="padding-top:8px">
-              <label class="form-label">Auto-fetch interval (seconds)</label>
+              <label class="form-label" for="settings-autofetch">Auto-fetch interval (seconds)</label>
               <input
+                id="settings-autofetch"
                 class="form-input"
                 type="number"
-                style="width:100px"
-                value={s()?.auto_fetch_interval_secs ?? 600}
-                min="60" max="3600"
-                onChange={e => {
-                  const n = parseInt(e.currentTarget.value, 10);
-                  updateAppSettings({ auto_fetch_interval_secs: isNaN(n) ? 600 : Math.max(60, n) });
-                }}
+                style="width:120px"
+                min="0" max="86400" step="30"
+                value={fetchDraft() ?? String(s().auto_fetch_interval_secs)}
+                onInput={e => setFetchDraft(e.currentTarget.value)}
+                onBlur={commitFetch}
+                onKeyDown={e => { if (e.key === 'Enter') commitFetch(); }}
               />
+              <Show when={fetchError()} fallback={
+                <p class="settings-hint">
+                  {s().auto_fetch_interval_secs > 0
+                    ? `Fetches the active repository every ${s().auto_fetch_interval_secs}s. 0 disables auto-fetch.`
+                    : 'Auto-fetch is disabled.'}
+                </p>
+              }>
+                <p class="settings-hint error">{fetchError()}</p>
+              </Show>
+
               <label class="form-checkbox" style="margin-top:12px">
                 <input
                   type="checkbox"
-                  checked={s()?.confirm_destructive_ops ?? true}
+                  checked={s().confirm_destructive_ops}
                   onChange={e => updateAppSettings({ confirm_destructive_ops: e.currentTarget.checked })}
                 />
-                Confirm destructive operations
+                Ask for confirmation before destructive operations (delete branch/tag, drop stash…)
               </label>
-              <label class="form-checkbox" style="margin-top:8px">
-                <input
-                  type="checkbox"
-                  checked={s()?.density === 'compact'}
-                  onChange={e => updateAppSettings({ density: e.currentTarget.checked ? 'compact' : 'regular' })}
-                />
-                Compact mode
-              </label>
+
+              <label class="form-label" style="margin-top:16px" for="settings-shell">Terminal shell</label>
+              <input
+                id="settings-shell"
+                class="form-input mono"
+                placeholder="Automatic (pwsh → powershell → cmd)"
+                value={s().terminal_shell}
+                onInput={e => updateAppSettings({ terminal_shell: e.currentTarget.value })}
+              />
+              <p class="settings-hint">Path or command of the shell used by the integrated terminal, e.g. <code>bash</code> or <code>C:\Program Files\Git\bin\bash.exe</code>. Applies to newly opened terminals.</p>
             </div>
           </Show>
 
           <Show when={activeTab() === 'git'}>
             <div class="settings-section modal-form" style="padding-top:8px">
+              <p class="settings-hint">Used for commits when the repository has no <code>user.name</code> / <code>user.email</code> in its Git config.</p>
               <label class="form-label">Author name</label>
               <input
                 class="form-input"
-                value={s()?.author_name ?? ''}
+                value={s().author_name}
                 placeholder="Your Name"
                 onInput={e => updateAppSettings({ author_name: e.currentTarget.value })}
               />
               <label class="form-label" style="margin-top:12px">Author email</label>
               <input
                 class="form-input"
-                value={s()?.author_email ?? ''}
+                type="email"
+                value={s().author_email}
                 placeholder="you@example.com"
                 onInput={e => updateAppSettings({ author_email: e.currentTarget.value })}
               />
-              <label class="form-label" style="margin-top:12px">Default branch</label>
+              <label class="form-label" style="margin-top:12px">Default branch for new repositories</label>
               <input
                 class="form-input mono"
-                style="width:160px"
-                value={s()?.default_branch ?? 'main'}
+                style="width:200px"
+                value={s().default_branch}
                 placeholder="main"
-                onInput={e => updateAppSettings({ default_branch: e.currentTarget.value || 'main' })}
+                onInput={e => updateAppSettings({ default_branch: e.currentTarget.value.trim() })}
               />
+              <Show when={s().default_branch && branchError()}>
+                <p class="settings-hint error">{branchError()}</p>
+              </Show>
               <label class="form-checkbox" style="margin-top:12px">
                 <input
                   type="checkbox"
-                  checked={s()?.gpg_sign_commits ?? false}
+                  checked={s().gpg_sign_commits}
                   onChange={e => updateAppSettings({ gpg_sign_commits: e.currentTarget.checked })}
                 />
                 Sign commits with GPG
@@ -151,18 +204,29 @@ export function SettingsPanel() {
             </div>
           </Show>
 
-          <Show when={activeTab() === 'accounts'}>
-            <div style="display:flex;flex-direction:column;gap:20px;padding-top:8px">
-              <ProviderSettings />
-              <div style="border-top:1px solid var(--border);padding-top:16px">
-                <GitProfileManager repoId={getActiveRepo()?.id ?? ''} />
+          <Show when={activeTab() === 'ai'}>
+            <div class="settings-section" style="padding-top:8px">
+              <p class="settings-hint">
+                Provider, model and API key used for AI commit messages, PR summaries and semantic search.
+                Keys are stored in the OS keychain.
+              </p>
+              <div>
+                <button class="btn-secondary" onClick={() => openModal('ai-settings')}>Configure AI provider…</button>
               </div>
+            </div>
+          </Show>
+
+          <Show when={activeTab() === 'accounts'}>
+            <div class="settings-accounts">
+              <ProviderSettings />
+              <div class="settings-divider" />
+              <GitProfileManager repoId={getActiveRepo()?.id ?? ''} />
             </div>
           </Show>
 
           <Show when={activeTab() === 'shortcuts'}>
             <div class="shortcuts-grid" style="padding-top:8px">
-              <For each={SHORTCUTS}>
+              <For each={[...shortcutRows(), { action: 'Close dialog / panel', kbd: 'Esc' }]}>
                 {(item) => (
                   <div class="shortcut-row">
                     <span class="shortcut-action">{item.action}</span>
@@ -170,6 +234,14 @@ export function SettingsPanel() {
                   </div>
                 )}
               </For>
+            </div>
+          </Show>
+
+          <Show when={activeTab() === 'about'}>
+            <div class="settings-section" style="padding-top:8px">
+              <h3 class="settings-section-title">Gitsu</h3>
+              <p class="settings-hint">Version <code>{version() ?? '—'}</code></p>
+              <p class="settings-hint">A fast, AI-augmented Git client built with Tauri and SolidJS.</p>
             </div>
           </Show>
 

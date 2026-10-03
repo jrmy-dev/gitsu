@@ -1,6 +1,9 @@
 import { createSignal, createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import type { ProviderKind, ProviderUser } from '../types';
+import { errorMessage, toastError } from '../utils/errorHandler';
+import { openExternal } from '../utils/external';
+import { showToast } from './Toast';
 
 const PROVIDERS: { id: ProviderKind; label: string; desc: string }[] = [
   { id: 'github',    label: 'GitHub',     desc: 'github.com' },
@@ -22,24 +25,34 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
     setSaving(true);
     setError(null);
     try {
-      await invoke('cmd_set_provider_token', { provider: props.id, token: t });
+      const u = await invoke<ProviderUser>('cmd_set_provider_token', { provider: props.id, token: t });
       setToken('');
+      showToast(`Connected to ${props.label}`, 'success', u?.login ? `Signed in as ${u.login}` : undefined);
       refetch();
     } catch (e: unknown) {
-      setError(typeof e === 'string' ? e : 'Invalid token');
+      setError(errorMessage(e, 'Invalid token'));
     } finally {
       setSaving(false);
     }
   };
 
   const logout = async () => {
-    await invoke('cmd_provider_logout', { provider: props.id });
+    try {
+      await invoke('cmd_provider_logout', { provider: props.id });
+      showToast(`Disconnected from ${props.label}`, 'info');
+    } catch (e) {
+      toastError(e, 'Logout failed');
+    }
     refetch();
   };
 
   const openSettings = async () => {
-    const url = await invoke<string>('cmd_get_provider_settings_url', { provider: props.id });
-    window.open(url, '_blank');
+    try {
+      const url = await invoke<string>('cmd_get_provider_settings_url', { provider: props.id });
+      await openExternal(url);
+    } catch (e) {
+      toastError(e, 'Could not open token page');
+    }
   };
 
   return (
@@ -63,10 +76,12 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
               <Show when={u().avatar_url}>
                 {(av) => <img src={av()} style={{ width: '22px', height: '22px', "border-radius": '50%' }} alt="" />}
               </Show>
-              <span style={{ "font-size": '12px', "font-family": 'var(--font-mono)', color: 'var(--ok)' }}>{u().login}</span>
+              <span style={{ "font-size": '12px', "font-family": 'var(--font-mono)', color: 'var(--added)' }} title={u().name ?? u().login}>
+                {u().name ? `${u().name} (@${u().login})` : `@${u().login}`}
+              </span>
               <button
                 onClick={logout}
-                class="btn xs danger"
+                class="btn-secondary provider-btn"
               >
                 Logout
               </button>
@@ -87,17 +102,17 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
               value={token()}
               onInput={(e) => setToken(e.currentTarget.value)}
               onKeyDown={(e) => e.key === 'Enter' && save()}
-              class="input"
+              class="form-input"
               style={{ flex: 1, "font-family": 'var(--font-mono)', "font-size": '12px' }}
             />
             <button
               onClick={save}
               disabled={saving() || !token().trim()}
-              class="btn primary sm"
+              class="btn-primary provider-btn"
             >
               {saving() ? 'Saving…' : 'Connect'}
             </button>
-            <button onClick={openSettings} class="btn sm" title={`Open ${props.label} token settings`}>
+            <button onClick={openSettings} class="btn-secondary provider-btn" title={`Open ${props.label} token settings`}>
               Get token ↗
             </button>
           </div>

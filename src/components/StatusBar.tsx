@@ -1,16 +1,10 @@
-import { Show } from 'solid-js';
+import { Show, createResource, createSignal, onCleanup } from 'solid-js';
 import type { JSX } from 'solid-js';
-import { getActiveRepo, bisect } from '../stores/repoStore';
+import { invoke } from '@tauri-apps/api/core';
+import { getActiveRepo, bisect, repoVersion } from '../stores/repoStore';
 import { recentAction, terminalOpen, setTerminalOpen } from '../stores/appStore';
-
-function formatLastFetch(ts: number | null | undefined): string {
-  if (!ts) return '—';
-  const diff = Math.floor(Date.now() / 1000 - ts);
-  if (diff < 60)    return 'just now';
-  if (diff < 3600)  return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return `${Math.floor(diff / 86400)}d ago`;
-}
+import { formatRelativeSecs, repoStateLabel } from '../utils/shellUtils';
+import { shortcutHint } from '../shortcuts';
 
 export function StatusBar(): JSX.Element {
   const repo   = () => getActiveRepo();
@@ -18,34 +12,63 @@ export function StatusBar(): JSX.Element {
   const behind = () => repo()?.behind ?? 0;
   const synced = () => ahead() === 0 && behind() === 0;
 
+  // Re-render "x minutes ago" without waiting for a repo change.
+  const [now, setNow] = createSignal(Date.now() / 1000);
+  const tick = setInterval(() => setNow(Date.now() / 1000), 30_000);
+  onCleanup(() => clearInterval(tick));
+
+  // Re-read on every repo change so merge / rebase / cherry-pick / bisect in progress show up.
+  const [opState] = createResource(
+    () => {
+      const r = repo();
+      return r ? { id: r.id, v: repoVersion(), branch: r.branch, dirty: r.is_dirty } : undefined;
+    },
+    ({ id }) => invoke<string>('cmd_get_operation_state', { repoId: id }).catch(() => null),
+  );
+
+  const stateLabel = (): string | null => {
+    const r = repo();
+    if (!r) return null;
+    const label = repoStateLabel(opState.latest ?? r.state);
+    if (label) return label;
+    return bisect().active ? 'bisecting' : null;
+  };
+
+  const changes = () => {
+    const r = repo();
+    if (!r) return '';
+    const parts: string[] = [];
+    if (r.staged_count > 0) parts.push(`${r.staged_count} staged`);
+    if (r.unstaged_count > 0) parts.push(`${r.unstaged_count} modified`);
+    return parts.join(', ');
+  };
+
   return (
     <div class="statusbar">
       <Show when={repo()} fallback={
         <span class="sb-mono sb-muted">No repository open</span>
       }>
-        <>
-          <span class="sb-dot" classList={{ dirty: !!repo()?.is_dirty }} />
-          <span class="sb-mono" style="color:var(--fg-2)">{repo()?.branch}</span>
-          <span class="sb-sep">·</span>
-          <span class="sb-mono" style={ahead() > 0 ? 'color:var(--accent)' : 'color:var(--fg-4)'}>↑{ahead()}</span>
-          <span class="sb-mono" style={behind() > 0 ? 'color:var(--fix)' : 'color:var(--fg-4)'}>↓{behind()}</span>
-          <Show when={repo()?.is_dirty}>
-            <>
+        {(r) => (
+          <>
+            <span class="sb-dot" classList={{ dirty: r().is_dirty }} title={r().is_dirty ? 'Uncommitted changes' : 'Working tree clean'} />
+            <span class="sb-mono sb-branch" title="Current branch">{r().branch || '(detached)'}</span>
+            <span class="sb-sep">·</span>
+            <span class="sb-mono" classList={{ 'sb-ahead': ahead() > 0, 'sb-muted': ahead() === 0 }} title="Commits to push">↑{ahead()}</span>
+            <span class="sb-mono" classList={{ 'sb-behind': behind() > 0, 'sb-muted': behind() === 0 }} title="Commits to pull">↓{behind()}</span>
+            <Show when={changes()}>
               <span class="sb-sep">·</span>
-              <span class="sb-mono" style="color:var(--fix)">
-                {repo()!.staged_count > 0 ? `${repo()!.staged_count} staged` : ''}
-                {repo()!.staged_count > 0 && repo()!.unstaged_count > 0 ? ', ' : ''}
-                {repo()!.unstaged_count > 0 ? `${repo()!.unstaged_count} modified` : ''}
-              </span>
-            </>
-          </Show>
-          <Show when={bisect().active}>
-            <>
-              <span class="sb-sep">·</span>
-              <span class="sb-mono" style="color:var(--accent-2)">bisecting</span>
-            </>
-          </Show>
-        </>
+              <span class="sb-mono sb-changes">{changes()}</span>
+            </Show>
+            <Show when={stateLabel()}>
+              {(label) => (
+                <>
+                  <span class="sb-sep">·</span>
+                  <span class="sb-mono sb-state">{label()}</span>
+                </>
+              )}
+            </Show>
+          </>
+        )}
       </Show>
 
       <div class="sb-spacer" />
@@ -60,19 +83,20 @@ export function StatusBar(): JSX.Element {
         <span class="sb-sep">·</span>
       </Show>
 
-      <span class="sb-mono sb-muted">last fetch · {formatLastFetch(repo()?.last_fetch)}</span>
-
-      <span class="sb-sep">·</span>
-      <span class="sb-mono sb-muted" style="display:inline-flex;align-items:center;gap:5px">
-        <span style={`width:7px;height:7px;border-radius:50%;background:${synced() ? 'var(--feat)' : 'var(--fix)'};display:inline-block;flex-shrink:0`} />
-        {synced() ? 'synced' : behind() > 0 ? `${behind()} to pull` : `${ahead()} to push`}
-      </span>
+      <Show when={repo()}>
+        <span class="sb-mono sb-muted" title="Last fetch from remote">last fetch · {formatRelativeSecs(repo()?.last_fetch, now())}</span>
+        <span class="sb-sep">·</span>
+        <span class="sb-mono sb-muted sb-sync">
+          <span class="sb-sync-dot" classList={{ synced: synced() }} />
+          {synced() ? 'synced' : [behind() > 0 ? `${behind()} to pull` : '', ahead() > 0 ? `${ahead()} to push` : ''].filter(Boolean).join(', ')}
+        </span>
+      </Show>
 
       <button
         class="sb-terminal-toggle"
         classList={{ active: terminalOpen() }}
         onClick={() => setTerminalOpen(v => !v)}
-        title="Toggle terminal (⌘`)"
+        title={`Toggle terminal (${shortcutHint('terminal')})`}
       >
         <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <rect x="2" y="3" width="12" height="10" rx="1" stroke="currentColor"/>
