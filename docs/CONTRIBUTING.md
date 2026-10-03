@@ -82,7 +82,7 @@ docs: document SSH agent requirement for encrypted keys
 - [ ] **Tests**: new logic has tests — Vitest in `src/__tests__/` for frontend logic, `#[cfg(test)]` tests next to the Rust code for backend behavior. Bug fixes include a test that fails without the fix whenever practical.
 - [ ] `pnpm exec tsc --noEmit -p .` and `pnpm test` pass.
 - [ ] `cargo test` and `cargo clippy -- -D clippy::correctness` pass (in `src-tauri/`).
-- [ ] For UI changes: tried in `pnpm tauri dev`, in dark and light themes; screenshots in the PR description. Run `pnpm e2e` on Windows if you touched a covered flow.
+- [ ] For UI changes: tried in `pnpm tauri dev`, in dark and light themes; screenshots in the PR description. Run `pnpm e2e` on Windows if you touched a covered flow, and `pnpm screenshots` if the change is visible in the README images (`docs/assets/`).
 - [ ] **FEATURES.md** updated: new feature entry or status change (📋 / 🚧 / ✅ / ❌), or a "Bug Fixes & Stabilization" entry for a fix.
 - [ ] User-facing docs updated when behavior or labels change (README, `docs/USER_GUIDE.md`).
 - [ ] Commit messages follow the convention above.

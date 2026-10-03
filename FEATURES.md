@@ -17,10 +17,12 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 
 - [x] ✅ **Open repository** — Browse, paste a path, recent list (filter, remove), drop a folder on the window. Bare repositories are refused. — 407e83c, 2026-10-03
 - [x] ✅ **Clone** — HTTPS/SSH with the standard auth chain into a chosen parent folder; half-cloned folders are removed on failure. No progress bar or cancel. — d088390 / 407e83c
-- [x] ✅ **Multi-repository tabs** — Persisted across restarts (`open_repos.json`), dirty indicator, branch, disambiguated names, middle-click close, unavailable folders flagged instead of dropped. — 407e83c
+- [x] ✅ **Welcome screen** — Shown when no repository is open: Open repository…, Clone repository…, up to six recent repositories, drop zone hint, shortcut list. Replaces the onboarding tour. — b3eef4a, 2026-10-03
+- [x] ✅ **Multi-repository tabs** — Persisted across restarts (`open_repos.json`, the backend is the only source, so closed tabs stay closed), dirty indicator, branch, disambiguated names, middle-click or Delete to close, overflow list when tabs do not fit. — 407e83c / a2a14b5 / b3eef4a
+- [x] ✅ **Missing repository folders** — A tab whose folder is gone shows "Folder not found" with Locate… (re-open from the new folder) and Remove; it recovers on its own when the folder returns. — 6bd33ae, 2026-10-03
 - [x] ✅ **Automatic refresh** — On window focus, 5 s status poll while focused, after every operation (`repoVersion` contract). — 104df7d / 407e83c
 - [x] ✅ **Auto-fetch** — Configurable interval (default 600 s, min 30 s, 0 disables); error reported once per repo. — 407e83c
-- [ ] 📋 **Initialize a new repository** — No command. The "Default branch for new repositories" setting exists but has no effect.
+- [ ] 📋 **Initialize a new repository** — No command. (The `default_branch` setting is now the "Default base branch" proposed for pull requests.)
 - [ ] 📋 **Workspaces (repository groups, aggregated history)** — Backend only (`workspace/`, `cmd_*_workspace`, `cmd_get_aggregated_commits`, `cmd_get_workspace_stats`); the previous UI was removed.
 
 ## History graph
@@ -31,11 +33,12 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [x] ✅ **Search** — Substring on message, author, e-mail, ref names; SHA prefix; dims non-matches; match counter and Enter/Shift+Enter navigation. Limited to loaded commits. — 104df7d
 - [x] ✅ **Keyboard navigation** — Arrows, Page Up/Down, Home/End, Enter (details), Esc. — 104df7d
 - [x] ✅ **Commit context menu** — Details, copy SHA/message, create branch/tag, cherry-pick, revert, soft/mixed/hard reset. — 104df7d
-- [x] ✅ **Commit details** — Message, author, date, parents, changed files. — 02286d8
-- [ ] 🚧 **CI status in commit details** — GitHub remotes only (GitLab/Bitbucket commands exist, not wired).
+- [x] ✅ **Commit details** — Message, author, date, parents, changed files (renames shown as one entry). — 02286d8 / ccd0d20
+- [x] ✅ **CI status in commit details** — GitHub, GitLab or Bitbucket, from the `origin` remote (else the first remote) on the public host, when an account is connected for it. — 6bd33ae, 2026-10-03
 - [x] ✅ **Blame** — Per-line blame of committed files in the diff panel (inline mode). — 02286d8
-- [ ] 🚧 **Drag and drop on the graph** — Cherry-pick and reset work; **Reorder** (commit → commit) and **Compare** (branch → branch) are offered in the radial menu but show "not supported / not available yet".
-- [ ] 🚧 **"Ask AI" / Semantic Search** — Local keyword scoring over the subjects of the last 300 commits (hashed bag-of-words + keyword boost, top 20). No embeddings, no AI call, no date/author understanding despite the example prompts.
+- [x] ✅ **View file at commit** — Read-only full file content from the commit diff panel, with copy. — 6bd33ae, 2026-10-03
+- [x] ✅ **Drag and drop** — Commit → commit or current branch: Cherry-pick, Reset here / Reset branch (mixed). Branch → branch: Merge, Rebase, Compare (read-only diff between the two refs). The former "Reorder" entry is no longer offered. — 6bd33ae, 2026-10-03
+- [x] ✅ **Search history** (formerly "Ask AI" / Semantic Search) — Local keyword scoring over the subjects of the last 300 commits, top 20, suggestions from the repository's own subjects; labelled as keyword search. No AI call, no date/author understanding. — b3eef4a, 2026-10-03
 
 ## Working tree and staging
 
@@ -43,10 +46,10 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [x] ✅ **Stage / unstage files** — Checkbox, drag between sections, context menu, Stage all / Unstage all (deletions handled). — 02286d8
 - [x] ✅ **Stage hunk** — From the unstaged side, built on index blobs (CRLF-safe). — 02286d8
 - [x] ✅ **Stage selected lines** — Click / Shift-click lines; refuses selections that cannot be applied exactly. — 02286d8
-- [ ] 🚧 **Unstage hunk / lines** — Backend only (`cmd_unstage_hunk`, `cmd_unstage_lines`); the UI unstages whole files.
-- [x] ✅ **Discard changes (tracked files)** — Per file and "Discard all", with confirmation. — 02286d8
-- [ ] 🚧 **Discard untracked files** — Backend supports deletion; the UI disables it.
-- [x] ✅ **Diff viewer** — Inline / split, real line numbers, CRLF and no-newline handling, binary detection, 3,000-line guard with "Show anyway", partially staged files shown against HEAD. — 02286d8
+- [x] ✅ **Unstage hunk / lines** — From the staged side of the diff when the staged and unstaged hunks of the file are known separately; otherwise the file is shown against HEAD and only whole-file unstage is offered. — 6bd33ae, 2026-10-03
+- [x] ✅ **Discard changes (tracked files)** — Unstaged side (keeps staged changes), staged side (back to HEAD, staged and unstaged), and "Discard all" for tracked files, each with confirmation. — 02286d8 / 6bd33ae
+- [x] ✅ **Delete untracked files** — "Delete" / "Delete file…" with confirmation; "Discard all" keeps untracked files. — 6bd33ae, 2026-10-03
+- [x] ✅ **Diff viewer** — Inline / split, real line numbers, CRLF and no-newline handling, binary detection, 3,000-line guard with "Show anyway", partially staged files shown against HEAD when per-side hunks are unavailable, renames detected. — 02286d8 / ccd0d20
 
 ## Commit
 
@@ -61,13 +64,14 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 
 ## Branches, remotes and tags
 
-- [x] ✅ **Create branch** — Toolbar, branch pill, sidebar, graph; from current branch or selected commit; optional checkout. — 0c3a416
+- [x] ✅ **Branch switcher** — Toolbar branch pill opens a filterable list of local and remote branches (keyboard operable) with "New branch…". — b3eef4a, 2026-10-03
+- [x] ✅ **Create branch** — Toolbar, branch switcher, sidebar, graph; from current branch or selected commit; optional checkout. — 0c3a416
 - [x] ✅ **Checkout** — Local branch, remote branch (creates/reuses tracking branch), tag or commit (detached); never overwrites local changes. — d088390
 - [x] ✅ **Rename / delete branch** — Delete refuses unmerged branches, then offers force delete. — d088390 / 407e83c
 - [x] ✅ **Fetch / pull / push** — One operation per repository at a time, busy state, real server rejections, ahead/behind summary, first push offers "Push & set upstream". — 0c3a416
-- [ ] 🚧 **Pull with rebase** — Backend only (`cmd_pull` with `rebase: true`); the UI always merges.
-- [ ] 🚧 **Force push** — Backend only, with lease (refuses when the remote has unfetched commits).
-- [ ] 🚧 **Cancel fetch / pull / push** — Backend only (`cmd_cancel_operation`).
+- [x] ✅ **Pull with rebase** — "Pull (rebase)" in the chevron menu next to Push; conflicts open the resolver. — 6bd33ae, 2026-10-03
+- [x] ✅ **Force push** — "Force push…" in the same menu, after a confirmation; with lease (refused when the remote has unfetched commits). — 6bd33ae, 2026-10-03
+- [x] ✅ **Cancel fetch / pull / push** — The chevron becomes "Cancel" while one runs. — 6bd33ae, 2026-10-03
 - [x] ✅ **Delete remote branch** — Remote branch context menu, with confirmation. — 6bd33ae, 2026-10-03
 - [ ] 📋 **Manage remotes** — Add / rename / remove remotes, edit URLs.
 - [x] ✅ **Tags** — Lightweight and annotated, from any revision, push all tags, delete local tag, checkout detached, branch from tag. — 0c3a416 / 407e83c
@@ -75,15 +79,15 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 
 ## Merge, rebase and history rewriting
 
-- [x] ✅ **Merge** — Local or remote branch, fast-forward when possible, custom message, conflicts open the resolver. — 0c3a416
+- [x] ✅ **Merge** — Local or remote branch, fast-forward when possible, custom message, preview of incoming commits and fast-forward vs merge commit, conflicts open the resolver. — 0c3a416 / b3eef4a
 - [x] ✅ **Rebase onto a branch** — Context menu or drag; conflicts → continue / abort; commits re-signed when `commit.gpgsign` is set. — d088390 / 407e83c
 - [x] ✅ **Skip commit** — Banner button for a paused rebase, cherry-pick or revert. — 6bd33ae, 2026-10-03
 - [ ] 🚧 **Interactive rebase** — Pick, reword, squash, fixup, drop, reorder (drag, buttons, Alt+↑/↓), keyboard actions, preview. Limitations: no `edit` action; a conflicting step cancels the whole rebase (repository left unchanged); merge commits are linearized. — 0c3a416
 - [x] ✅ **Cherry-pick** — Toolbar (SHA/ref), context menu, quick action, drag; original author kept; conflicts resolvable. — 0c3a416
 - [x] ✅ **Revert** — Conflicts resolvable. — 0c3a416
 - [x] ✅ **Reset** — Soft / mixed / hard with confirmation. — 104df7d
-- [x] ✅ **Undo last operation** — Reflog-based with a backend plan shown before confirming: checkout → previous branch, commit → soft reset, others → mixed reset; refuses pushed commits. No redo. — 0c3a416
-- [x] ✅ **Conflict resolver** — Per file Ours / Theirs / Both / Edit, three-pane view, binary-safe, finishes merge / cherry-pick / revert or continues a rebase, abort. — 0c3a416
+- [x] ✅ **Undo last operation** — Reflog-based with a backend plan (`cmd_describe_undo`) shown in the button tooltip and before confirming: checkout → previous branch, commit → soft reset, others → mixed reset; refuses pushed commits; button disabled when nothing can be undone. No redo. — 0c3a416 / 6bd33ae
+- [x] ✅ **Conflict resolver** — Per file Ours / Theirs / Both / Edit, three-pane view with ours/theirs labels, "Mark resolved (keep file)", binary-safe, finishes merge / cherry-pick / revert or continues a rebase, skip commit, abort. — 0c3a416 / 6bd33ae
 - [x] ✅ **Operation banner** — Merge / rebase / cherry-pick / revert in progress with conflict count, Resolve / Commit / Continue, Abort. — 0c3a416
 
 ## Stash, bisect, worktrees, submodules
@@ -99,9 +103,10 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 
 - [x] ✅ **Hosting accounts** — GitHub / GitLab / Bitbucket personal access tokens verified then stored in the OS keychain; also used for HTTPS auth on the exact host. — 407e83c
 - [x] ✅ **Pull requests** — List open PRs/MRs, open in browser, create a PR; sidebar summary. github.com, gitlab.com, bitbucket.org only. — 407e83c
-- [ ] 🚧 **Bitbucket token type** — API calls use `Bearer` auth, but the "open token page" link points to app passwords (which need Basic auth). Works with access tokens; app passwords unverified.
+- [ ] 🚧 **Bitbucket token type** — API calls use `Bearer` auth and the "Get token" link now points to Bitbucket access tokens (cfb5697). App passwords (Basic auth) are not supported.
 - [ ] 📋 **Self-hosted GitLab / GitHub Enterprise**
-- [ ] 📋 **AI PR description / changelog generation** — Backend only (`cmd_generate_pr_summary`, `cmd_generate_changelog`); no UI.
+- [x] ✅ **AI PR description** — "Generate description" in the new pull request form (commit subjects + diffs of up to 5 commits between base and head). — 6bd33ae, 2026-10-03
+- [x] ✅ **AI release notes** — "Release notes" in the New tag dialog fills the annotated tag message from the commits since the previous tag. — 6bd33ae, 2026-10-03
 - [x] ✅ **AI provider settings** — OpenRouter, Anthropic, OpenAI, Ollama (no key); base URL (https or local http), model, template, test connection; keys in keychain. — d088390 / 407e83c
 
 ## Terminal
@@ -110,13 +115,15 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 
 ## Application shell and settings
 
-- [x] ✅ **Toolbar, sidebar, status bar** — Sidebar filter, counts, collapsible sections, context menus, drag and drop; status bar with ahead/behind, counts, operation state, last fetch. — 407e83c
+- [x] ✅ **Toolbar, sidebar, status bar** — Toolbar captions on wide windows; sidebar filter, counts, collapsible sections, context menus, drag and drop; status bar with clickable ahead/behind (push/pull), counts, operation state, last fetch. — 407e83c / b3eef4a
+- [x] ✅ **Resizable panels** — Sidebar, changes panel, graph/diff split and terminal; drag, double-click to reset, arrow keys / Home / End / Enter when focused; sizes persisted. — b3eef4a, 2026-10-03
+- [x] ✅ **Keyboard accessibility** — Dialogs trap and restore focus; sidebar tree navigable with arrows; Shift+F10 / Menu key opens context menus (graph, sidebar, files). — b3eef4a, 2026-10-03
+- [x] ✅ **Minimum window size** — 1024 × 640; layout holds down to it. — b3eef4a, 2026-10-03
 - [x] ✅ **Themes** — Dark, Light, System (live). — 407e83c
 - [x] ✅ **Density** — Compact, regular, comfy (graph rows follow). — 104df7d
 - [x] ✅ **Keyboard shortcuts** — Fetch, pull, push, new branch, undo, terminal, open repo, search, settings; Ctrl/⌘ per platform; layout-aware; disabled while a dialog is open (except terminal). — 0c3a416
 - [ ] 📋 **Custom key bindings**
-- [x] ✅ **Settings** — Appearance, General (auto-fetch, confirmations, terminal shell), Git (identity, signing), AI, Accounts, Shortcuts, About; atomic persistence, legacy `~/.gitsu` migration. — 407e83c
-- [x] ✅ **Onboarding tour** — First start without repositories. — 407e83c
+- [x] ✅ **Settings** — Appearance, General (auto-fetch, confirmations, terminal shell), Git (identity, default base branch for pull requests, signing), AI, Accounts, Shortcuts, About; "Reset to defaults" (keeps accounts, AI keys, profiles); atomic persistence, legacy `~/.gitsu` migration. — 407e83c / 6bd33ae
 - [x] ✅ **Error reporting** — Human-readable backend errors in toasts, credentials redacted. — d088390
 
 ## Packaging and release
@@ -126,7 +133,8 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [x] ✅ **Installers** — Windows (MSI, NSIS), macOS universal (DMG), Linux (AppImage, deb, rpm) via tauri-action. — bbde24d
 - [ ] 📋 **Code signing / notarization**
 - [ ] 📋 **Auto-update**
-- [x] ✅ **E2E suite** — Real app driven over WebView2 CDP (Windows, not in CI). — 2026-10-03
+- [x] ✅ **E2E suite** — `pnpm e2e`: 20 tests against the real app driven over WebView2 CDP, results checked with the Git CLI (Windows, not in CI). — cf156b7..0d61a5e, 2026-10-03
+- [x] ✅ **Generated screenshots** — `pnpm screenshots` regenerates `docs/assets/graph-dark.png`, `graph-light.png` and `conflicts.png` from the real app on the e2e fixture (Windows). — cc9e194 / e2757bc, 2026-10-03
 
 ## Landing Page (web/)
 
@@ -138,6 +146,8 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [-] ❌ **DEPRECATED: PR summary generator UI (PRSummaryGenerator)** — Removed 2026-10-03 (407e83c): not reachable from the app. Backend command kept.
 - [-] ❌ **DEPRECATED: Legacy panels (StashPanel, PullRequestPanel, SubmoduleManager, RepoTabs, RepoManager, BisectUI, BlameGutter, CommitDetailsPanel, AIPanel, GraphToolbar)** — Removed 2026-10-03 (407e83c, 02286d8): replaced by the sidebar, modals, PR slide-over and diff panel.
 - [-] ❌ **DEPRECATED: Interactive rebase `exec` action** — Listed previously but never implemented.
+- [-] ❌ **DEPRECATED: Onboarding tour** — Removed 2026-10-03 (b3eef4a): replaced by the welcome screen.
+- [-] ❌ **DEPRECATED: Session fallback for open tabs (localStorage)** — Removed 2026-10-03 (a2a14b5): it re-registered tabs the user had closed; the backend's `open_repos.json` is the only source.
 
 ---
 
@@ -184,7 +194,13 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - ✅ E2E suite added (`pnpm e2e`): 20 scenarios against the real app, all passing
 - ✅ Renames detected in commit details, working tree and full diffs (was add + delete)
 
-**UX/UI pass — 2026-10-03**
+**Closed tabs reopening — 2026-10-03 (a2a14b5)**
+- ✅ The frontend kept its own copy of open tabs in `localStorage` and re-registered them whenever the backend reported none, resurrecting closed tabs (`src/stores/repoStore.ts`). The backend is now the single source of truth.
+
+**Logging and Bitbucket tokens — 2026-10-03 (cfb5697)**
+- ✅ `RUST_LOG` honored (tracing subscriber installed, default level `warn`); Bitbucket token link points to access tokens, which work with the `Bearer` auth the API calls use.
+
+**UX/UI pass — 2026-10-03 (b3eef4a)**
 - ✅ Welcome screen (open, clone, recent repositories, drop zone) replaces the emoji onboarding tour
 - ✅ Resizable sidebar, right panel, graph/diff split and terminal (mouse and keyboard, persisted)
 - ✅ Filterable branch switcher on the toolbar branch pill; toolbar labels on wide windows; distinct icons

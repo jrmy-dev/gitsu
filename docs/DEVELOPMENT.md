@@ -23,11 +23,11 @@ The first `tauri dev` compiles the whole Rust dependency tree (including a vendo
 |------|---------|
 | `src/` | SolidJS frontend (components, stores, utils, tests in `src/__tests__/`) |
 | `src-tauri/` | Rust backend (`src/`), `tauri.conf.json`, `capabilities/`, icons |
-| `e2e/` | End-to-end suite driving the real app (Windows) |
+| `e2e/` | End-to-end suite and screenshot script driving the real app (Windows) |
 | `scripts/set-version.mjs` | Version sync used by the release |
 | `.github/workflows/` | `ci.yml` (checks) and `release.yml` (semantic-release + installers) |
 | `web/` | Marketing landing page — a separate Vite + React project with its own `package.json`, not part of the app build |
-| `docs/` | Documentation; `docs/archive/` holds outdated specs kept for history |
+| `docs/` | Documentation; `docs/assets/` holds the README screenshots (generated, see below); `docs/archive/` holds outdated specs kept for history |
 
 ## Scripts
 
@@ -40,7 +40,8 @@ The first `tauri dev` compiles the whole Rust dependency tree (including a vendo
 | `pnpm tauri build` | Release build and installers in `src-tauri/target/release/bundle/` |
 | `pnpm test` | Vitest, single run |
 | `pnpm test:watch` | Vitest in watch mode |
-| `pnpm e2e` | End-to-end suite (Windows only, see below) |
+| `pnpm e2e` | End-to-end suite against the real app (Windows only, see below) |
+| `pnpm screenshots` | Regenerates `docs/assets/*.png` from the real app (Windows only, see below) |
 | `pnpm exec tsc --noEmit -p .` | Type check (what CI runs) |
 
 Rust, from `src-tauri/`:
@@ -55,7 +56,17 @@ Rust, from `src-tauri/`:
 
 ### Frontend — Vitest
 
-Tests live in `src/__tests__/` and run in jsdom. They target pure logic extracted from components: `laneLayout.test.ts` (graph allocator and graph model), `workingTree.test.ts` (diff parser, hunk/line staging plans, commit messages, blame, status), `gitOpsUi.test.ts` (shortcuts, ref name validation, git action helpers), `shellUtils.test.ts` (remote URL parsing, clone helpers, tab names), `appSettings.test.ts` (settings mapping, theme).
+Tests live in `src/__tests__/` and run in jsdom. Most target pure logic extracted from components:
+
+- `laneLayout.test.ts` — graph allocator and graph model
+- `workingTree.test.ts` — diff parser, hunk/line staging plans, commit messages, blame, status
+- `diffParser.test.ts` — quoted paths, truncated diffs
+- `commitMessage.test.ts` — commit message parse / rebuild round trip
+- `gitOpsUi.test.ts` — shortcuts, ref name validation, git action helpers
+- `shellUtils.test.ts` — remote URL parsing, clone helpers, status changes, tab names, recent paths
+- `appSettings.test.ts` — settings mapping, theme
+- `mergePreview.test.ts`, `searchTerms.test.ts` — merge dialog preview, search suggestions
+- `uiFixes.test.tsx` — rendered components: context menu actions after close, confirm dialog keyboard handling, repository lock, shortcuts over an open modal
 
 Keep logic that deserves a test out of components (in `utils/`, `graph/graphModel.ts`, stores) so it can be tested without Tauri.
 
@@ -72,9 +83,9 @@ Requirements:
 
 ### End-to-end — `pnpm e2e`
 
-`e2e/app.e2e.mjs` runs scenarios against the real application — UI, Rust backend and Git together — and checks the results with the Git CLI:
+`e2e/app.e2e.mjs` runs 20 tests against the real application — UI, Rust backend and Git together — and checks the results with the Git CLI:
 
-graph rendering, commit diff, staging and committing, branch creation, checkout, merge with conflict resolution, stash, annotated tag, push to a bare remote, fetch, theme persistence, and absence of uncaught page errors.
+graph rendering, commit diff, staging and committing, branch creation from the toolbar, checkout from the sidebar, merge with conflict resolution, stash and pop, annotated tag, push to a bare remote, fetch, theme persistence, cherry-pick from the graph context menu, revert, soft reset then undo, discard, staging a single hunk, checking out a remote-only branch as a tracking branch, bisect, running `git` in the integrated terminal, and absence of uncaught page errors.
 
 How it works:
 
@@ -100,16 +111,28 @@ pnpm e2e
 Caveats:
 
 - Windows only (WebView2). On macOS/Linux the harness can only attach to an app you exposed yourself, which WKWebView/WebKitGTK do not support this way.
-- The suite uses your real config directory: the fixture repository is added to your open tabs and the theme is set back to **Dark** at the end. Close the fixture tab afterwards.
-- Scenarios run in order and share state; run the whole file.
+- The suite uses your real config directory: the fixture repository is opened as a tab and closed again at the end, and the theme is set back to **Dark** by the theme scenario.
+- Scenarios run in order and share state; run the whole file. Dialogs left open by a failed scenario are closed before the next one.
+
+### Screenshots — `pnpm screenshots`
+
+`e2e/screenshots.mjs` regenerates the README images in `docs/assets/` from the real app, so they never drift from what users see. It builds the same fixture repository, attaches to the app exactly like `pnpm e2e` (same requirements, Windows only, same `GITSU_CDP_PORT`), forces a 1600 × 900 viewport and writes:
+
+| File | Content |
+|------|---------|
+| `graph-dark.png` | Graph with a selected commit and its diff, dark theme |
+| `graph-light.png` | The same view, light theme |
+| `conflicts.png` | The conflict resolver during a merge of the fixture's conflicting branch |
+
+The fixture tab is closed at the end. Run it after a visible UI change and commit the updated PNGs with it.
 
 ## Debugging
 
 - **Web inspector**: development builds enable the webview's developer tools. Right-click › **Inspect**, or Ctrl+Shift+I (Windows/Linux) / ⌘⌥I (macOS); F12 also works in WebView2. Release builds do not include them.
 - **Calling commands by hand**: in the inspector console, `await window.__TAURI_INTERNALS__.invoke('cmd_get_status', { repoId: '<id>' })`. Get ids with `invoke('cmd_list_open_repos')`. Argument names are camelCase on the JS side (`repoId`), snake_case in Rust (`repo_id`).
-- **Rust output**: `println!` / `eprintln!` / `dbg!` output appears in the terminal running `pnpm tauri dev`. Release builds on Windows have no console (`windows_subsystem = "windows"`). The `tracing` crate is a dependency, but no subscriber is installed yet, so `RUST_LOG` currently has no effect.
+- **Rust output**: `tracing` logs, `println!` / `eprintln!` / `dbg!` output appear in the terminal running `pnpm tauri dev`. Logging is quiet by default (level `warn`); set `RUST_LOG`, e.g. `RUST_LOG=gitsu_app=debug` (PowerShell: `$env:RUST_LOG = "gitsu_app=debug"`), before starting the app for more. Release builds on Windows have no console (`windows_subsystem = "windows"`).
 - **Git subprocesses** (worktrees, submodules, profiles, sequencer) run non-interactively; reproduce a failure by running the same `git` command in the repository.
-- **State**: settings and open tabs are in the config directory (`%APPDATA%\gitsu`, `~/Library/Application Support/gitsu`, `~/.config/gitsu`). Delete `open_repos.json` to start with no tabs, `settings.json` to reset settings. UI preferences (density, sidebar sections, recents, onboarding) are in the webview's `localStorage` — clear it from the inspector (Application › Local Storage).
+- **State**: settings and open tabs are in the config directory (`%APPDATA%\gitsu`, `~/Library/Application Support/gitsu`, `~/.config/gitsu`). Delete `open_repos.json` to start with no tabs (it is the only source of open tabs), `settings.json` to reset settings (or use **Reset to defaults** in Settings). UI preferences (density, panel sizes, sidebar sections, recent repositories, last clone folder) are in the webview's `localStorage` — clear it from the inspector (Application › Local Storage).
 - **Stale data in the UI** usually means a mutation path did not call `notifyRepoChanged()`, or an async effect lacks a stale-response guard. See the refresh contract in [ARCHITECTURE.md](./ARCHITECTURE.md#refresh-contract-repoversion).
 
 ## Conventions

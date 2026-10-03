@@ -24,6 +24,7 @@ Gitsu is pre-1.0: where a feature is partial, this guide says so. The full statu
 - [Terminal](#terminal)
 - [Pull requests](#pull-requests)
 - [AI features](#ai-features)
+- [Search history](#search-history)
 - [Settings](#settings)
 - [Troubleshooting](#troubleshooting)
 
@@ -31,21 +32,29 @@ Gitsu is pre-1.0: where a feature is partial, this guide says so. The full statu
 
 | Area | What it holds |
 |------|---------------|
-| Title bar | One tab per open repository, **+** to open another, the Settings gear |
-| Toolbar | Branch pill (current branch; click to create a branch), **Undo last operation**, **Fetch**, **Pull**, **Push**, **New branch**, **Merge**, **Interactive rebase**, **Cherry-pick**, **Stash**, **Tag**, **Bisect**, **Resolve conflicts**, and on the right **Ask AI**, **Pull Requests**, **Terminal**, **Open repo**. Hover a button for its name and shortcut. |
+| Title bar | One tab per open repository, a chevron listing all tabs when they do not fit, **+** to open another, the Settings gear |
+| Toolbar | Branch pill (current branch; click it to switch branches), Undo, **Fetch**, **Pull**, **Push** and a chevron with more sync options, **New branch**, **Merge**, **Interactive rebase**, **Cherry-pick**, **Stash**, **New tag**, **Bisect**, the conflicts button (with a count badge), and on the right **Search history**, **Pull requests**, **Terminal**, **Open repository…**. Hover or focus a button for its name and shortcut; on wide windows Fetch, Pull, Push, Branch and Stash also show a caption. |
 | Banner | Appears under the toolbar while a merge, rebase, cherry-pick, revert or bisect is in progress |
-| Sidebar (left) | Filter box and collapsible sections: **Local**, **Remotes**, **Pull requests**, **Tags**, **Stashes**, **Worktrees**, **Submodules**; **Open Repo** and Settings at the bottom |
-| Center | Search bar and scope buttons, the commit graph, and the diff panel when a commit or file is selected |
+| Sidebar (left) | Filter box and collapsible sections: **Local**, **Remotes**, **Pull requests**, **Tags**, **Stashes**, **Worktrees**, **Submodules**; **Open repository…** and Settings at the bottom |
+| Center | Search bar and scope buttons, the commit graph, and the diff panel when a commit or file is selected. Without an open repository: the welcome screen. |
 | Right panel | **CONFLICTS** (when any), **STAGED**, **UNSTAGED**, and the commit composer |
-| Status bar | Current branch, ↑ ahead / ↓ behind, staged/modified counts, operation in progress, last fetch time, sync state, **terminal** toggle |
+| Status bar | Current branch, ↑ ahead / ↓ behind (click them to push / pull), staged / modified / untracked counts, operation in progress, last fetch time, sync state, **Terminal** toggle |
+
+**Resizing** — drag the dividers between the sidebar, the center, the right panel, the graph and the diff panel, and above the terminal. Double-click a divider to restore its default size. With the keyboard, Tab to a divider, then use the arrow keys (Home / End for the minimum / maximum) and Enter to reset. Sizes are remembered. The window cannot be made smaller than 1024 × 640.
+
+**Keyboard** — the sidebar is a single Tab stop: move with ↑ / ↓, ← to the section header, Enter to activate a row (checkout, open…). Shift+F10 or the Menu key opens the context menu of the focused sidebar row, selected commit or file. Dialogs keep the focus inside until closed, then give it back.
 
 Gitsu refreshes its views after every action, when the window regains focus, and checks the active repository's status every 5 seconds while the window is focused, so changes made in another tool show up on their own.
 
 ## Opening and cloning repositories
 
+**Welcome screen**
+
+When no repository is open (first start, or after closing every tab), the center shows the welcome screen: **Open repository…**, **Clone repository…**, up to six **Recent** repositories (click one to open it), a reminder that you can drop a folder on the window, and a collapsible list of keyboard shortcuts.
+
 **Open an existing repository**
 
-1. Click **Open Repository…** (empty window), **+** in the tab bar, **Open Repo** in the sidebar, or press **Mod+O**.
+1. Click **Open repository…** (welcome screen, sidebar footer or the folder button at the right of the toolbar), **+** in the tab bar, or press **Mod+O**. The **Open repository** dialog opens.
 2. In the **Open** tab, either:
    - click **Browse…** and choose the repository folder,
    - type in the filter box to find a **Recent** repository and click it (or press Enter),
@@ -57,19 +66,21 @@ A recent entry that can no longer be opened shows an error with **Remove from re
 
 **Clone**
 
-1. Open the repository picker and switch to the **Clone** tab.
+1. Click **Clone repository…** on the welcome screen, or open the **Open repository** dialog and switch to the **Clone** tab.
 2. Enter the **Repository URL** (`https://…` or `git@host:owner/repo.git`).
 3. Under **Clone into folder**, choose the parent folder (**Browse…**). The hint shows the final path: `<parent>/<repository name>`. The destination must not exist or must be empty.
 4. Click **Clone**. The new repository opens in a tab when done. Authentication follows the rules in [Troubleshooting › Authentication](#authentication-failures).
 
-There is no progress bar or cancel button for a clone yet. Creating a new (empty) repository is not supported yet; use `git init` and open the folder.
+A clone shows a spinner while it runs; there is no progress bar or cancel button for a clone yet. Creating a new (empty) repository is not supported yet; use `git init` and open the folder.
 
 ## Tabs
 
-- Each open repository has a tab showing its name, its current branch and a dot that is highlighted when the working tree has uncommitted changes. Hover a tab for its full path.
-- Click a tab to switch. Close a tab with its **×** or a middle-click.
+- Each open repository has a tab showing its name, its current branch and a dot that is highlighted when the working tree has uncommitted changes. Hover a tab for its full path, branch and number of changed files.
+- Click a tab to switch. Close a tab with its **×**, a middle-click, or **Delete** when the tab has keyboard focus.
+- When the tabs do not fit, a chevron next to them lists every open repository.
 - When two repositories have the same folder name, the tab shows a short hint to tell them apart.
-- Open tabs and the active tab are restored at the next start. A tab whose folder is gone (deleted, unmounted drive) stays in place and works again once the folder is back.
+- Open tabs and the active tab are restored at the next start; a tab you closed stays closed.
+- A tab whose folder is gone (deleted, moved, unmounted drive) stays in place and shows **Folder not found** with **Locate…** (pick the folder's new location; the stale tab is replaced) and **Remove** (close the tab). It works again on its own once the folder is back.
 
 ## The commit graph
 
@@ -95,7 +106,7 @@ The graph lists up to the 5,000 most recent commits of the repository with these
 
 **Search**
 
-Type in **Search message, author, SHA or ref…**. Matching is a case-insensitive substring match on the full message, author name and e-mail, ref names, and a prefix match on the SHA. Non-matching rows are dimmed rather than hidden. The counter shows `position / count`; press **Enter** / **Shift+Enter** or the arrows to move between matches, **Esc** to clear. Search covers the commits loaded in the graph.
+Type in **Search message, author, SHA or ref…**. Matching is a case-insensitive substring match on the full message, author name and e-mail, ref names, and a prefix match on the SHA. Non-matching rows are dimmed rather than hidden. The counter shows `position / count`; press **Enter** / **Shift+Enter** or the arrows to move between matches, **Esc** to clear. Search covers the commits loaded in the graph. The **Search history** button at the right of the box opens the keyword search described in [Search history](#search-history).
 
 **Ref pills**
 
@@ -112,11 +123,15 @@ Hover a row for quick buttons: **Pick** (cherry-pick onto the current branch) an
 - **Cherry-pick commit**, **Revert commit…**
 - **Reset current branch here (soft)…**, **(mixed)…**, **(hard)…**
 
-**Commit details** shows the full message, author, dates, parents and changed files. For GitHub remotes with a connected account, it also shows the commit's CI status.
+With the graph focused, **Shift+F10** or the Menu key opens this menu for the selected commit.
+
+**Commit details** shows the full message, author, date, parents and changed files (renamed files appear once, as a rename). When the `origin` remote (or the first remote when there is no `origin`) is on github.com, gitlab.com or bitbucket.org and an account is connected for that host, it also shows the commit's CI status.
 
 **Blame** — when a committed file is shown in the diff panel, click **Blame** to annotate each line with its last commit (inline mode only).
 
-**Drag and drop** — drag a commit onto another commit or onto the current branch in the sidebar to get a radial menu with **Cherry-pick** and **Reset here** / **Reset branch** (mixed reset). **Reorder** is listed but not implemented yet.
+**View file** — when a committed file is shown in the diff panel, **View file** opens the whole file as it is in that commit, read-only, with a **Copy** button.
+
+**Drag and drop** — drag a commit onto another commit, or onto the current branch in the sidebar, to get a radial menu with **Cherry-pick** and **Reset here** / **Reset branch** (mixed reset). Drag a branch onto another branch in the sidebar for **Merge**, **Rebase** and **Compare**; **Compare** opens a read-only diff of what the dragged branch changes relative to the target.
 
 ## Staging changes
 
@@ -132,25 +147,30 @@ Each row shows a status badge (added, modified, deleted, renamed, untracked, con
 
 - Tick a file's checkbox to stage or unstage it, or drag it between **STAGED** and **UNSTAGED**.
 - **Stage all** and **Unstage all** act on every file.
-- Right-click a file for **Show diff**, **Stage file** / **Unstage file**, **Resolve conflicts…**, **Discard changes…** and **Copy path**.
+- Right-click a file (or press Shift+F10 on it) for **Show diff**, **Stage file** / **Unstage file**, **Resolve conflicts…**, **Discard changes…** / **Delete file…** (unstaged) or **Discard all changes…** (staged), and **Copy path**.
 
 **Hunks and lines**
 
-1. Click an unstaged file to open its diff.
-2. Click **Stage hunk** in a hunk header to stage that hunk, or
-3. Click individual changed lines (Shift-click for a range) and press **Stage N lines**. **Clear** drops the selection.
+1. Click a file to open its diff.
+2. On the unstaged side, click **Stage hunk** in a hunk header to stage that hunk; on the staged side, the button is **Unstage hunk**.
+3. Or click individual changed lines (Shift-click for a range) and press **Stage N lines** / **Unstage N lines**. **Clear** drops the selection.
 
-Partial staging is available from the unstaged side of a tracked text file. Untracked and binary files are staged as a whole. To unstage part of a file, unstage the whole file and stage the parts you want again; unstaging single hunks or lines from the UI is not available yet. If a line selection cannot be applied exactly (an unselected line would be included), Gitsu warns you instead of staging something else.
+Partial staging works on tracked text files; selecting lines needs the **Inline** layout. Untracked and binary files are staged as a whole. Unstaging hunks or lines needs Gitsu to know the staged and unstaged changes of the file separately; when it cannot, the diff shows the combined changes against HEAD with a notice, and hunk and line staging are disabled for that file. If a line selection cannot be applied exactly (an unselected line would be included), Gitsu warns you instead of staging something else.
 
 **Diff viewer**
 
 - **Inline** / **Split** switch the layout.
 - A diff with more than 3,000 lines is hidden until you click **Show anyway**. Binary files show "Binary file — no text diff available."
-- In the diff toolbar: **Stage file**, **Unstage file**, **Discard**.
+- In the diff toolbar: **Discard** (or **Delete** for an untracked file) and **Stage file** on the unstaged side; **Discard** and **Unstage file** on the staged side.
 
 **Discarding**
 
-**Discard** (diff toolbar), the trash button on a row, **Discard changes…** (context menu) and **Discard all** (UNSTAGED header) restore tracked files to their staged version after a confirmation. This cannot be undone. Untracked files are never deleted by Gitsu; remove them from your file manager or the terminal.
+Every discard asks for confirmation and cannot be undone.
+
+- On the unstaged side, **Discard** (diff toolbar), the trash button on a row and **Discard changes…** (context menu) drop the unstaged changes of a tracked file; its staged changes are kept.
+- On the staged side, **Discard** and **Discard all changes…** put the file back to its last committed state, dropping both staged and unstaged changes.
+- For an untracked file, **Delete** / **Delete file…** deletes it from disk.
+- **Discard all** (UNSTAGED header) drops the unstaged changes of every tracked file; untracked files are kept.
 
 ## Committing
 
@@ -162,9 +182,11 @@ The composer sits under the file lists.
    - **Commit N files** — commits the staged files;
    - **Stage all & commit (N)** — nothing is staged, so all changed files (including untracked ones) are staged first;
    - **Amend last commit** — see below.
-   Tick **push after** to push right after the commit (the first push of a branch sets its upstream).
+   Tick **push after** to push right after the commit (the first push of a branch sets its upstream); the label then ends with **& push**.
 
-**Amend** — click the amend button next to the commit button. If the subject is empty, the last commit's message is loaded for editing. Staged changes are added to the amended commit; the original author is kept. Click again to cancel. Do not amend a commit you have already pushed unless you intend to force-push (force push is not available from the UI).
+The draft message is kept per repository, so switching tabs does not lose it.
+
+**Amend** — click the amend button next to the commit button. If the subject is empty, the last commit's message is loaded for editing. Staged changes are added to the amended commit; the original author is kept. Click again to cancel. Amending a commit you have already pushed means you will have to force-push it (**Force push…**, see [Branches and remotes](#branches-and-remotes)).
 
 **AI suggestion** — **Suggest with AI** writes a message from the staged diff in the selected template; it becomes **↻ Regenerate** once a subject exists. The chip at the top right shows the configured provider; click it to open the AI settings. See [AI features](#ai-features).
 
@@ -174,15 +196,19 @@ The composer sits under the file lists.
 
 ## Branches and remotes
 
+**Switch branch**
+
+Click the branch pill at the left of the toolbar (or focus it and press ↓). Type to filter, move with ↑ / ↓ and press **Enter**, or click a branch. Local branches come first, then remote ones; picking a remote branch checks out its local branch when one exists, otherwise creates a local tracking branch. **New branch…** at the top opens the new branch dialog.
+
 **Create a branch**
 
-- **New branch** in the toolbar, the branch pill, **+** next to **Local**, or **Mod+B**.
+- **New branch** in the toolbar, **New branch…** in the branch switcher, **+** next to **Local**, or **Mod+B**.
 - Enter the **Branch name**, choose **Start from**: **Current branch** or **Selected commit** (when a commit is selected), and keep **Check out the new branch** ticked to switch to it. Click **Create & checkout** / **Create branch**.
 - From the graph: **Branch** quick action or **Create branch here…**; from the sidebar: **Create branch from here…** on a branch or **Create branch from tag…** on a tag.
 
 **Check out**
 
-- Double-click a branch in **Local**, or use **Checkout …** in its context menu.
+- Pick it in the branch switcher, double-click it in **Local** (or press Enter on it), or use **Checkout …** in its context menu.
 - Double-click a remote branch (or **Checkout as local branch …**) to create a local branch tracking it; if the local branch already exists, it is checked out.
 - Checking out a tag or a commit puts you in detached HEAD.
 - Checkout never overwrites uncommitted changes: if a file would be overwritten, Gitsu refuses and lists the files (see [Troubleshooting](#your-local-changes-would-be-overwritten)).
@@ -201,13 +227,20 @@ The composer sits under the file lists.
 | **Pull** | Mod+Shift+L | Fetches the current branch's upstream remote, then fast-forwards or merges the upstream branch |
 | **Push** | Mod+Shift+U | Pushes the current branch to its upstream (or to `origin` under the same name) |
 
-- Only one of these runs at a time; the button shows a spinner meanwhile.
+The chevron next to **Push** opens more options:
+
+- **Pull (rebase)** — fetches, then replays your local commits on top of the upstream branch instead of creating a merge commit.
+- **Force push…** — after a confirmation, overwrites the remote branch with your local history. It is a force push *with lease*: it is refused if the remote branch has commits you have not fetched.
+
+Notes:
+
+- Only one operation runs per repository at a time; the button shows a spinner meanwhile. While a fetch, pull or push runs, the chevron becomes **Cancel**, which stops it.
 - After fetch/pull, a toast summarizes "N commits ahead · M behind" or "Up to date".
 - If the branch has no upstream, **Push** asks **Publish branch?** — **Push & set upstream** pushes it and tracks the remote branch. **Push to … (set upstream)** in the sidebar context menu does the same.
-- Pull with a merge that conflicts stops and opens the conflict resolver. Pull always merges; pull with rebase is not available from the UI.
-- Server rejections (non-fast-forward, protected branch…) are shown as errors. Force push is not available from the UI.
+- A pull that conflicts (merge or rebase) stops and opens the conflict resolver.
+- Server rejections (non-fast-forward, protected branch…) are shown as errors.
 - **Auto-fetch** runs every 600 seconds by default (Settings › General). A failure is reported once per repository, not at every interval.
-- The status bar shows ↑ commits to push, ↓ commits to pull and the time of the last fetch.
+- The status bar shows ↑ commits to push, ↓ commits to pull and the time of the last fetch. Click ↑ to push or ↓ to pull.
 
 Adding, renaming or removing remotes is not available yet; use `git remote` in the terminal.
 
@@ -215,9 +248,9 @@ Adding, renaming or removing remotes is not available yet; use `git remote` in t
 
 **Merge**
 
-1. Click **Merge** in the toolbar.
-2. Pick **From branch** (local or remote), check **Into (current branch)**, optionally set **Commit message (optional)**.
-3. Click **Merge**. Gitsu fast-forwards when possible, otherwise creates a merge commit.
+1. Click **Merge** in the toolbar. The **Merge branch** dialog opens.
+2. Pick **From branch** (local or remote); **Into** shows the current branch. The dialog previews the result, e.g. "3 commits to bring in · fast-forward (no merge commit)", "… · creates a merge commit", or that the branch is already merged. The preview is computed from the most recent commits and is left out for very long histories.
+3. Optionally set **Commit message (optional)** (disabled for a fast-forward, which creates no commit) and click **Merge**. Gitsu fast-forwards when possible, otherwise creates a merge commit.
 
 You can also right-click a branch and choose **Merge X into Y**, or drag a branch onto the current branch in the sidebar and choose **Merge**.
 
@@ -227,7 +260,7 @@ Gitsu refuses to start a merge that would touch files with uncommitted changes, 
 
 When a merge, pull, cherry-pick, revert, rebase or stash apply stops on conflicts, the resolver opens (also reachable via **Resolve conflicts** in the toolbar, the banner, or **Resolve…** in the staging panel).
 
-1. Select a conflicted file on the left. The three panes show **Ours** (current branch), **Base** (common ancestor) and **Theirs** (incoming).
+1. Select a conflicted file on the left. The three panes show **Ours** (current branch, named in the pane header), **Base** (common ancestor) and **Theirs** (incoming).
 2. Choose a resolution:
    - **Ours** — keep the current branch version;
    - **Theirs** — take the incoming version;
@@ -238,9 +271,9 @@ When a merge, pull, cherry-pick, revert, rebase or stash apply stops on conflict
    - merge / cherry-pick / revert: **Commit merge** (or **Commit cherry-pick** / **Commit revert**), with an optional message — leave it empty for Git's default;
    - rebase: **Continue rebase** applies the remaining commits (it may stop again on the next conflict).
 
-**Abort** (in the resolver or the banner) restores the branch to its state before the operation. Unrelated local changes are kept. During a rebase, cherry-pick or revert, **Skip commit** drops the commit being applied and continues with the next one.
+**Abort merge** / **Abort rebase** / … in the resolver, or **Abort** in the banner, restores the branch to its state before the operation. Unrelated local changes are kept. During a rebase, cherry-pick or revert, **Skip commit** drops the commit being applied and continues with the next one.
 
-The banner under the toolbar reminds you of the unfinished operation ("Merge in progress · 2 conflicted files") with **Resolve conflicts** / **Commit** / **Continue** and **Abort**.
+The banner under the toolbar reminds you of the unfinished operation ("Merge in progress · 2 conflicted files") with **Resolve conflicts** / **Commit** / **Continue**, **Skip commit** (rebase, cherry-pick, revert) and **Abort**.
 
 ## Rebasing
 
@@ -258,7 +291,7 @@ Right-click a branch (local or remote) and choose **Rebase <current> onto <branc
    - keyboard: **↑ / ↓** move the focus, **Alt+↑ / Alt+↓** move the commit, **P R S F D** set the action.
    The first commit cannot be squashed or fixed up.
 4. **Preview →** shows the resulting commits, dropped commits and squashed commits.
-5. **Apply Rebase** rewrites the branch.
+5. **Apply rebase** rewrites the branch. **Back** returns to the previous step.
 
 Limitations:
 - The `edit` action (stop to amend a commit) is not supported.
@@ -279,9 +312,9 @@ Limitations:
 | mixed | moved | reset | kept |
 | hard | moved | reset | **reset — uncommitted changes are lost** |
 
-**Undo** — **Undo last operation** (Mod+Z outside text fields) reverts the last HEAD movement recorded in the reflog, after a confirmation showing what will be undone:
+**Undo** — the Undo button (second in the toolbar) or **Mod+Z** outside text fields reverts the last HEAD movement recorded in the reflog. Hover the button to see what it would undo; it is disabled, with the reason in its tooltip, when nothing can be undone. A confirmation shows the operation, the plan and the target commit before anything changes:
 
-- a checkout → switch back to the previous branch;
+- a checkout → switch back to the previous branch (or the previous commit, detached);
 - a commit (including amend and merge commits) → soft reset, so its changes stay staged;
 - anything else (merge, pull, reset…) → mixed reset, so file changes stay in the working tree.
 
@@ -296,7 +329,7 @@ Undo refuses when the commit to drop is already pushed (revert it instead), when
 
 ## Tags
 
-- **Create**: **Tag** in the toolbar, **+** next to **Tags**, or **Create tag here…** on a commit. Enter **Tag name** and **Commit (SHA, branch or HEAD)**. Tick **Annotated tag (with message)** to add a message. Tick **Push tags to <remote>** to push right away.
+- **Create**: **New tag** in the toolbar or **+** next to **Tags** opens the **New tag** dialog. Enter **Tag name** and **Commit (SHA, branch or HEAD)**. Tick **Annotated tag (with message)** to add a message. **Release notes** writes that message with AI from the commits since the previous tag (or since the first commit when there is none) and ticks **Annotated tag**; review the text before creating the tag (see [AI features](#ai-features)). Tick **Push tags to <remote>** to push right away (this pushes all local tags). **Create tag here…** on a commit creates a lightweight tag directly.
 - **Push**: **Push <tag> to <remote>** in a tag's context menu pushes that tag; the **↑** button next to **Tags** or **Push all tags to <remote>** pushes every local tag.
 - **Delete**: **Delete…** deletes the local tag only; it stays on remotes it was pushed to. **Delete on <remote>…** deletes the tag on the remote and keeps the local one.
 - **Checkout <tag> (detached)**, **Create branch from tag…**, **Show commit**, **Copy tag name** are in the context menu.
@@ -308,7 +341,7 @@ Remote actions use `origin`, or the first remote when there is no `origin`.
 Find the commit that introduced a bug by binary search.
 
 1. Commit or stash your changes (bisect needs a clean working tree).
-2. Click **Bisect** in the toolbar. Enter a **Known-good commit** and a **Known-bad commit** (SHA, branch or tag; the bad one defaults to HEAD). The good commit must be an ancestor of the bad one. Click **Start bisect**.
+2. Click **Bisect** in the toolbar (dialog **Git bisect**). Enter a **Known-good commit** and a **Known-bad commit** (SHA, branch or tag; the bad one defaults to HEAD). The good commit must be an ancestor of the bad one. Click **Start bisect**.
 3. Gitsu checks out a commit in the middle. Test it, then click **Good**, **Bad**, or **Skip** (cannot be tested) in the **Bisecting** banner. The banner shows progress and the commit being tested.
 4. When the culprit is found, the banner shows **First bad commit** with **Show commit**; **Dismiss** hides it. If skipped commits leave several candidates, the bisect ends with a warning instead of a single culprit.
 5. **Abort** ends the bisect and returns to the branch you were on.
@@ -319,7 +352,7 @@ A bisect survives an app restart. Running a test script automatically (`git bise
 
 Requires the Git command line on `PATH`.
 
-- **Add**: **+** next to **Worktrees** (or **+ Add worktree…**) opens the **Worktrees** dialog. Click **New worktree**, choose **New branch** (type a name) or **Existing branch** (pick one not checked out elsewhere), set the **Folder** (**Browse…**), then **Create worktree**.
+- **Add**: **+** next to **Worktrees** (or **+ Add worktree…** when there is none yet) opens the **Worktrees** dialog. Click **New worktree**, choose **New branch** (type a name) or **Existing branch** (pick one not checked out elsewhere), set the **Folder** (**Browse…**), then **Create worktree**.
 - **Open**: double-click a worktree in the sidebar or **Open in new tab**.
 - **Remove**: **Remove…** in the sidebar menu, or **Remove** in the dialog. The worktree folder is deleted; the branch is kept. If it has uncommitted or untracked files, Gitsu asks again before a **Force remove**. Locked worktrees cannot be removed from the sidebar.
 - **Prune** removes administrative data for worktrees whose folder no longer exists.
@@ -336,7 +369,7 @@ Init, update and sync use the Git command line. Adding and removing submodules a
 
 ## Terminal
 
-- Toggle with **Terminal** in the toolbar, **terminal** in the status bar, or **Mod+`**.
+- Toggle with **Terminal** in the toolbar, **Terminal** in the status bar, or **Mod+`**. Resize it by dragging the divider above it.
 - The shell starts in the active repository's folder. Switching tabs restarts it in the new repository.
 - Default shell: PowerShell 7 (`pwsh`), then Windows PowerShell, then `%COMSPEC%` on Windows; `$SHELL`, then `bash`, then `/bin/sh` elsewhere. Choose another one in Settings › General › **Terminal shell** (applies to newly opened terminals).
 - **Esc** goes to the shell while the terminal has focus.
@@ -345,9 +378,9 @@ Init, update and sync use the Git command line. Adding and removing submodules a
 
 Works for repositories with a remote on `github.com`, `gitlab.com` or `bitbucket.org` (the `origin` remote is preferred). Self-hosted instances are not supported.
 
-1. Connect your account: Settings › **Accounts**, paste a personal access token in the provider row and click **Connect**. The button next to it opens the provider's token page. The token is verified, then stored in the OS credential store; **Disconnect**/logout removes it. The same token is used for HTTPS fetch/push to that host.
-2. Open the panel with **Pull Requests** in the toolbar. It lists open pull/merge requests; click one to open it in your browser. **↻** refreshes.
-3. **New** opens the form: **Title**, **From (head)** (defaults to the current branch), **Into (base)** (defaults to `main`), **Description**. Click **Create pull request**. Push the head branch first.
+1. Connect your account: Settings › **Accounts**, paste a personal access token in the provider row and click **Connect**. **Get token ↗** opens the provider's token page. The token is verified, then stored in the OS credential store; **Logout** removes it. The same token is used for HTTPS fetch/push to that host.
+2. Open the panel with **Pull requests** in the toolbar. It lists open pull/merge requests; click one to open it in your browser. **↻** refreshes.
+3. **New** opens the form: **Title**, **From (head)** (defaults to the current branch), **Into (base)** (defaults to the branch `origin/HEAD` points to, else Settings › Git › **Default base branch**, else `main` or `master`), **Description**. **Generate description** writes a description with AI from the commits between base and head (and fills an empty title when the AI proposes one); see [AI features](#ai-features). Click **Create pull request**. Push the head branch first.
 
 The sidebar **Pull requests** section shows the first open pull requests with **View all →**, or **Connect account…** when no token is stored.
 
@@ -364,25 +397,31 @@ Token notes: GitHub needs access to the repository (classic tokens: the `repo` s
 5. **Commit message template** — the default template for suggestions.
 6. **Test connection**, then **Save**.
 
-**Suggest a commit message** — stage your changes and click **Suggest with AI** in the composer. Gitsu sends the staged diff (truncated to about 6,000 bytes) and the subjects of the 5 most recent commits to the configured provider. Identical requests within an hour are answered from an in-memory cache.
+Gitsu contacts the AI provider only when you click one of the buttons below. Identical requests within an hour are answered from an in-memory cache, and requests are rate-limited.
 
-**Ask AI / Semantic Search** — **Ask AI** (Mod+P) opens **Semantic Search**. Despite the name, this search is local and does not call any AI provider: it scores the subjects of the 300 most recent commits by keyword overlap and returns up to 20 results with the matched keywords. It does not understand dates or authors in the question. Click a result to select the commit in the graph.
+**Suggest a commit message** — stage your changes and click **Suggest with AI** in the composer. Gitsu sends the staged diff (truncated to about 6,000 bytes) and the subjects of the 5 most recent commits to the configured provider.
+
+**Pull request description** — **Generate description** in the new pull request form sends the subjects of the commits between base and head and the diffs of up to 5 of those commits (truncated to about 4,000 bytes). A first `# Title` line in the answer fills the title if it is empty.
+
+**Tag release notes** — **Release notes** in the **New tag** dialog sends the full messages of the commits since the previous tag (truncated to about 8,000 bytes) and puts the result in the annotated tag message.
+
+## Search history
+
+**Search history** (toolbar, the button in the graph search bar, or **Mod+P**) ranks the subjects of the 300 most recent commits by keyword overlap and returns up to 20 results with the matched keywords. It runs locally and does not call any AI provider. It does not understand dates or authors in the query. Suggested keywords are taken from the repository's own recent commit subjects. Click a result to select the commit in the graph.
 
 ## Settings
 
-Open with the gear icon or **Mod+,**. Changes are saved immediately; **Done** closes the dialog.
+Open with the gear icon (title bar or sidebar footer) or **Mod+,**. Changes are saved immediately; **Done** closes the dialog. **Reset to defaults** (after a confirmation) restores theme, density, identity, auto-fetch, terminal and confirmation preferences; accounts, AI keys and Git profiles are kept.
 
 | Tab | Settings |
 |-----|----------|
 | **Appearance** | Theme: **Dark**, **Light**, **System** (follows the OS live). Density: **compact**, **regular**, **comfy** |
 | **General** | **Auto-fetch interval (seconds)** — minimum 30, 0 disables. **Ask for confirmation before destructive operations** (delete branch/tag, drop stash…). **Terminal shell** |
-| **Git** | **Author name** / **Author email** — fallback identity when the repository's Git config has none. **Sign commits with GPG** — sign commits made from the composer (uses your Git signing configuration). **Default branch for new repositories** is stored but not used yet (Gitsu cannot create repositories) |
-| **AI** | **Configure AI provider…** |
-| **Accounts** | GitHub / GitLab / Bitbucket tokens; **Git Profiles** — **+ New** saves a name, e-mail and optional signing key; **Apply** writes `user.name`, `user.email`, `commit.gpgsign` (and `user.signingkey`) to the active repository's local Git config (requires Git on `PATH`) |
+| **Git** | **Author name** / **Author email** — fallback identity when the repository's Git config has none. **Default base branch** — proposed as the pull request base when the remote does not advertise its default branch. **Sign commits with GPG** — sign commits made from the composer (uses your Git signing configuration) |
+| **AI** | **Configure AI provider…** (used for commit messages, pull request descriptions and tag release notes) |
+| **Accounts** | GitHub / GitLab / Bitbucket tokens; **Git profiles** (shown when a repository is open) — **+ New** saves a name, e-mail and optional signing key; **Apply** writes `user.name`, `user.email`, `commit.gpgsign` (and `user.signingkey`) to the active repository's local Git config (requires Git on `PATH`) |
 | **Shortcuts** | Read-only list of keyboard shortcuts |
 | **About** | Version |
-
-On first start without any repository, a short welcome tour is shown.
 
 ## Troubleshooting
 
@@ -433,13 +472,14 @@ Set `user.name` and `user.email` (`git config --global user.name "…"`) or fill
 
 - *"AI not configured"* / *"No API key saved"* — open Settings › AI and save a provider and key.
 - *"No staged changes"* — suggestions are based on staged changes only.
+- *"No commits in range"* (pull request description, release notes) — base and head point to the same history; check the branches or the tag target.
 - *"Plain http:// is only allowed for a local server"* — use `https://` for remote endpoints.
 - *"Please wait …ms"* — requests are rate-limited to one every 500 ms.
 - Ollama: make sure the server runs (`ollama serve`) and the model is pulled (`ollama pull <model>`).
 
 ### A tab shows a missing repository
 
-The folder was moved, deleted or is on an unplugged drive. Reconnect the drive, or close the tab and open the repository from its new location.
+The tab shows **Folder not found**: the folder was moved, deleted or is on an unplugged drive. Reconnect the drive (the tab works again on its own), click **Locate…** to pick the repository's new folder, or **Remove** to close the tab.
 
 ### Pull requests do not load
 

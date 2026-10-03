@@ -8,15 +8,13 @@ Gitsu is a free, open-source (MIT) desktop Git client for Windows, macOS and Lin
 
 > **Status: early, pre-1.0.** Gitsu is usable day to day but young. Expect rough edges and breaking changes between minor versions. Keep backups of work you cannot afford to lose, and please [report bugs](https://github.com/jrmy-dev/gitsu/issues). The exact state of every feature — including what is partial or missing — is tracked in [FEATURES.md](./FEATURES.md).
 
-![Commit graph, dark theme](docs/assets/graph-dark.png)
+![Gitsu: commit graph, diff panel and changes panel, dark theme](docs/assets/graph-dark.png)
 
-<details>
-<summary>More screenshots</summary>
+| Light theme | Conflict resolver |
+|:-:|:-:|
+| ![Commit graph, light theme](docs/assets/graph-light.png) | ![Conflict resolver during a merge](docs/assets/conflicts.png) |
 
-![Commit graph, light theme](docs/assets/graph-light.png)
-![Conflict resolver](docs/assets/conflicts.png)
-
-</details>
+The screenshots are captured from the real app on a generated fixture repository (`pnpm screenshots`, see [DEVELOPMENT.md](./docs/DEVELOPMENT.md#screenshots--pnpm-screenshots)).
 
 ## Features
 
@@ -24,13 +22,15 @@ Gitsu is a free, open-source (MIT) desktop Git client for Windows, macOS and Lin
 - Lane-based commit graph with the checked-out branch pinned to the left, merge and fork curves, branch/tag/stash pills and a WIP row for uncommitted changes
 - Scopes: All, Local (hides remote-only commits), Current (only what HEAD can reach)
 - Search by message, author, e-mail, SHA prefix or ref name; non-matching rows are dimmed and Enter / Shift+Enter jump between matches
-- Keyboard navigation, commit details, per-line blame on committed files
+- Keyboard navigation, commit details, per-line blame and a read-only **View file** of any file at a commit
+- Drag a branch onto another to merge, rebase or compare them
 
 **Working tree and staging**
 - Staged, unstaged, untracked and conflicted files with status badges
 - Stage or unstage whole files (checkbox, drag and drop, Stage all / Unstage all)
-- Stage a single hunk or a selection of lines from the diff viewer
-- Discard changes with confirmation; inline and split diff views
+- Stage a single hunk or a selection of lines from the diff viewer, and unstage them the same way from the staged side
+- Discard changes (unstaged only, or staged and unstaged) and delete untracked files, always after a confirmation; inline and split diff views
+- Renamed files are shown as one rename, not as an addition plus a deletion
 
 **Commit composer**
 - Conventional Commits, Gitmoji or free-form templates with a 72-character ruler
@@ -38,18 +38,19 @@ Gitsu is a free, open-source (MIT) desktop Git client for Windows, macOS and Lin
 - Optional AI-suggested message from the staged diff
 
 **Branches, tags and remotes**
+- Filterable branch switcher on the toolbar branch pill
 - Create, check out (remote branches get a local tracking branch), rename, delete (with a force prompt for unmerged branches), delete on the remote
-- Fetch, pull, push; first push offers to publish the branch and set its upstream; periodic auto-fetch
+- Fetch, pull (merge or rebase), push and force push with lease; a running fetch, pull or push can be cancelled; first push offers to publish the branch and set its upstream; periodic auto-fetch
 - Lightweight and annotated tags; push one or all tags; delete locally or on the remote
 
 **Merge, rebase and history rewriting**
-- Merge local or remote branches (fast-forward when possible)
+- Merge local or remote branches (fast-forward when possible); the dialog previews how many commits come in and whether a merge commit is created
 - Rebase the current branch onto another, with continue, skip and abort
 - Interactive rebase: reorder, pick, reword, squash, fixup, drop
-- Cherry-pick, revert, soft/mixed/hard reset, and Undo of the last operation based on the reflog
+- Cherry-pick, revert, soft/mixed/hard reset, and Undo of the last operation based on the reflog (the confirmation states what will be undone; commits already pushed are never undone)
 - Every operation refuses to overwrite uncommitted work and names the blocking files instead
 
-**Conflict resolver** — per-file Ours / Theirs / Both / Edit with a three-pane view (ours, base, theirs); completes the merge, cherry-pick or revert, or continues the rebase. A banner stays visible while an operation is in progress.
+**Conflict resolver** — per-file Ours / Theirs / Both / Edit with a three-pane view (ours, base, theirs), or keep the file as you fixed it on disk; completes the merge, cherry-pick or revert, continues the rebase, or skips the commit being applied. A banner stays visible while an operation is in progress.
 
 **Stash** — create (with message, keep index, include untracked), apply, pop, drop; stashes are drawn in the graph.
 
@@ -59,11 +60,15 @@ Gitsu is a free, open-source (MIT) desktop Git client for Windows, macOS and Lin
 
 **Integrated terminal** — a real PTY shell that starts in the active repository and follows the app theme.
 
-**Pull requests** — list open pull/merge requests and create new ones for GitHub, GitLab and Bitbucket remotes (github.com, gitlab.com and bitbucket.org only).
+**Pull requests** — list open pull/merge requests and create new ones for GitHub, GitLab and Bitbucket remotes (github.com, gitlab.com and bitbucket.org only); a commit's CI status in its details.
 
-**AI assistant (optional)** — commit message suggestions with OpenRouter, Anthropic, OpenAI or a local Ollama server. Nothing is sent until you click.
+**AI assistant (optional)** — commit message suggestions, pull request descriptions and tag release notes with OpenRouter, Anthropic, OpenAI or a local Ollama server. Nothing is sent until you click.
 
-**Multi-repository tabs** — open several repositories at once; tabs are restored on startup and show a dirty indicator.
+**Search history** — ranks recent commit messages by keywords, locally (no AI involved).
+
+**Multi-repository tabs** — open several repositories at once; open tabs are restored on startup (a closed tab stays closed) and show a dirty indicator; a tab whose folder disappeared offers **Locate…** and **Remove**.
+
+**Layout** — a welcome screen with open, clone and recent repositories; resizable sidebar, changes panel, graph/diff split and terminal (mouse or keyboard, sizes remembered).
 
 **Themes and density** — Dark, Light or System theme; compact, regular or comfy row density.
 
@@ -118,11 +123,11 @@ More in [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
 
 ## Quick start
 
-1. Launch Gitsu and click **Open Repository…** (or press Ctrl+O / ⌘O). Browse to a folder, paste a path, pick a recent repository, switch to the **Clone** tab, or simply drop a folder on the window.
+1. Launch Gitsu. The welcome screen offers **Open repository…** (Ctrl+O / ⌘O), **Clone repository…** and your recent repositories; you can also drop a folder anywhere on the window. In the **Open repository** dialog, browse to a folder, paste a path or pick a recent repository.
 2. The graph shows the history. Click a commit to see its files and diff; double-click (or Enter) for details.
 3. Edit files. Changes appear in the right panel: tick a file to stage it, or select it and stage individual hunks or lines from the diff.
 4. Write a message in the composer and press **Commit** (Ctrl+Enter / ⌘Enter). Tick **push after** to push in the same step.
-5. Use the toolbar for Fetch, Pull, Push, New branch, Merge, Interactive rebase, Cherry-pick, Stash, Tag, Bisect and the conflict resolver.
+5. Click the branch pill at the left of the toolbar to switch branches. The toolbar also holds Undo, Fetch, Pull, Push (the chevron next to Push offers **Pull (rebase)** and **Force push…**), New branch, Merge, Interactive rebase, Cherry-pick, Stash, New tag, Bisect, the conflict resolver, and on the right Search history, Pull requests, Terminal and Open repository….
 
 The [User Guide](./docs/USER_GUIDE.md) covers every feature.
 
@@ -139,12 +144,12 @@ The [User Guide](./docs/USER_GUIDE.md) covers every feature.
 | Undo last operation | Ctrl+Z | ⌘Z | no |
 | Toggle terminal | Ctrl+` | ⌘` | yes |
 | Open repository | Ctrl+O | ⌘O | yes |
-| Search / Ask AI | Ctrl+P | ⌘P | yes |
+| Search history | Ctrl+P | ⌘P | yes |
 | Settings | Ctrl+, | ⌘, | yes |
 | Commit (in the composer) | Ctrl+Enter | ⌘Enter | — |
 | Close dialog / panel | Esc | Esc | — |
 
-While a dialog is open, only the terminal shortcut is active. In the commit graph: ↑/↓, Page Up/Page Down, Home/End move the selection, Enter opens commit details, Esc clears the selection. In the search box, Enter / Shift+Enter jump to the next / previous match. Key bindings cannot be customized yet.
+While a dialog is open, only the terminal shortcut is active. In the commit graph: ↑/↓, Page Up/Page Down, Home/End move the selection, Enter opens commit details, Esc clears the selection. In the search box, Enter / Shift+Enter jump to the next / previous match. Shift+F10 (or the Menu key) opens the context menu of the selected commit, sidebar row or file. A focused panel divider resizes with the arrow keys; Enter resets it. Key bindings cannot be customized yet.
 
 ## Configuration
 
@@ -181,8 +186,13 @@ Gitsu never prompts for passwords or passphrases: use an agent for encrypted key
 
 - **Local-first.** Git operations run on your machine. There is no telemetry, analytics or account.
 - **Network access** happens only for Git remotes (fetch/pull/push/clone, auto-fetch every 10 minutes by default — set 0 to disable), the hosting provider APIs when you connect an account or open the pull request views, and your AI provider.
-- **AI only when you click.** Gitsu calls the AI provider only when you press **Suggest with AI** (or Regenerate) in the composer. It sends the staged diff (truncated to about 6,000 bytes) and the subjects of the last 5 commits. "Ask AI" search runs locally and sends nothing. With Ollama nothing leaves your machine.
-- Suggestions are cached in memory for an hour and requests are rate-limited.
+- **AI only when you click.** Gitsu calls the AI provider only when you press one of these buttons:
+  - **Suggest with AI** (or **↻ Regenerate**) in the commit composer — sends the staged diff (truncated to about 6,000 bytes) and the subjects of the last 5 commits;
+  - **Generate description** in the new pull request form — sends the subjects of the commits between base and head and the diffs of up to 5 of those commits (truncated to about 4,000 bytes);
+  - **Release notes** in the **New tag** dialog — sends the messages of the commits since the previous tag (truncated to about 8,000 bytes).
+
+  **Search history** runs locally and sends nothing. With Ollama nothing leaves your machine.
+- AI results are cached in memory for an hour and requests are rate-limited.
 
 ## Documentation
 

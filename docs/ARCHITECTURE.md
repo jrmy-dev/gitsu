@@ -51,11 +51,11 @@ A typical action, e.g. **Stage file**:
 
 | Module | Responsibility |
 |--------|----------------|
-| `main.rs` | Builds the Tauri app: registers every command in `invoke_handler`, manages `AppState` (`RepoManager` behind a mutex, `TerminalManager`), migrates legacy config, sets libgit2 network timeouts (20 s connect, 120 s server), re-validates restored tabs off the main thread, closes all shells on exit. |
+| `main.rs` | Builds the Tauri app: installs the `tracing` subscriber (`RUST_LOG`, default `warn`), registers every command in `invoke_handler`, manages `AppState` (`RepoManager` behind a mutex, `TerminalManager`), migrates legacy config, sets libgit2 network timeouts (20 s connect, 120 s server), re-validates restored tabs off the main thread, closes all shells on exit. |
 | `commands/mod.rs` | Thin `#[tauri::command]` handlers for git, conflicts, profiles, providers, workspaces, AI, interactive rebase, blame, bisect, terminal, worktrees, submodules. Defines `write_lock` (one mutex per repository) and `blocking_write`. |
 | `commands/repo.rs` | Tab lifecycle (`cmd_register_repo`, `cmd_close_repo`, `cmd_set_active_repo`, `cmd_refresh_repo_status`…), `cmd_clone`, and `blocking()` — the `spawn_blocking` wrapper that also cleans error strings. |
 | `commands/settings.rs` | Load / save / reset `settings.json`. |
-| `git/engine.rs` | `GitEngine`: history walk, branches, tags, stashes, status, staging (file, hunk, line), commit/amend, checkout, merge, rebase, cherry-pick, revert, reset, fetch/pull/push, tags push/delete, diffs, reflog and undo, operation state. Shared safety helpers: `safe_checkout`, `ensure_clean_state`, `ensure_no_tracked_changes`, `ensure_safe_to_integrate`, `resolve_commit`. |
+| `git/engine.rs` | `GitEngine`: history walk, branches, tags, stashes, status, staging and unstaging (file, hunk, line), discard, commit/amend, checkout, merge, rebase, cherry-pick, revert, reset, fetch/pull (merge or rebase)/push (optionally force with lease), remote branch and tag deletion, diffs with rename detection, file content at a commit, reflog and undo plan (`describe_undo` / `undo_last_operation`), operation state. Shared safety helpers: `safe_checkout`, `ensure_clean_state`, `ensure_no_tracked_changes`, `ensure_safe_to_integrate`, `resolve_commit`. |
 | `git/conflicts.rs` | Conflict listing and details (base/ours/theirs), resolution strategies (ours, theirs, both, manual), completing or aborting merge / cherry-pick / revert, continue / skip / abort rebase. Path validation that refuses writes outside the working tree (including through symlinks). |
 | `git/rebase.rs` | `RebaseEngine` for interactive rebase: builds the plan (commits in HEAD not in `onto`, oldest first, merges linearized), validates a plan returned by the UI, then replays it **in memory** and moves the branch only once every step succeeded. |
 | `git/bisect.rs` | Bisect driven by libgit2 with its own state file `<gitdir>/gitsu-bisect.json` (the Git CLI's bisect files are never touched). |
@@ -69,7 +69,7 @@ A typical action, e.g. **Stage file**:
 | `git/layout.rs`, `git/cache.rs` | Legacy: a backend lane layout (`cmd_get_commit_graph`) and a stub cache, both unused by the current UI. |
 | `repo_manager.rs` | Open tabs in display order, stable ids, active tab, `missing` flag; persisted to `open_repos.json` (see below). Path normalization (`normalize_path`, `path_key`) used for deduplication and lock keys. |
 | `settings.rs`, `settings_manager.rs` | `Settings` struct with serde defaults (unknown fields ignored), commit identity fallback (`repo_signature`), the config directory, atomic writes, per-file locks, legacy `~/.gitsu` migration. |
-| `ai/` | `config.rs` (provider, model, base URL in `ai_config.json`; keys in the keychain; base URL validation), `client.rs` (OpenAI-compatible, Anthropic and Ollama HTTP calls with timeouts), `prompts.rs` (commit / PR summary / changelog prompts with size caps), `cache.rs` (1 h in-memory cache and 500 ms rate limit), `embeddings.rs` (keyword scoring for "semantic" search — no model involved). |
+| `ai/` | `config.rs` (provider, model, base URL in `ai_config.json`; keys in the keychain; base URL validation), `client.rs` (OpenAI-compatible, Anthropic and Ollama HTTP calls with timeouts), `prompts.rs` (commit message, PR description and release notes prompts with size caps), `cache.rs` (1 h in-memory cache and 500 ms rate limit), `embeddings.rs` (keyword scoring behind **Search history**, `cmd_semantic_search` — no model involved). |
 | `providers/` | GitHub, GitLab and Bitbucket REST clients (user, list PRs, create PR, commit status) for the public hosts; tokens in the keychain. |
 | `terminal/mod.rs` | PTY sessions (`portable-pty`): shell selection, a writer thread per session with a bounded input queue, UTF-8-safe output events, at most 16 sessions, session ids must be UUIDs. |
 | `workspace/` | Multi-repository workspaces stored in `workspaces/*.json` with aggregated commits and stats. Backend only — no UI uses it yet. |
@@ -79,15 +79,15 @@ A typical action, e.g. **Stage file**:
 
 | Path | Responsibility |
 |------|----------------|
-| `App.tsx` | Layout (title bar, toolbar, banners, sidebar, graph + diff, staging panel, terminal, status bar), modal routing via `activeModal`, focus refresh, 5 s status poll, auto-fetch timer, Escape handling, drag-and-drop of folders. |
-| `components/` | `Titlebar` (tabs), `ActionToolbar`, `Sidebar`, `Graph`, `CommitFilter` (search + scopes), `Diff` (commit and working-tree diffs, hunk/line staging, blame), `Staging` + `Composer`, `ConflictResolver`, `RepoStateBanner` / `BisectBanner`, `InteractiveRebaseModal`, `WorktreeManager`, `PRPanel`, `SettingsPanel`, `ProviderSettings`, `GitProfileManager`, `IntegratedTerminal` (xterm.js), `ConfirmDialog` (promise-based confirm/prompt), `RadialMenu`. |
-| `components/modals/` | Repo picker, new branch, new tag, stash, stash actions, merge, cherry-pick, bisect, commit details, AI settings, semantic search, shared `ModalFrame`. |
+| `App.tsx` | Layout (title bar, toolbar, banners, sidebar, graph + diff, staging panel, terminal, status bar) with resizable `Splitter`s, welcome screen or missing-folder panel in the center when relevant, modal routing via `activeModal`, focus refresh, 5 s status poll, auto-fetch timer, Escape handling, drag-and-drop of folders, a global `ErrorBoundary`. |
+| `components/` | `Titlebar` (tabs, overflow list), `ActionToolbar`, `BranchSwitcher` (toolbar branch pill), `Sidebar`, `Graph`, `CommitFilter` (search + scopes), `CommitContextMenu`, `Diff` (commit and working-tree diffs, hunk/line staging and unstaging, blame), `Staging` + `Composer`, `ConflictResolver`, `RepoStateBanner` / `BisectBanner`, `InteractiveRebaseModal`, `WorktreeManager`, `PRPanel`, `SettingsPanel`, `ProviderSettings`, `GitProfileManager`, `IntegratedTerminal` (xterm.js), `StatusBar`, `WelcomeScreen`, `MissingRepo` (Locate / Remove), `Splitter`, `ConfirmDialog` (promise-based confirm/prompt), `RadialMenu`. |
+| `components/modals/` | Repo picker, new branch, new tag (with AI release notes), stash, stash actions, merge (with preview), cherry-pick, bisect, commit details, file at commit, compare refs, AI settings, search history (`SemanticSearch.tsx`), shared `ModalFrame` (focus trap, Enter to submit). |
 | `components/graph/` | `laneLayout.ts` (pure lane allocator), `graphModel.ts` (rows with WIP and stashes, scope filtering, ref grouping, search), `GraphCanvas.tsx` (one SVG per virtual window), `RefPills.tsx`, `RefContextMenu.tsx`, `GraphMenu.tsx`, `graphStore.ts` (search match state). |
-| `stores/` | `repoStore` (open repos, active id, selection, filter/scope, commit draft, bisect state, sidebar sections, `repoVersion`), `appStore` (modals, panels, settings), `workdirStore` (working-tree snapshot and selected file side), `dragStore`, `onboardingStore`. |
-| `gitActions.ts` | Fetch / pull / push / undo flows and the per-repository `exclusive()` guard plus `runRepoAction()` used by menus. |
+| `stores/` | `repoStore` (open repos, active id, selection, filter/scope, the active commit draft (`Composer` keeps one per repository), bisect state, sidebar sections, recent repositories, `repoVersion`), `appStore` (modals, panels, settings), `workdirStore` (working-tree snapshot and selected file side), `layoutStore` (panel sizes), `dragStore`. |
+| `gitActions.ts` | Fetch / pull (merge or rebase) / push (including force with lease) / cancel / undo flows and the per-repository `exclusive()` guard plus `runRepoAction()` used by menus. |
 | `shortcuts.ts` | Shortcut table, cross-platform matching (`Mod`), the global key handler. |
 | `dnd.ts` | Pointer-based drag and drop (HTML5 DnD is unreliable in WebView2) feeding the radial menu. |
-| `utils/` | `errorHandler` (`errorMessage`, `toastError`), `diffParser`, `commitMessage`, `fileStatus`, `refNames` (ref name validation), `shellUtils`, `blame`, `issueLinks`, `external` (open URLs in the browser). |
+| `utils/` | `errorHandler` (`errorMessage`, `toastError`), `diffParser`, `commitMessage`, `fileStatus`, `refNames` (ref name validation), `shellUtils`, `blame`, `issueLinks`, `external` (open URLs in the browser), `a11y` (focus trap, list and menu keyboard helpers), `mergePreview`, `searchTerms`, `gitUtils`. |
 | `styles/`, `App.css` | Design tokens and theme variables (dark, light; density). |
 
 ## Key design decisions
@@ -144,7 +144,8 @@ The graph is computed in the frontend (`components/graph/laneLayout.ts`), as a p
 
 - One config directory from `dirs::config_dir()` + `gitsu` (`%APPDATA%\gitsu`, `~/Library/Application Support/gitsu`, `~/.config/gitsu`).
 - `settings.json`, `open_repos.json`, `ai_config.json`, `profiles.json`, `workspaces/*.json`. Writes go through a uniquely named temp file, `fsync`, then rename (`write_atomic`); read-modify-write cycles hold a per-file lock.
-- The frontend keeps small UI preferences in `localStorage`: density, sidebar section state, recent repositories, last clone folder, onboarding seen flag, and a session fallback for open tabs.
+- `open_repos.json` is the single source of truth for open tabs: the frontend lists them from the backend at startup and never re-registers tabs on its own, so a closed tab stays closed.
+- The frontend keeps small UI preferences in `localStorage`: density, panel sizes, sidebar section state, recent repositories and the last clone folder.
 
 ### Security model
 
@@ -158,7 +159,7 @@ The graph is computed in the frontend (`components/graph/laneLayout.ts`), as a p
 ## Testing layers
 
 - Rust unit and integration tests live next to the code (`#[cfg(test)]` modules), using temporary repositories and bare remotes.
-- Vitest tests in `src/__tests__` cover pure frontend logic (lane layout, working-tree model, settings mapping, shortcuts and git-op helpers).
-- The E2E suite in `e2e/` drives the real app through WebView2's DevTools protocol on Windows.
+- Vitest tests in `src/__tests__` cover pure frontend logic (lane layout, working-tree model, diff parser, commit messages, settings mapping, shortcuts and git-op helpers, merge preview) and a few rendered components (menus, confirm dialog, repository lock).
+- The E2E suite in `e2e/` drives the real app through WebView2's DevTools protocol on Windows; `e2e/screenshots.mjs` reuses the same harness to regenerate the README screenshots.
 
 See [DEVELOPMENT.md](./DEVELOPMENT.md) for how to run them.
