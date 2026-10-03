@@ -3,92 +3,200 @@ import { invoke } from '@tauri-apps/api/core';
 import { registerDropTarget, useDraggable } from '../dnd';
 import type { DropInfo } from '../dnd';
 import { dragging, dragSource } from '../stores/dragStore';
-import type { FileChangeDTO } from '../types';
+import {
+  repoVersion, notifyRepoChanged, selectedCommitSha, selectedFilePath,
+} from '../stores/repoStore';
+import { openModal } from '../stores/appStore';
+import {
+  fetchWorkdirStatus, fetchWorkdirDiff, selectWorkdirFile, selectedFileSide, WIP_SHA,
+} from '../stores/workdirStore';
+import type { WorkdirEntry, WorkdirSnapshot } from '../stores/workdirStore';
+import type { FileDiff } from '../utils/diffParser';
+import { splitPath } from '../utils/diffParser';
+import { statusCode, statusClass, statusTitle } from '../utils/fileStatus';
+import { toastError, errorMessage } from '../utils/errorHandler';
+import { useConfirm } from './ConfirmDialog';
 import { Composer } from './Composer';
 
 interface StagingProps { repoId: string | null }
 
+const EMPTY: WorkdirSnapshot = { staged: [], unstaged: [], conflicted: [] };
+
+interface MenuState { x: number; y: number; entry: WorkdirEntry }
+
 export function Staging(props: StagingProps) {
-  const [staged,   setStaged]   = createSignal<FileChangeDTO[]>([]);
-  const [unstaged, setUnstaged] = createSignal<FileChangeDTO[]>([]);
+  const { confirm } = useConfirm();
+  const [snap,    setSnap]    = createSignal<WorkdirSnapshot>(EMPTY);
+  const [stats,   setStats]   = createSignal<Map<string, FileDiff>>(new Map());
+  const [loadErr, setLoadErr] = createSignal<string | null>(null);
+  const [busy,    setBusy]    = createSignal(false);
+  const [menu,    setMenu]    = createSignal<MenuState | null>(null);
   let stagedEl!: HTMLDivElement;
   let unstagedEl!: HTMLDivElement;
 
-  createEffect(async () => {
+  let shownRepo: string | null = null;
+  createEffect(() => {
     const id = props.repoId;
-    if (!id) { setStaged([]); setUnstaged([]); return; }
-    try {
-      const status = await invoke<{ staged: FileChangeDTO[]; unstaged: FileChangeDTO[] }>(
-        'cmd_get_status', { repoId: id }
-      );
-      if (props.repoId !== id) return;
-      setStaged(status.staged);
-      setUnstaged(status.unstaged);
-    } catch {}
+    const version = repoVersion();
+    // Clear on repo switch (but not on refreshes, to avoid flicker).
+    if (id !== shownRepo) { shownRepo = id; setSnap(EMPTY); setStats(new Map()); setLoadErr(null); }
+    if (!id) return;
+    fetchWorkdirStatus(id, version).then(
+      s => {
+        if (props.repoId !== id || repoVersion() !== version) return;
+        setSnap(s); setLoadErr(null);
+      },
+      e => {
+        if (props.repoId !== id) return;
+        setLoadErr(errorMessage(e, 'Failed to read status'));
+      },
+    );
+    // Line counts are cosmetic: a failed workdir diff only hides them.
+    fetchWorkdirDiff(id, version).then(
+      m => { if (props.repoId === id && repoVersion() === version) setStats(m); },
+      () => { if (props.repoId === id) setStats(new Map()); },
+    );
   });
 
-  async function stageFile(path: string) {
-    await invoke('cmd_stage_file', { repoId: props.repoId, path });
+  const changesCount = () => snap().unstaged.length;
+  const stagedCount  = () => snap().staged.length;
+
+  async function run(action: () => Promise<unknown>, errorTitle: string) {
     const id = props.repoId;
-    if (!id) return;
-    const status = await invoke<{ staged: FileChangeDTO[]; unstaged: FileChangeDTO[] }>(
-      'cmd_get_status', { repoId: id }
-    );
-    setStaged(status.staged); setUnstaged(status.unstaged);
+    if (!id || busy()) return;
+    setBusy(true);
+    try {
+      await action();
+    } catch (e) {
+      toastError(e, errorTitle);
+    } finally {
+      setBusy(false);
+      notifyRepoChanged();
+    }
   }
 
-  async function unstageFile(path: string) {
-    await invoke('cmd_unstage_file', { repoId: props.repoId, path });
-    const id = props.repoId;
-    if (!id) return;
-    const status = await invoke<{ staged: FileChangeDTO[]; unstaged: FileChangeDTO[] }>(
-      'cmd_get_status', { repoId: id }
-    );
-    setStaged(status.staged); setUnstaged(status.unstaged);
+  const stageFile   = (path: string) => run(() => invoke('cmd_stage_file',   { repoId: props.repoId, path }), `Failed to stage ${path}`);
+  const unstageFile = (path: string) => run(() => invoke('cmd_unstage_file', { repoId: props.repoId, path }), `Failed to unstage ${path}`);
+  const stageAll    = () => run(() => invoke('cmd_stage_all',   { repoId: props.repoId }), 'Failed to stage all');
+  const unstageAll  = () => run(() => invoke('cmd_unstage_all', { repoId: props.repoId }), 'Failed to unstage all');
+
+  async function discardFile(entry: WorkdirEntry) {
+    if (entry.status === 'Untracked') return;
+    const ok = await confirm({
+      title: 'Discard changes?',
+      message: `Unstaged changes to ${entry.path} will be lost. This cannot be undone.`,
+      confirmLabel: 'Discard',
+      dangerConfirm: true,
+    });
+    if (!ok) return;
+    await run(() => invoke('cmd_discard_changes', { repoId: props.repoId, path: entry.path }), `Failed to discard ${entry.path}`);
+  }
+
+  async function discardAll() {
+    const tracked = snap().unstaged.filter(e => e.status !== 'Untracked');
+    if (!tracked.length) return;
+    const ok = await confirm({
+      title: 'Discard all unstaged changes?',
+      message: `Unstaged changes in ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} will be lost. Untracked files are kept. This cannot be undone.`,
+      confirmLabel: 'Discard all',
+      dangerConfirm: true,
+    });
+    if (!ok) return;
+    await run(async () => {
+      for (const e of tracked) await invoke('cmd_discard_changes', { repoId: props.repoId, path: e.path });
+    }, 'Failed to discard changes');
   }
 
   createEffect(() => {
     if (!stagedEl || !unstagedEl) return;
+    const sideOf = (info: DropInfo) => (info.sourcePayload as WorkdirEntry | undefined)?.side;
     const cleanStaged = registerDropTarget(
       stagedEl, { kind: 'stage', id: 'staged-panel' }, ['file'],
-      (info: DropInfo) => stageFile(info.sourceId)
+      (info: DropInfo) => { if (sideOf(info) === 'unstaged') stageFile(info.sourceId); }
     );
     const cleanUnstaged = registerDropTarget(
       unstagedEl, { kind: 'unstage', id: 'unstaged-panel' }, ['file'],
-      (info: DropInfo) => unstageFile(info.sourceId)
+      (info: DropInfo) => { if (sideOf(info) === 'staged') unstageFile(info.sourceId); }
     );
     onCleanup(() => { cleanStaged(); cleanUnstaged(); });
   });
 
+  // Context menu dismissal: any outside click, Escape, or scroll closes it.
+  createEffect(() => {
+    if (!menu()) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', close);
+    onCleanup(() => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', close);
+    });
+  });
+
+  // Counts come from the combined HEAD→workdir diff: misleading when a file is split across both lists.
+  const isPartial = (path: string) =>
+    snap().staged.some(e => e.path === path) && snap().unstaged.some(e => e.path === path);
+
   const isAccepting = () => !!dragging() && dragSource()?.kind === 'file';
+  const isSelected = (e: WorkdirEntry) =>
+    selectedCommitSha() === WIP_SHA && selectedFilePath() === e.path && selectedFileSide() === e.side;
+
+  // Explicit attributes (not a spread) so Solid keeps selected/disabled/stat reactive.
+  const renderRow = (e: WorkdirEntry, extra: Pick<FileRowProps, 'onToggle' | 'onDiscard'> & { onSelect?: () => void }) => (
+    <FileRow
+      entry={e}
+      stat={isPartial(e.path) ? undefined : stats().get(e.path)}
+      selected={isSelected(e)}
+      disabled={busy()}
+      onSelect={extra.onSelect ?? (() => selectWorkdirFile(e.path, e.side))}
+      onContextMenu={(ev: MouseEvent) => { ev.preventDefault(); setMenu({ x: ev.clientX, y: ev.clientY, entry: e }); }}
+      onToggle={extra.onToggle}
+      onDiscard={extra.onDiscard}
+    />
+  );
 
   return (
-    <div class="staging-panel">
+    <div class="staging-panel" classList={{ 'is-busy': busy() }}>
+      <Show when={loadErr()}>
+        <div class="wt-error" title={loadErr()!}>Could not read status: {loadErr()}</div>
+      </Show>
+
+      <Show when={snap().conflicted.length > 0}>
+        <div class="staging-section wt-conflicts">
+          <div class="staging-section-header">
+            <span class="staging-label wt-label-conflict">CONFLICTS</span>
+            <span class="staging-count">{snap().conflicted.length}</span>
+            <button class="staging-action-btn accent" onClick={() => openModal('conflicts')}>Resolve…</button>
+          </div>
+          <div class="staging-body">
+            <For each={snap().conflicted}>
+              {(e) => renderRow(e, { onSelect: () => openModal('conflicts') })}
+            </For>
+          </div>
+        </div>
+      </Show>
+
       <div
-        class="staging-section"
+        class="staging-section wt-staged"
         ref={el => stagedEl = el}
         classList={{ 'gitsu-drop-target-accept': isAccepting() }}
       >
         <div class="staging-section-header">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-            <rect x="1.5" y="1.5" width="9" height="9" rx="2" stroke="var(--feat)" stroke-width="1.2"/>
-            <path d="M3.5 6l2 2 3-3" stroke="var(--feat)" stroke-width="1.2" stroke-linecap="round"/>
-          </svg>
           <span class="staging-label">STAGED</span>
-          <span class="staging-count">{staged().length}</span>
-          <Show when={staged().length > 0}>
-            <button
-              class="staging-action-btn"
-              onClick={() => invoke('cmd_unstage_all', { repoId: props.repoId })}
-            >Unstage all</button>
+          <span class="staging-count">{stagedCount()}</span>
+          <Show when={stagedCount() > 0}>
+            <button class="staging-action-btn" disabled={busy()} onClick={unstageAll}>Unstage all</button>
           </Show>
         </div>
-        <div class="staging-body" classList={{ empty: staged().length === 0 }}>
-          <Show when={staged().length === 0}>
-            <p class="staging-empty-hint">Drag a file here, or click ✓ below.</p>
+        <div class="staging-body" classList={{ empty: stagedCount() === 0 }}>
+          <Show when={stagedCount() === 0}>
+            <p class="staging-empty-hint">No staged files. Tick a file below or drag it here.</p>
           </Show>
-          <For each={staged()}>
-            {(f) => <FileRow file={f} onUnstage={() => unstageFile(f.path)} />}
+          <For each={snap().staged}>
+            {(e) => renderRow(e, { onToggle: () => unstageFile(e.path) })}
           </For>
         </div>
       </div>
@@ -99,49 +207,172 @@ export function Staging(props: StagingProps) {
         classList={{ 'gitsu-drop-target-accept': isAccepting() }}
       >
         <div class="staging-section-header">
-          <span class="staging-label">CHANGES</span>
-          <span class="staging-count">{unstaged().length}</span>
-          <Show when={unstaged().length > 0}>
-            <button
-              class="staging-action-btn accent"
-              onClick={() => invoke('cmd_stage_all', { repoId: props.repoId })}
-            >Stage all</button>
+          <span class="staging-label">UNSTAGED</span>
+          <span class="staging-count">{changesCount()}</span>
+          <Show when={snap().unstaged.some(e => e.status !== 'Untracked')}>
+            <button class="staging-action-btn wt-danger" disabled={busy()} onClick={discardAll} title="Discard all unstaged changes to tracked files">Discard all</button>
+          </Show>
+          <Show when={changesCount() > 0}>
+            <button class="staging-action-btn accent" disabled={busy()} onClick={stageAll}>Stage all</button>
           </Show>
         </div>
         <div class="staging-body">
-          <For each={unstaged()}>
-            {(f) => <FileRow file={f} onStage={() => stageFile(f.path)} />}
+          <Show when={changesCount() === 0 && stagedCount() === 0 && !loadErr()}>
+            <p class="staging-empty-hint">Working tree clean.</p>
+          </Show>
+          <For each={snap().unstaged}>
+            {(e) => renderRow(e, {
+              onToggle: () => stageFile(e.path),
+              onDiscard: e.status === 'Untracked' ? undefined : () => discardFile(e),
+            })}
           </For>
         </div>
       </div>
 
-      <Composer repoId={props.repoId} stagedCount={staged().length} />
+      <Composer repoId={props.repoId} stagedCount={stagedCount()} changesCount={changesCount()} />
+
+      <Show when={menu()}>
+        {(m) => (
+          <FileContextMenu
+            state={m()}
+            onClose={() => setMenu(null)}
+            onOpen={() => selectWorkdirFile(m().entry.path, m().entry.side)}
+            onStage={() => stageFile(m().entry.path)}
+            onUnstage={() => unstageFile(m().entry.path)}
+            onDiscard={() => discardFile(m().entry)}
+            onResolve={() => openModal('conflicts')}
+          />
+        )}
+      </Show>
     </div>
   );
 }
 
-const STATUS_LABELS: Record<string, string> = { M: 'M', A: 'A', D: 'D', R: 'R', '?': '?' };
+// ── File row ─────────────────────────────────────────────────────────────────
 
 interface FileRowProps {
-  file:       FileChangeDTO;
-  onStage?:   () => void;
-  onUnstage?: () => void;
+  entry:          WorkdirEntry;
+  stat?:          FileDiff;
+  selected:       boolean;
+  disabled:       boolean;
+  onSelect:       () => void;
+  onContextMenu:  (e: MouseEvent) => void;
+  onToggle?:      () => void;
+  onDiscard?:     () => void;
 }
 
 function FileRow(props: FileRowProps) {
-  const dnd = useDraggable({ kind: 'file', id: props.file.path, payload: props.file, ghost: () => null as any });
+  const dnd = useDraggable({ kind: 'file', id: props.entry.path, payload: props.entry, ghost: () => null as any });
+  const parts = () => splitPath(props.entry.path);
+  const isStaged = () => props.entry.side === 'staged';
 
   return (
-    <div class="file-row" onMouseDown={dnd.onMouseDown} style="cursor:grab">
-      <input
-        type="checkbox"
-        class="file-row-check"
-        checked={props.file.staged}
-        onChange={() => props.file.staged ? props.onUnstage?.() : props.onStage?.()}
-        onMouseDown={e => e.stopPropagation()}
-      />
-      <span class="file-status-badge">{STATUS_LABELS[props.file.status as string] ?? '?'}</span>
-      <span class="file-path">{props.file.path}</span>
+    <div
+      class="file-row wt-row"
+      classList={{ selected: props.selected }}
+      onMouseDown={dnd.onMouseDown}
+      onClick={() => props.onSelect()}
+      onContextMenu={props.onContextMenu}
+      title={`${props.entry.path} — ${statusTitle(props.entry.status)}`}
+      data-path={props.entry.path}
+      data-side={props.entry.side}
+    >
+      <Show when={props.onToggle} fallback={<span class="wt-check-spacer" />}>
+        <input
+          type="checkbox"
+          class="file-row-check"
+          checked={isStaged()}
+          disabled={props.disabled}
+          title={isStaged() ? 'Unstage file' : 'Stage file'}
+          onMouseDown={e => e.stopPropagation()}
+          onClick={e => e.stopPropagation()}
+          onChange={e => { e.currentTarget.checked = isStaged(); props.onToggle?.(); }}
+        />
+      </Show>
+      <span class={`file-status-badge wt-stat-${statusClass(props.entry.status)}`}>{statusCode(props.entry.status)}</span>
+      <span class="file-path">
+        <span class="wt-name">{parts().name}</span>
+        <Show when={parts().dir}><span class="wt-dir"> {parts().dir}</span></Show>
+      </span>
+      <Show when={props.stat && (props.stat.additions > 0 || props.stat.deletions > 0)}>
+        <span class="wt-lines">
+          <Show when={props.stat!.additions > 0}><span class="add">+{props.stat!.additions}</span></Show>
+          <Show when={props.stat!.deletions > 0}><span class="rem">−{props.stat!.deletions}</span></Show>
+        </span>
+      </Show>
+      <span class="wt-row-actions" onMouseDown={e => e.stopPropagation()}>
+        <Show when={props.onDiscard}>
+          <button
+            class="wt-icon-btn wt-danger"
+            title="Discard changes"
+            disabled={props.disabled}
+            onClick={e => { e.stopPropagation(); props.onDiscard?.(); }}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 4.5h6M5 2.5h2M4 4.5l.4 5h3.2l.4-5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+        </Show>
+        <Show when={props.onToggle}>
+          <button
+            class="wt-icon-btn"
+            title={isStaged() ? 'Unstage file' : 'Stage file'}
+            disabled={props.disabled}
+            onClick={e => { e.stopPropagation(); props.onToggle?.(); }}
+          >{isStaged() ? '−' : '+'}</button>
+        </Show>
+      </span>
+    </div>
+  );
+}
+
+// ── Context menu ─────────────────────────────────────────────────────────────
+
+interface FileContextMenuProps {
+  state:     MenuState;
+  onClose:   () => void;
+  onOpen:    () => void;
+  onStage:   () => void;
+  onUnstage: () => void;
+  onDiscard: () => void;
+  onResolve: () => void;
+}
+
+function FileContextMenu(props: FileContextMenuProps) {
+  const e = () => props.state.entry;
+  const pick = (fn: () => void) => () => { props.onClose(); fn(); };
+  const copyPath = () => navigator.clipboard.writeText(e().path).catch(err => toastError(err, 'Copy failed'));
+  // Keep the menu inside the viewport when opened near the bottom/right edge.
+  const left = () => Math.min(props.state.x, window.innerWidth - 200);
+  const top  = () => Math.min(props.state.y, window.innerHeight - 180);
+
+  return (
+    <div
+      class="wt-menu"
+      style={{ left: `${left()}px`, top: `${top()}px` }}
+      onMouseDown={ev => ev.stopPropagation()}
+      onContextMenu={ev => ev.preventDefault()}
+    >
+      <Show when={e().side !== 'conflicted'}>
+        <button class="wt-menu-item" onClick={pick(props.onOpen)}>Show diff</button>
+      </Show>
+      <Show when={e().side === 'unstaged'}>
+        <button class="wt-menu-item" onClick={pick(props.onStage)}>Stage file</button>
+      </Show>
+      <Show when={e().side === 'staged'}>
+        <button class="wt-menu-item" onClick={pick(props.onUnstage)}>Unstage file</button>
+      </Show>
+      <Show when={e().side === 'conflicted'}>
+        <button class="wt-menu-item" onClick={pick(props.onResolve)}>Resolve conflicts…</button>
+      </Show>
+      <Show when={e().side === 'unstaged'}>
+        <button
+          class="wt-menu-item wt-danger"
+          disabled={e().status === 'Untracked'}
+          title={e().status === 'Untracked' ? 'Deleting untracked files is not supported yet' : undefined}
+          onClick={pick(props.onDiscard)}
+        >Discard changes…</button>
+      </Show>
+      <div class="wt-menu-sep" />
+      <button class="wt-menu-item" onClick={pick(copyPath)}>Copy path</button>
     </div>
   );
 }

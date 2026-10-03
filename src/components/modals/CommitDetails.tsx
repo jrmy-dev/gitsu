@@ -3,9 +3,12 @@ import { createResource, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
 import { Avatar } from '../../icons';
-import type { CommitDetailsInfo, FileStatusKind, CommitStatus } from '../../types';
+import type { CommitDetailsInfo, CommitStatus } from '../../types';
 import type { StatusState } from '../../types';
 import { parseIssueLinks } from '../../utils/issueLinks';
+import { parseGitHubInfo } from '../../utils/gitUtils';
+import { statusCode, statusClass } from '../../utils/fileStatus';
+import { errorMessage } from '../../utils/errorHandler';
 
 function CIBadge(props: { state: StatusState }) {
   const colors: Record<StatusState, string> = {
@@ -29,13 +32,6 @@ function CIBadge(props: { state: StatusState }) {
   );
 }
 
-function fileStatLabel(status: FileStatusKind): string {
-  if (status === 'Added') return 'A';
-  if (status === 'Deleted') return 'D';
-  if (typeof status === 'object' && 'Renamed' in status) return 'R';
-  return 'M';
-}
-
 export function CommitDetails(props: {
   sha: string | null;
   repoId: string;
@@ -48,17 +44,22 @@ export function CommitDetails(props: {
     async (p) => invoke<CommitDetailsInfo>('cmd_get_commit_details', { repoId: p.repoId, sha: p.sha })
   );
 
-  const [ciStatus] = createResource<CommitStatus | null, string>(
-    () => props.sha ?? undefined,
-    (sha: string) =>
-      props.repoOwner && props.repoName
-        ? invoke<CommitStatus>('cmd_get_commit_status', {
-            provider: 'github',
-            repoOwner: props.repoOwner,
-            repoName: props.repoName,
-            sha,
-          }).catch(() => null)
-        : Promise.resolve(null)
+  // CI status needs the GitHub owner/name: use explicit props, else derive them from the origin remote.
+  const [ciStatus] = createResource<CommitStatus | null, { sha: string; repoId: string }>(
+    () => (props.sha && props.repoId ? { sha: props.sha, repoId: props.repoId } : undefined),
+    async ({ sha, repoId }) => {
+      let owner = props.repoOwner;
+      let name = props.repoName;
+      if (!owner || !name) {
+        const remotes = await invoke<[string, string][]>('cmd_list_remotes', { repoId }).catch(() => []);
+        const origin = remotes.find(([n]) => n === 'origin') ?? remotes[0];
+        const gh = origin ? parseGitHubInfo(origin[1]) : null;
+        if (!gh) return null;
+        owner = gh.owner; name = gh.name;
+      }
+      return invoke<CommitStatus>('cmd_get_commit_status', { provider: 'github', repoOwner: owner, repoName: name, sha })
+        .catch(() => null);
+    }
   );
 
   const issueLinks = () => parseIssueLinks(details()?.message ?? '');
@@ -78,7 +79,7 @@ export function CommitDetails(props: {
     >
       <Show when={details()} fallback={
         <div style={{ padding: "24px", color: details.error ? "var(--removed)" : "var(--fg-4)", "font-family": "var(--font-mono)", "font-size": "11px" }}>
-          {details.loading ? 'Loading…' : details.error ? `Error: ${String(details.error)}` : 'No details.'}
+          {details.loading ? 'Loading…' : details.error ? `Error: ${errorMessage(details.error)}` : 'No details.'}
         </div>
       }>
         {(d) => (
@@ -126,7 +127,7 @@ export function CommitDetails(props: {
                 <div class="files-changed">
                   <For each={d().changed_files}>{(f) => (
                     <div class="row">
-                      <div class={`stat ${fileStatLabel(f.status)}`}>{fileStatLabel(f.status)}</div>
+                      <div class={`stat ${statusClass(f.status)}`}>{statusCode(f.status)}</div>
                       <div>{f.path}</div>
                       <div style={{ display: "inline-flex", gap: "4px", "font-size": "11px" }}>
                         {f.additions > 0 && <span style={{ color: "var(--add)" }}>+{f.additions}</span>}

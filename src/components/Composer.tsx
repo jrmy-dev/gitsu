@@ -1,31 +1,51 @@
-import { createSignal, Show, For } from 'solid-js';
+import { createSignal, createResource, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { commitDraft, setCommitDraft } from '../stores/repoStore';
-import { openModal, appSettings } from '../stores/appStore';
+import { commitDraft, setCommitDraft, notifyRepoChanged } from '../stores/repoStore';
+import { openModal, activeModal } from '../stores/appStore';
 import type { CommitTemplate } from '../stores/repoStore';
+import type { AISettingsInfo, CommitDetailsInfo, ReflogEntry } from '../types';
+import { buildCommitMessage, parseCommitMessage } from '../utils/commitMessage';
+import { toastError } from '../utils/errorHandler';
+import { showToast } from './Toast';
 
-const CONVENTIONAL_TYPES = [
-  { value: 'feat' },
-  { value: 'fix' },
-  { value: 'chore' },
-  { value: 'docs' },
-  { value: 'refactor' },
-  { value: 'test' },
-  { value: 'style' },
-  { value: 'perf' },
-];
+const CONVENTIONAL_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor', 'test', 'style', 'perf', 'ci', 'build', 'revert'];
 
 const GITMOJIS = ['✨','🐛','📝','♻️','⚡','✅','🔧','🚀','🎨','🔥'];
 
+const PROVIDER_LABELS: Record<string, string> = {
+  openrouter: 'OpenRouter',
+  anthropic:  'Anthropic',
+  openai:     'OpenAI',
+  ollama:     'Ollama',
+};
+
 interface ComposerProps {
-  repoId:      string | null;
-  stagedCount: number;
+  repoId:       string | null;
+  stagedCount:  number;
+  /** Unstaged + untracked files, used to offer "Stage all & commit". */
+  changesCount: number;
 }
 
 export function Composer(props: ComposerProps) {
   const [showBody,   setShowBody]   = createSignal(true);
   const [streaming,  setStreaming]  = createSignal(false);
   const [showEmojis, setShowEmojis] = createSignal(false);
+  const [busy,       setBusy]       = createSignal(false);
+  const [amend,      setAmend]      = createSignal(false);
+
+  // Refetch whenever a modal opens/closes so the chip reflects changes saved in AI settings.
+  const [aiSettings] = createResource(
+    () => activeModal()?.name ?? 'none',
+    () => invoke<AISettingsInfo>('cmd_get_ai_settings').catch(() => null),
+  );
+  const providerLabel = () => {
+    const p = aiSettings()?.provider;
+    return p ? (PROVIDER_LABELS[p] ?? p) : 'AI';
+  };
+  const aiReady = () => {
+    const s = aiSettings();
+    return !!s && (s.has_key || s.provider === 'ollama');
+  };
 
   const draft = commitDraft;
   const charCount = () => draft().subject.length;
@@ -41,44 +61,112 @@ export function Composer(props: ComposerProps) {
     freeform: 'Freeform',
   };
 
-  async function suggestWithAI() {
-    if (streaming()) return;
-    setStreaming(true);
-    setCommitDraft(d => ({ ...d, subject: '' }));
-    try {
-      const msg = await invoke<string>('cmd_generate_commit_message', {
-        repoId: props.repoId,
-        template: draft().template,
-      });
-      setCommitDraft(d => ({ ...d, subject: msg.split('\n')[0] ?? msg }));
-    } catch {}
-    setStreaming(false);
+  const willStageAll = () => !amend() && props.stagedCount === 0 && props.changesCount > 0;
+
+  const disabledReason = (): string | null => {
+    if (!props.repoId) return 'No repository open';
+    if (busy()) return 'Working…';
+    if (!draft().subject.trim()) return amend() ? 'Enter the amended commit message' : 'Enter a commit message';
+    if (!amend() && props.stagedCount === 0 && props.changesCount === 0) return 'Nothing to commit';
+    return null;
+  };
+
+  const commitLabel = () => {
+    const suffix = draft().push ? ' & push' : '';
+    if (amend()) return `Amend last commit${suffix}`;
+    if (willStageAll()) return `Stage all & commit (${props.changesCount})${suffix}`;
+    if (props.stagedCount > 0) return `Commit ${props.stagedCount} file${props.stagedCount > 1 ? 's' : ''}${suffix}`;
+    return `Commit${suffix}`;
+  };
+
+  function applyMessage(message: string) {
+    const d = draft();
+    const parsed = parseCommitMessage(message, d.template, CONVENTIONAL_TYPES);
+    setCommitDraft(prev => ({ ...prev, ...parsed }));
+    if (parsed.body) setShowBody(true);
   }
 
-  async function doCommit() {
-    const d = draft();
-    const message = d.template === 'conventional'
-      ? `${d.type}${d.scope ? `(${d.scope})` : ''}: ${d.subject}${d.body ? `\n\n${d.body}` : ''}`
-      : d.template === 'gitmoji'
-      ? `${d.emoji} ${d.subject}${d.body ? `\n\n${d.body}` : ''}`
-      : `${d.subject}${d.body ? `\n\n${d.body}` : ''}`;
-
+  async function suggestWithAI() {
+    const id = props.repoId;
+    if (streaming() || !id) return;
+    setStreaming(true);
     try {
-      await invoke('cmd_create_commit', {
-        repoId: props.repoId,
-        message,
-        amend: false,
-        sign: false,
+      const msg = await invoke<string>('cmd_generate_commit_message', {
+        repoId: id,
+        template: draft().template,
       });
-      if (d.push) await invoke('cmd_push', { repoId: props.repoId }).catch(() => {});
-      setCommitDraft(d => ({ ...d, subject: '', body: '', scope: '' }));
+      if (props.repoId === id && msg.trim()) applyMessage(msg);
     } catch (e) {
-      console.error('commit failed:', e);
+      toastError(e, 'AI suggestion failed');
+    } finally {
+      setStreaming(false);
     }
   }
 
+  async function headMessage(repoId: string): Promise<string | null> {
+    try {
+      return (await invoke<CommitDetailsInfo>('cmd_get_commit_details', { repoId, sha: 'HEAD' })).message;
+    } catch {
+      // Older backends only accept full SHAs: resolve HEAD through the reflog.
+      const log = await invoke<ReflogEntry[]>('cmd_get_reflog', { repoId, limit: 1 }).catch(() => []);
+      if (!log[0]) return null;
+      return invoke<CommitDetailsInfo>('cmd_get_commit_details', { repoId, sha: log[0].sha })
+        .then(d => d.message, () => null);
+    }
+  }
+
+  async function toggleAmend() {
+    const next = !amend();
+    setAmend(next);
+    const id = props.repoId;
+    if (!next || !id || draft().subject.trim()) return;
+    const msg = await headMessage(id);
+    if (msg && amend() && props.repoId === id && !draft().subject.trim()) applyMessage(msg);
+  }
+
+  async function doCommit() {
+    const id = props.repoId;
+    const reason = disabledReason();
+    if (!id || reason) {
+      if (reason && !busy()) showToast(reason, 'info');
+      return;
+    }
+    const message = buildCommitMessage(draft());
+    if (!message) return;
+    const isAmend = amend();
+    const push = draft().push;
+    setBusy(true);
+    try {
+      if (willStageAll()) await invoke('cmd_stage_all', { repoId: id });
+      const sha = await invoke<string>('cmd_create_commit', { repoId: id, message, amend: isAmend, sign: false });
+      setCommitDraft(d => ({ ...d, subject: '', body: '', scope: '' }));
+      setAmend(false);
+      showToast(isAmend ? 'Commit amended' : 'Committed', 'success', `${String(sha).slice(0, 7)} ${message.split('\n')[0]}`);
+      if (push) {
+        try {
+          await invoke('cmd_push', { repoId: id });
+          showToast('Pushed', 'success');
+        } catch (e) {
+          toastError(e, 'Push failed');
+        }
+      }
+    } catch (e) {
+      toastError(e, isAmend ? 'Amend failed' : 'Commit failed');
+    } finally {
+      setBusy(false);
+      notifyRepoChanged();
+    }
+  }
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      doCommit();
+    }
+  };
+
   return (
-    <div class="composer">
+    <div class="composer" onKeyDown={onKeyDown}>
       {/* Template tabs */}
       <div class="composer-tabs">
         <div class="composer-seg">
@@ -96,11 +184,14 @@ export function Composer(props: ComposerProps) {
         </div>
         <button
           class="composer-provider-chip"
+          classList={{ 'is-unconfigured': !aiReady() }}
           onClick={() => openModal('ai-settings')}
-          title="AI settings"
+          title={aiSettings()
+            ? `AI: ${providerLabel()} · ${aiSettings()!.model}${aiReady() ? '' : ' (no API key)'}`
+            : 'AI settings'}
         >
           <span class="provider-dot" />
-          {appSettings()?.ai_provider ?? 'anthropic'}
+          {providerLabel()}
         </button>
       </div>
 
@@ -113,7 +204,7 @@ export function Composer(props: ComposerProps) {
             onChange={e => setCommitDraft(d => ({ ...d, type: e.currentTarget.value }))}
           >
             <For each={CONVENTIONAL_TYPES}>
-              {(t) => <option value={t.value}>{t.value}</option>}
+              {(t) => <option value={t}>{t}</option>}
             </For>
           </select>
           <span class="composer-punct">(</span>
@@ -149,7 +240,7 @@ export function Composer(props: ComposerProps) {
 
         <input
           class="composer-subject-input"
-          placeholder="Commit message…"
+          placeholder={amend() ? 'Amended commit message…' : 'Commit message…'}
           value={draft().subject}
           onInput={e => setCommitDraft(d => ({ ...d, subject: e.currentTarget.value }))}
         />
@@ -193,17 +284,15 @@ export function Composer(props: ComposerProps) {
       <div class="composer-ai-row">
         <button
           class="composer-ai-btn"
-          disabled={streaming()}
+          disabled={streaming() || !props.repoId}
           onClick={suggestWithAI}
+          title={props.stagedCount === 0 ? 'AI suggestions are based on staged changes' : `Generate with ${providerLabel()}`}
         >
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
             <path d="M6 1l.9 2.7L9.5 4l-2.6.9L6 7.5l-.9-2.6L2.5 4l2.6-.9L6 1Z" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
           </svg>
-          {streaming() ? 'Generating…' : 'Suggest with AI'}
+          {streaming() ? 'Generating…' : draft().subject ? '↻ Regenerate' : 'Suggest with AI'}
         </button>
-        <Show when={!streaming() && draft().subject}>
-          <button class="composer-regen-btn" onClick={suggestWithAI}>↻ Regen</button>
-        </Show>
         <div style="flex:1" />
         <label class="composer-push-toggle">
           <input
@@ -219,22 +308,31 @@ export function Composer(props: ComposerProps) {
       <div class="composer-commit-row">
         <button
           class="composer-commit-btn"
-          classList={{ disabled: !draft().subject }}
-          disabled={!draft().subject}
+          classList={{ disabled: !!disabledReason(), 'is-amend': amend() }}
+          disabled={!!disabledReason()}
           onClick={doCommit}
+          title={disabledReason() ?? 'Commit (Ctrl+Enter)'}
         >
-          {draft().push ? 'Commit & push' : 'Commit'}
-          <Show when={props.stagedCount > 0}>
-            {` ${props.stagedCount}`}
-          </Show>
+          {busy() ? 'Committing…' : commitLabel()}
         </button>
-        <button class="composer-amend-btn" title="Amend last commit"
-          onClick={() => invoke('cmd_create_commit', { repoId: props.repoId, message: draft().subject, amend: true, sign: false })}>
+        <button
+          class="composer-amend-btn"
+          classList={{ active: amend() }}
+          title={amend() ? 'Cancel amend' : 'Amend last commit'}
+          aria-pressed={amend()}
+          onClick={toggleAmend}
+        >
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
             <path d="M2 9l7-7M6 2l4 4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
           </svg>
         </button>
       </div>
+      <Show when={disabledReason() && !busy() && props.repoId}>
+        <div class="composer-hint">{disabledReason()}</div>
+      </Show>
+      <Show when={!disabledReason() && willStageAll()}>
+        <div class="composer-hint">Nothing staged — all {props.changesCount} changed file{props.changesCount > 1 ? 's' : ''} will be staged.</div>
+      </Show>
     </div>
   );
 }
