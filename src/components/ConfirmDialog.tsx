@@ -34,6 +34,11 @@ export function confirm(opts: ConfirmOptions): Promise<boolean> {
 
 let providerMounted = false;
 
+/** True while a confirm or text prompt is waiting for the user. */
+export function isDialogOpen(): boolean {
+  return pending() !== null || pendingPrompt() !== null;
+}
+
 function settle(value: boolean) {
   const p = pending();
   setPending(null);
@@ -48,8 +53,15 @@ export function ConfirmProvider(props: ParentProps) {
     if (!pending()) return;
     // Capture phase + stopPropagation so Escape/Enter don't also reach an underlying modal.
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); settle(false); }
-      else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); settle(true); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); settle(false); return; }
+      if (e.key !== 'Enter') return;
+      e.stopPropagation();
+      const target = e.target as HTMLElement | null;
+      // Enter activates the focused dialog button natively: Tab to Cancel + Enter must cancel,
+      // never confirm a hard reset / drop / discard.
+      if (target?.closest?.('.confirm-dialog') && target.closest('button')) return;
+      // Focus outside the dialog (behind the backdrop): swallow Enter instead of guessing.
+      e.preventDefault();
     };
     window.addEventListener('keydown', handler, true);
     onCleanup(() => window.removeEventListener('keydown', handler, true));
@@ -69,11 +81,16 @@ export function ConfirmProvider(props: ParentProps) {
                 <pre class="confirm-detail">{p().detail}</pre>
               </Show>
               <div class="confirm-actions">
-                <button class="btn-secondary" onClick={() => settle(false)}>{p().cancelLabel ?? 'Cancel'}</button>
+                {/* Destructive dialogs focus Cancel, so a reflexive Enter never discards work. */}
+                <button
+                  class="btn-secondary"
+                  ref={(el) => { if (p().dangerConfirm) queueMicrotask(() => el.focus()); }}
+                  onClick={() => settle(false)}
+                >{p().cancelLabel ?? 'Cancel'}</button>
                 <button
                   class="btn-primary"
                   classList={{ 'confirm-danger': !!p().dangerConfirm }}
-                  ref={(el) => queueMicrotask(() => el.focus())}
+                  ref={(el) => { if (!p().dangerConfirm) queueMicrotask(() => el.focus()); }}
                   onClick={() => settle(true)}
                 >
                   {p().confirmLabel ?? 'Confirm'}

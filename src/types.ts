@@ -41,6 +41,12 @@ export interface BranchInfo {
   is_local: boolean;
   is_head: boolean;
   target_sha: string;
+  /** Upstream of a local branch, e.g. "origin/main" (kept even when the remote branch is gone). */
+  upstream?: string | null;
+  /** Commits not on the upstream; null without an existing upstream ref. */
+  ahead?: number | null;
+  /** Commits on the upstream not on the branch. */
+  behind?: number | null;
 }
 
 export interface TagInfo {
@@ -109,6 +115,7 @@ export interface RebaseResult {
   conflicts: ConflictFile[];
   current_commit: number | null;
   total_commits: number | null;
+  message?: string;
 }
 
 export interface ReflogEntry {
@@ -140,9 +147,21 @@ export interface ConflictDetails {
   theirs: string;
   base: string | null;
   current: string;
+  /** "merge" | "rebase" | "cherry-pick" | "revert" | "stash" ('' on older backends). */
+  operation?: string;
+  /** What "ours" is; during a rebase it is the branch being rebased onto, not the user's branch. */
+  ours_label?: string;
+  theirs_label?: string;
 }
 
-export type ConflictStrategy = 'ours' | 'theirs' | 'both' | { manual: string };
+/** Mirrors Rust `UndoPlan` (cmd_describe_undo). */
+export interface UndoPlan {
+  can_undo: boolean;
+  action: string;
+  description: string;
+  operation: string;
+  target_sha: string | null;
+}
 
 export interface GitProfile {
   id: string;
@@ -152,14 +171,17 @@ export interface GitProfile {
   gpg_key_id: string | null;
 }
 
+/** Provider id passed to commands (the backend parses it case-insensitively). */
 export type ProviderKind = 'github' | 'gitlab' | 'bitbucket';
+/** How the backend serializes `ProviderType`. */
+export type ProviderType = 'GitHub' | 'GitLab' | 'Bitbucket';
 
 export interface ProviderUser {
   id: string;
   login: string;
   name: string | null;
   avatar_url: string | null;
-  provider: ProviderKind;
+  provider: ProviderType;
 }
 
 export type PRState = 'Open' | 'Closed' | 'Merged' | 'Draft';
@@ -251,6 +273,9 @@ export interface RebasePlan {
   onto_branch: string;
   commits: RebaseCommitPlan[];
   current_idx: number | null;
+  /** HEAD when the plan was prepared; applying refuses if HEAD moved since. */
+  head_sha?: string | null;
+  head_ref?: string | null;
 }
 
 export interface RebasePreview {
@@ -343,6 +368,10 @@ export interface HunkDTO {
   header: string;
   lines:  LineDTO[];
   staged: boolean;
+  /** Binary file: no lines. */
+  binary?: boolean;
+  /** The file diff exceeded the backend display limit; later lines/hunks are omitted. */
+  truncated?: boolean;
 }
 
 /** Mirrors Rust `git::blame::BlameLine` (date in unix seconds). */

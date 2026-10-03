@@ -48,11 +48,19 @@ interface AISettingsData {
 }
 
 export function AISettings(props: { onClose?: () => void }) {
+  // Saving over a config that could not be read would silently replace it: block Save then.
+  const [loadError, setLoadError] = createSignal<string | null>(null);
   const [saved, { refetch }] = createResource<AISettingsData>(() =>
-    invoke<AISettingsData>('cmd_get_ai_settings').catch(() => ({
-      provider: 'openrouter', model: 'openai/gpt-4o-mini',
-      base_url: null, template: 'conventional', has_key: false,
-    }))
+    invoke<AISettingsData>('cmd_get_ai_settings').then(
+      (data) => { setLoadError(null); return data; },
+      (e) => {
+        setLoadError(errorMessage(e, 'Could not load AI settings'));
+        return {
+          provider: 'openrouter', model: 'openai/gpt-4o-mini',
+          base_url: null, template: 'conventional', has_key: false,
+        };
+      },
+    )
   );
 
   const [provider, setProvider] = createSignal<ProviderId>('openrouter');
@@ -150,7 +158,8 @@ export function AISettings(props: { onClose?: () => void }) {
           <button
             class="btn-primary"
             onClick={handleSave}
-            disabled={saving() || (needsKey() && !keySaved() && !apiKey().trim())}
+            disabled={saving() || !!loadError() || (needsKey() && !keySaved() && !apiKey().trim())}
+            title={loadError() ? 'Settings could not be loaded — reopen this dialog to retry' : undefined}
           >
             {saving() ? 'Saving…' : 'Save'}
           </button>
@@ -158,6 +167,9 @@ export function AISettings(props: { onClose?: () => void }) {
       }
     >
       <div style="display:flex;flex-direction:column;gap:20px">
+        <Show when={loadError()}>
+          <div class="ai-load-error" role="alert">Could not load the saved AI settings: {loadError()}</div>
+        </Show>
 
         {/* Provider */}
         <div class="modal-form">

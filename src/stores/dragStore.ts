@@ -51,7 +51,6 @@ export function showRadialMenu(actions: DragAction[]) {
 export const DND_ACTION_MAP: Record<string, DragAction[]> = {
   'commit|commit': [
     { label: 'Cherry-pick', icon: 'cherry', action: 'cherry-pick' },
-    { label: 'Reorder',     icon: 'move',   action: 'reorder' },
     { label: 'Reset here',  icon: 'reset',  action: 'reset', danger: true },
   ],
   'commit|branch': [
@@ -62,9 +61,6 @@ export const DND_ACTION_MAP: Record<string, DragAction[]> = {
     { label: 'Merge',   icon: 'merge',  action: 'merge' },
     { label: 'Rebase',  icon: 'rebase', action: 'rebase' },
     { label: 'Compare', icon: 'diff',   action: 'compare' },
-  ],
-  'branch|commit': [
-    { label: 'Reset branch', icon: 'reset', action: 'reset-branch', danger: true },
   ],
   'file|stage':   [{ label: 'Stage',   icon: 'plus',  action: 'stage' }],
   'file|unstage': [{ label: 'Unstage', icon: 'minus', action: 'unstage' }],

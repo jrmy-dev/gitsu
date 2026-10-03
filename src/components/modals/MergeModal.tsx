@@ -1,8 +1,9 @@
 import { createSignal, createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
 import { activeModal, closeModal, openModal } from '../../stores/appStore';
-import { getActiveRepo, notifyRepoChanged } from '../../stores/repoStore';
+import { getActiveRepo } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 import type { BranchInfo, MergeResult } from '../../types';
@@ -41,24 +42,27 @@ export function MergeModal() {
     if (!r || !from || loading()) return;
     setLoading(true);
     try {
-      const res = await invoke<MergeResult>('cmd_merge', {
-        repoId: r.id,
-        fromBranch: from,
-        commitMessage: message().trim() || null,
+      await exclusive(r.id, 'merge', async () => {
+        try {
+          const res = await invoke<MergeResult>('cmd_merge', {
+            repoId: r.id,
+            fromBranch: from,
+            commitMessage: message().trim() || null,
+          });
+          closeModal();
+          if (res.success) {
+            showToast(`Merged ${from} into ${r.branch}`, 'success', res.message || undefined);
+          } else {
+            const n = res.conflicts.length;
+            showToast(`Merge has ${n} conflicting file${n === 1 ? '' : 's'}`, 'warn', res.message || 'Resolve them, then complete the merge.');
+            openModal('conflicts', { fromBranch: from } satisfies ConflictModalProps);
+          }
+        } catch (e) {
+          toastError(e, 'Merge failed');
+        }
       });
-      closeModal();
-      if (res.success) {
-        showToast(`Merged ${from} into ${r.branch}`, 'success', res.message || undefined);
-      } else {
-        const n = res.conflicts.length;
-        showToast(`Merge has ${n} conflicting file${n === 1 ? '' : 's'}`, 'warn', res.message || 'Resolve them, then complete the merge.');
-        openModal('conflicts', { fromBranch: from } satisfies ConflictModalProps);
-      }
-    } catch (e) {
-      toastError(e, 'Merge failed');
     } finally {
       setLoading(false);
-      notifyRepoChanged();
     }
   }
 

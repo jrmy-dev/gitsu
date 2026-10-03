@@ -1,8 +1,9 @@
 import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
 import { closeModal, activeModal } from '../../stores/appStore';
-import { getActiveRepo, notifyRepoChanged } from '../../stores/repoStore';
+import { getActiveRepo } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { confirm } from '../ConfirmDialog';
 import { errorMessage, toastError } from '../../utils/errorHandler';
@@ -38,25 +39,28 @@ export function StashActions() {
     }
     setBusy(cmd);
     try {
-      await invoke(cmd, { repoId: r.id, index: s.index ?? 0 });
-      // libgit2 can apply a stash "successfully" while leaving conflicted files behind.
-      if (cmd !== 'cmd_stash_drop' && await openConflictsIfNeeded(r.id)) {
-        showToast(`${DONE[cmd]} with conflicts`, 'warn', 'Resolve the conflicted files, then commit.');
-      } else {
-        showToast(DONE[cmd], 'success', s.message);
-        closeModal();
-      }
-    } catch (e) {
-      if (cmd !== 'cmd_stash_drop' && await openConflictsIfNeeded(r.id)) {
-        showToast('Stash applied with conflicts', 'warn', `${errorMessage(e)} — the stash was kept.`);
-      } else if (isConflictError(errorMessage(e))) {
-        showToast('Stash conflicts with your changes', 'warn', `${errorMessage(e)} — commit or stash your changes first; the stash was kept.`);
-      } else {
-        toastError(e, `Could not ${cmd.replace('cmd_stash_', '')} stash`);
-      }
+      await exclusive(r.id, 'stash', async () => {
+        try {
+          await invoke(cmd, { repoId: r.id, index: s.index ?? 0 });
+          // libgit2 can apply a stash "successfully" while leaving conflicted files behind.
+          if (cmd !== 'cmd_stash_drop' && await openConflictsIfNeeded(r.id)) {
+            showToast(`${DONE[cmd]} with conflicts`, 'warn', 'Resolve the conflicted files, then commit.');
+          } else {
+            showToast(DONE[cmd], 'success', s.message);
+            closeModal();
+          }
+        } catch (e) {
+          if (cmd !== 'cmd_stash_drop' && await openConflictsIfNeeded(r.id)) {
+            showToast('Stash applied with conflicts', 'warn', `${errorMessage(e)} — the stash was kept.`);
+          } else if (isConflictError(errorMessage(e))) {
+            showToast('Stash conflicts with your changes', 'warn', `${errorMessage(e)} — commit or stash your changes first; the stash was kept.`);
+          } else {
+            toastError(e, `Could not ${cmd.replace('cmd_stash_', '')} stash`);
+          }
+        }
+      });
     } finally {
       setBusy(null);
-      notifyRepoChanged();
     }
   }
 

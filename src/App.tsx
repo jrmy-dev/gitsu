@@ -1,4 +1,4 @@
-import { createSignal, createEffect, onMount, onCleanup, Show } from 'solid-js';
+import { createSignal, createEffect, createMemo, onMount, onCleanup, Show, ErrorBoundary } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { Titlebar } from './components/Titlebar';
@@ -33,6 +33,9 @@ import { MergeModal } from './components/modals/MergeModal';
 import { CherryPickModal } from './components/modals/CherryPickModal';
 import { NewTag } from './components/modals/NewTag';
 import { StashActions } from './components/modals/StashActions';
+import { FileAtCommit, type FileAtCommitProps } from './components/modals/FileAtCommit';
+import { CompareRefs, type CompareRefsProps } from './components/modals/CompareRefs';
+import { MissingRepoPanel } from './components/MissingRepo';
 
 import {
   terminalOpen,
@@ -59,8 +62,8 @@ import {
 } from './stores/repoStore';
 import { initOnboarding } from './stores/onboardingStore';
 import { registerGlobalShortcuts } from './shortcuts';
-import { busyOp } from './gitActions';
-import { toastError } from './utils/errorHandler';
+import { exclusive } from './gitActions';
+import { errorMessage, toastError } from './utils/errorHandler';
 import { repoStatusChanged } from './utils/shellUtils';
 import { showToast } from './components/Toast';
 
@@ -112,24 +115,27 @@ export default function App() {
 
   // ── Auto-fetch (Settings > General); 0 disables it ────────────────────────
   const fetchFailedFor = new Set<string>();
+  // Memo: saving any other setting must not restart the timer.
+  const fetchSecs = createMemo(() => appSettings().auto_fetch_interval_secs);
   createEffect(() => {
-    const secs = appSettings().auto_fetch_interval_secs;
+    const secs = fetchSecs();
     const id = activeRepoId();
     if (!id || !secs || secs <= 0) return;
-    const timer = setInterval(async () => {
-      // Never overlap a user-initiated fetch/pull/push.
-      if (busyOp() || activeRepoId() !== id) return;
-      try {
-        await invoke('cmd_fetch', { repoId: id, remote: null });
-        fetchFailedFor.delete(id);
-        notifyRepoChanged();
-      } catch (e) {
-        // Report once per repo so an offline laptop doesn't get a toast every interval.
-        if (!fetchFailedFor.has(id)) {
-          fetchFailedFor.add(id);
-          toastError(e, 'Auto-fetch failed');
+    const timer = setInterval(() => {
+      if (activeRepoId() !== id) return;
+      // Under the repository lock, quietly skipped while any other operation runs.
+      void exclusive(id, 'auto-fetch', async () => {
+        try {
+          await invoke('cmd_fetch', { repoId: id, remote: null });
+          fetchFailedFor.delete(id);
+        } catch (e) {
+          // Report once per repo so an offline laptop doesn't get a toast every interval.
+          if (!fetchFailedFor.has(id)) {
+            fetchFailedFor.add(id);
+            toastError(e, 'Auto-fetch failed');
+          }
         }
-      }
+      }, { quiet: true });
     }, Math.max(30, secs) * 1000);
     onCleanup(() => clearInterval(timer));
   });
@@ -183,7 +189,10 @@ export default function App() {
     }
   });
 
+  const activeRepo = () => openRepos().find(r => r.id === activeRepoId()) ?? null;
+
   return (
+    <ErrorBoundary fallback={(err, reset) => <CrashScreen error={err} reset={reset} />}>
     <ConfirmProvider>
       <div class="app-shell">
         <Titlebar />
@@ -207,6 +216,7 @@ export default function App() {
               </div>
             }
           >
+            <Show when={!activeRepo()?.missing} fallback={<MissingRepoPanel repo={activeRepo()!} />}>
             <div class="app-center">
               <CommitFilter count={commitCount()} />
               <div class="app-center-body">
@@ -222,6 +232,7 @@ export default function App() {
             <div class="app-right">
               <Staging repoId={activeRepoId() ?? ''} />
             </div>
+            </Show>
           </Show>
           <Show when={prPanelOpen()}>
             <PRPanel repoId={activeRepoId()} />
@@ -246,8 +257,15 @@ export default function App() {
         <Show when={activeModal()?.name === 'repo-picker'}>
           <RepoPicker onClose={() => closeModal()} />
         </Show>
-        <Show when={activeModal()?.name === 'commit-details'}>
-          <CommitDetails sha={activeModal()?.props as string} repoId={activeRepoId() ?? ''} onClose={() => closeModal()} />
+        {/* Repo-bound modals mount only with an open repository (keyed: one instance per repo). */}
+        <Show when={activeModal()?.name === 'commit-details' && activeRepoId()} keyed>
+          {(id) => <CommitDetails sha={activeModal()?.props as string} repoId={id} onClose={() => closeModal()} />}
+        </Show>
+        <Show when={activeModal()?.name === 'file-at-commit' && activeRepoId()} keyed>
+          {(id) => <FileAtCommit repoId={id} target={activeModal()?.props as FileAtCommitProps} />}
+        </Show>
+        <Show when={activeModal()?.name === 'compare' && activeRepoId()} keyed>
+          {(id) => <CompareRefs repoId={id} refs={activeModal()?.props as CompareRefsProps} />}
         </Show>
         <Show when={activeModal()?.name === 'ai-settings'}>
           <AISettings onClose={() => closeModal()} />
@@ -273,8 +291,8 @@ export default function App() {
         <Show when={activeModal()?.name === 'settings'}>
           <SettingsPanel />
         </Show>
-        <Show when={activeModal()?.name === 'rebase'}>
-          <InteractiveRebaseModal repoId={activeRepoId() ?? ''} onClose={() => closeModal()} />
+        <Show when={activeModal()?.name === 'rebase' && activeRepoId()} keyed>
+          {(id) => <InteractiveRebaseModal repoId={id} onClose={() => closeModal()} />}
         </Show>
         <Show when={activeModal()?.name === 'merge'}>
           <MergeModal />
@@ -285,10 +303,28 @@ export default function App() {
         <Show when={activeModal()?.name === 'new-tag'}>
           <NewTag />
         </Show>
-        <Show when={activeModal()?.name === 'add-worktree'}>
-          <WorktreeManager repoId={activeRepoId() ?? ''} onClose={() => closeModal()} />
+        <Show when={activeModal()?.name === 'add-worktree' && activeRepoId()} keyed>
+          {(id) => <WorktreeManager repoId={id} onClose={() => closeModal()} />}
         </Show>
       </div>
     </ConfirmProvider>
+    </ErrorBoundary>
+  );
+}
+
+/** Last-resort fallback when a render error escapes every component. */
+function CrashScreen(props: { error: unknown; reset: () => void }) {
+  return (
+    <div class="app-crash" role="alert">
+      <div class="app-crash-card">
+        <h2 class="app-crash-title">Something went wrong</h2>
+        <p class="app-crash-sub">Gitsu hit an unexpected error. Your repositories are not affected.</p>
+        <pre class="app-crash-detail">{errorMessage(props.error, 'Unknown error')}</pre>
+        <div class="app-crash-actions">
+          <button class="btn-secondary" onClick={() => props.reset()}>Try again</button>
+          <button class="btn-primary" onClick={() => window.location.reload()}>Reload Gitsu</button>
+        </div>
+      </div>
+    </div>
   );
 }

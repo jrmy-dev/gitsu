@@ -54,6 +54,7 @@ function themeFromTokens(): ITheme {
 
 /** Terminal output that may mean the repo changed (prompt redraw after a git command). */
 const REFRESH_DEBOUNCE_MS = 800;
+const INPUT_ERROR_COOLDOWN_MS = 3000;
 
 export function IntegratedTerminal(props: { repoId: string | null }) {
   let containerRef!: HTMLDivElement;
@@ -63,6 +64,7 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
   let unlistenExit: UnlistenFn | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   let typedSinceRefresh = false;
+  let inputErrorShown = false;
 
   const term = new Terminal({
     theme: themeFromTokens(),
@@ -102,7 +104,13 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
   term.onData(data => {
     if (!sessionId) return;
     if (data.includes('\r')) typedSinceRefresh = true;
-    invoke('cmd_terminal_input', { sessionId, input: data }).catch(() => {});
+    invoke('cmd_terminal_input', { sessionId, input: data }).catch((e) => {
+      // e.g. "Terminal is not accepting input" when the shell stops reading: say so once.
+      if (inputErrorShown || disposed) return;
+      inputErrorShown = true;
+      term.writeln(`\r\n\x1b[31m${errorMessage(e, 'Terminal input failed')}\x1b[0m`);
+      setTimeout(() => { inputErrorShown = false; }, INPUT_ERROR_COOLDOWN_MS);
+    });
   });
 
   onMount(async () => {
@@ -116,33 +124,39 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
       return;
     }
 
-    // Subscribe BEFORE the PTY starts so the first prompt isn't lost. The backend may honour a
-    // client-proposed `sessionId`; if it returns a different id we re-subscribe and nudge a redraw.
+    // Subscribe BEFORE the PTY starts (under the session id we propose, which the backend
+    // honours) so the first prompt isn't lost.
     const proposed = crypto.randomUUID();
-    const subscribe = async (id: string) => {
-      unlistenData?.(); unlistenExit?.();
-      unlistenData = await listen<string>(`terminal-data-${id}`, (e) => {
+    // A listener registered after unmount would never be removed: drop it right away.
+    const keep = (unlisten: UnlistenFn): UnlistenFn | null => {
+      if (disposed) { unlisten(); return null; }
+      return unlisten;
+    };
+    try {
+      unlistenData = keep(await listen<string>(`terminal-data-${proposed}`, (e) => {
         term.write(e.payload);
         // After the user ran a command, refresh repo views once output settles.
         if (typedSinceRefresh) {
           clearTimeout(refreshTimer);
           refreshTimer = setTimeout(() => { typedSinceRefresh = false; notifyRepoChanged(); }, REFRESH_DEBOUNCE_MS);
         }
-      });
-      unlistenExit = await listen<number>(`terminal-exit-${id}`, (e) => {
+      }));
+      if (disposed) return;
+      unlistenExit = keep(await listen<number>(`terminal-exit-${proposed}`, (e) => {
         const code = typeof e.payload === 'number' ? ` with code ${e.payload}` : '';
         term.writeln(`\r\n\x1b[2m[process exited${code}]\x1b[0m`);
         sessionId = null;
-      });
-    };
-    try { await subscribe(proposed); } catch {}
+      }));
+    } catch {
+      // Event API unavailable (not running inside Tauri): the terminal stays output-less.
+    }
     if (disposed) return;
 
     let id: string;
     try {
       id = await invoke<string>('cmd_create_terminal', { repoId: props.repoId, sessionId: proposed });
     } catch (e) {
-      term.writeln(`\x1b[31mFailed to start terminal: ${errorMessage(e)}\x1b[0m`);
+      if (!disposed) term.writeln(`\x1b[31mFailed to start terminal: ${errorMessage(e)}\x1b[0m`);
       return;
     }
     if (disposed) {
@@ -150,15 +164,7 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
       return;
     }
     sessionId = id;
-    const missedStart = id !== proposed;
-    if (missedStart) {
-      try { await subscribe(id); } catch {}
-      if (disposed) return;
-    }
-
     syncSize();
-    // The prompt was printed before we could subscribe: ask the shell to redraw it.
-    if (missedStart) invoke('cmd_terminal_input', { sessionId: id, input: '\r' }).catch(() => {});
     term.focus();
   });
 

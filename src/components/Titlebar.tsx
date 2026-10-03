@@ -8,7 +8,8 @@ import { shortcutHint } from '../shortcuts';
 import { disambiguateRepoNames } from '../utils/shellUtils';
 
 function tabTitle(repo: ManagedRepo): string {
-  const changes = repo.staged_count + repo.unstaged_count;
+  if (repo.missing) return `${repo.path}\nFolder not found — open the tab to locate or remove it`;
+  const changes = repo.staged_count + repo.unstaged_count + (repo.untracked_count ?? 0) + (repo.conflicted_count ?? 0);
   return `${repo.path}\n${repo.branch}${changes ? ` · ${changes} changed file${changes === 1 ? '' : 's'}` : ''}`;
 }
 
@@ -33,7 +34,7 @@ export function Titlebar(): JSX.Element {
               role="tab"
               tabIndex={0}
               aria-selected={repo.id === activeRepoId()}
-              classList={{ active: repo.id === activeRepoId() }}
+              classList={{ active: repo.id === activeRepoId(), missing: !!repo.missing }}
               title={tabTitle(repo)}
               onClick={() => { if (repo.id !== activeRepoId()) switchRepo(repo.id); }}
               // Middle-click closes a tab, as in browsers and GitKraken.

@@ -1,8 +1,9 @@
 import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
 import { closeModal } from '../../stores/appStore';
-import { getActiveRepo, notifyRepoChanged } from '../../stores/repoStore';
+import { getActiveRepo } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 
@@ -17,19 +18,22 @@ export function Stash() {
     if (!repo || loading()) return;
     setLoading(true);
     try {
-      await invoke('cmd_stash_create', {
-        repoId: repo.id,
-        message: msg().trim() || null,
-        keepIndex: keepIndex(),
-        includeUntracked: includeUntracked(),
+      await exclusive(repo.id, 'stash', async () => {
+        try {
+          await invoke('cmd_stash_create', {
+            repoId: repo.id,
+            message: msg().trim() || null,
+            keepIndex: keepIndex(),
+            includeUntracked: includeUntracked(),
+          });
+          showToast('Changes stashed', 'success', msg().trim() || undefined);
+          closeModal();
+        } catch (e) {
+          toastError(e, 'Could not stash changes');
+        }
       });
-      showToast('Changes stashed', 'success', msg().trim() || undefined);
-      closeModal();
-    } catch (e) {
-      toastError(e, 'Could not stash changes');
     } finally {
       setLoading(false);
-      notifyRepoChanged();
     }
   }
 

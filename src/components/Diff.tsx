@@ -2,17 +2,18 @@ import { createSignal, createEffect, createMemo, on, onCleanup, For, Show } from
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import {
-  diffMode, setDiffMode, blameOn, setBlameOn, repoVersion, notifyRepoChanged,
+  diffMode, setDiffMode, blameOn, setBlameOn, repoVersion,
   selectedFilePath, setSelectedFilePath, setSelectedCommitSha,
 } from '../stores/repoStore';
-import { activeModal } from '../stores/appStore';
+import { activeModal, openModal } from '../stores/appStore';
+import { exclusive } from '../gitActions';
 import {
   fetchWorkdirStatus, fetchWorkdirDiff, selectWorkdirFile, selectedFileSide, WIP_SHA,
 } from '../stores/workdirStore';
 import type { WorkdirEntry, WorkdirSnapshot } from '../stores/workdirStore';
 import type { CommitDetailsInfo, BlameLineDTO, FileChange, HunkDTO } from '../types';
 import {
-  parseUnifiedDiff, diffLineCount, toSplitRows, splitPath, fromHunkDTOs, countChanges, lineKey, planLineStaging,
+  parseUnifiedDiff, diffLineCount, toSplitRows, splitPath, fromHunkDTOs, hunkFlags, countChanges, lineKey, planLineStaging,
 } from '../utils/diffParser';
 import type { FileDiff, DiffHunk, DiffLine } from '../utils/diffParser';
 import { statusCode, statusClass, statusTitle } from '../utils/fileStatus';
@@ -42,7 +43,7 @@ interface ListItem {
 }
 
 function formatDate(secs: number): string {
-  return new Date(secs * 1000).toLocaleString(undefined, {
+  return new Date(secs * 1000).toLocaleString('en', {
     year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
   });
 }
@@ -141,17 +142,22 @@ export function Diff(props: DiffProps) {
     const d = details();
     if (!id || !sha || !path || !d || !detailsMatch()) { setCommitDiff(null); return; }
     const parent = d.parents[0] ?? '';
+    // A pathspec on the new name alone would hide the old side of a rename (showing a full
+    // add): diff the whole commit for renames and pick the file out of it.
+    const status = d.changed_files.find(f => f.path === path)?.status;
+    const renamed = typeof status === 'object' && status !== null && 'Renamed' in status;
     setLoadingDiff(true);
     setCommitDiffErr(null);
-    invoke<string>('cmd_get_diff', { repoId: id, fromSha: parent, toSha: d.sha, path }).then(
+    invoke<string>('cmd_get_diff', { repoId: id, fromSha: parent, toSha: d.sha, path: renamed ? null : path }).then(
       text => {
         if (props.repoId !== id || commitSha() !== sha || commitFile() !== path || repoVersion() !== version) return;
         const files = parseUnifiedDiff(text);
-        setCommitDiff(files.find(f => f.path === path || f.oldPath === path) ?? files[0] ?? null);
+        const match = files.find(f => f.newPath === path) ?? files.find(f => f.path === path || f.oldPath === path);
+        setCommitDiff(match ?? (renamed ? null : files[0] ?? null));
         setLoadingDiff(false);
       },
       e => {
-        if (props.repoId !== id || commitSha() !== sha || commitFile() !== path) return;
+        if (props.repoId !== id || commitSha() !== sha || commitFile() !== path || repoVersion() !== version) return;
         setCommitDiff(null);
         setCommitDiffErr(errorMessage(e));
         setLoadingDiff(false);
@@ -161,7 +167,9 @@ export function Diff(props: DiffProps) {
 
   // Precise per-side hunks (index→workdir = unstaged, HEAD→index = staged) for the selected
   // working-tree file. Null means "not loaded / unsupported": fall back to the combined diff.
-  const [wipHunks, setWipHunks] = createSignal<{ path: string; unstaged: DiffHunk[]; staged: DiffHunk[] } | null>(null);
+  interface SideHunks { hunks: DiffHunk[]; binary: boolean; truncated: boolean }
+  const [wipHunks, setWipHunks] = createSignal<{ path: string; unstaged: SideHunks; staged: SideHunks } | null>(null);
+  const side = (dtos: HunkDTO[]): SideHunks => ({ hunks: fromHunkDTOs(dtos), ...hunkFlags(dtos) });
   createEffect(() => {
     const id = props.repoId;
     const path = selectedFilePath();
@@ -172,8 +180,8 @@ export function Diff(props: DiffProps) {
         if (props.repoId !== id || selectedFilePath() !== path || repoVersion() !== version) return;
         setWipHunks({
           path,
-          unstaged: fromHunkDTOs(dtos.filter(h => !h.staged)),
-          staged:   fromHunkDTOs(dtos.filter(h => h.staged)),
+          unstaged: side(dtos.filter(h => !h.staged)),
+          staged:   side(dtos.filter(h => h.staged)),
         });
       },
       () => { if (props.repoId === id && selectedFilePath() === path) setWipHunks(null); },
@@ -193,11 +201,13 @@ export function Diff(props: DiffProps) {
     const w = precise();
     const e = wdEntry();
     if (!w || !e || combined?.binary) return combined;
-    const hunks = e.side === 'staged' ? w.staged : w.unstaged;
-    if (!hunks.length && !(e.side === 'staged' ? w.unstaged : w.staged).length) return combined;
+    const mine = e.side === 'staged' ? w.staged : w.unstaged;
+    const other = e.side === 'staged' ? w.unstaged : w.staged;
+    if (!mine.hunks.length && !mine.binary && !other.hunks.length && !other.binary) return combined;
     return {
       oldPath: combined?.oldPath ?? path, newPath: combined?.newPath ?? path, path,
-      status: combined?.status ?? 'modified', binary: false, hunks, ...countChanges(hunks),
+      status: combined?.status ?? 'modified', binary: mine.binary, truncated: mine.truncated,
+      hunks: mine.hunks, ...countChanges(mine.hunks),
     };
   };
 
@@ -217,11 +227,18 @@ export function Diff(props: DiffProps) {
   const isUnstagedSide = () => mode() === 'workdir' && wdEntry()?.side === 'unstaged';
   const canStagePartial = () => {
     const e = wdEntry(); const f = fileDiff();
-    if (!isUnstagedSide() || !e || e.status === 'Untracked' || !f || f.binary) return false;
+    if (!isUnstagedSide() || !e || e.status === 'Untracked' || !f || f.binary || f.truncated) return false;
     // Hunk/line indices refer to the index→workdir diff. Without per-side hunks we only have
     // HEAD→workdir, which lines up only when nothing of this file is staged yet.
     return !!precise() || !isPartiallyStaged(e.path);
   };
+  // Staged side: hunk / line indices refer to the HEAD→index hunks, only known precisely.
+  const canUnstagePartial = () => {
+    const e = wdEntry(); const f = fileDiff();
+    if (mode() !== 'workdir' || e?.side !== 'staged' || !precise() || !f || f.binary || f.truncated) return false;
+    return true;
+  };
+  const canPartial = () => canStagePartial() || canUnstagePartial();
 
   // ── Blame (commit mode only: the backend blames committed content) ─────────
   const [blame, setBlame] = createSignal<Map<number, BlameLineDTO>>(new Map());
@@ -237,11 +254,16 @@ export function Diff(props: DiffProps) {
 
   // ── Actions ────────────────────────────────────────────────────────────────
   async function run(action: () => Promise<unknown>, errorTitle: string) {
-    if (!props.repoId || busy()) return;
+    const id = props.repoId;
+    if (!id || busy()) return;
     setBusy(true);
-    try { await action(); }
-    catch (e) { toastError(e, errorTitle); }
-    finally { setBusy(false); notifyRepoChanged(); }
+    try {
+      await exclusive(id, 'staging', async () => {
+        try { await action(); } catch (e) { toastError(e, errorTitle); }
+      });
+    } finally {
+      setBusy(false);
+    }
   }
 
   const stageFile = () => {
@@ -259,37 +281,51 @@ export function Diff(props: DiffProps) {
     }, `Failed to unstage ${e.path}`);
   };
   const discardFile = async () => {
-    const e = wdEntry(); if (!e || e.status === 'Untracked') return;
+    const e = wdEntry(); if (!e || e.side === 'conflicted') return;
+    const untracked = e.status === 'Untracked';
+    const includeStaged = e.side === 'staged';
     const ok = await confirm({
-      title: 'Discard changes?',
-      message: `Unstaged changes to ${e.path} will be lost. This cannot be undone.`,
-      confirmLabel: 'Discard',
+      title: untracked ? 'Delete untracked file?' : includeStaged ? 'Discard all changes?' : 'Discard changes?',
+      message: untracked
+        ? `${e.path} is not tracked by Git and will be deleted. This cannot be undone.`
+        : includeStaged
+          ? `Staged and unstaged changes to ${e.path} will be lost; the file goes back to its last committed state. This cannot be undone.`
+          : `Unstaged changes to ${e.path} will be lost. This cannot be undone.`,
+      confirmLabel: untracked ? 'Delete' : 'Discard',
       dangerConfirm: true,
     });
-    if (ok) await run(() => invoke('cmd_discard_changes', { repoId: props.repoId, path: e.path }), `Failed to discard ${e.path}`);
+    if (ok) await run(() => invoke('cmd_discard_changes', { repoId: props.repoId, path: e.path, includeStaged }), `Failed to discard ${e.path}`);
   };
   const stageHunk = (idx: number) => {
     const path = selectedFilePath(); if (!path) return;
     return run(() => invoke('cmd_stage_hunk', { repoId: props.repoId, path, hunkIdx: idx }), 'Failed to stage hunk');
   };
+  const unstageHunk = (idx: number) => {
+    const path = selectedFilePath(); if (!path) return;
+    return run(() => invoke('cmd_unstage_hunk', { repoId: props.repoId, path, hunkIndex: idx }), 'Failed to unstage hunk');
+  };
+  const unstageSelectedLines = () => {
+    const path = selectedFilePath(); const sel = selLines();
+    if (!path || !sel.size) return;
+    const { addedRanges, removedRanges } = planLineStaging(sel);
+    return run(async () => {
+      await invoke('cmd_unstage_lines', { repoId: props.repoId, path, addedRanges, removedRanges });
+      showToast(`Unstaged ${sel.size} line${sel.size > 1 ? 's' : ''}`, 'success');
+    }, 'Failed to unstage lines');
+  };
   const stageSelectedLines = () => {
     const path = selectedFilePath(); const sel = selLines(); const f = fileDiff();
     if (!path || !sel.size || !f) return;
-    const plan = planLineStaging(f.hunks, sel);
-    if (plan.extra > 0) {
-      showToast('Selection cannot be staged exactly', 'warn',
-        `It would also stage ${plan.extra} unselected line${plan.extra > 1 ? 's' : ''} with the same line number. Select the matching added/removed lines too, or stage the whole hunk.`);
-      return;
-    }
+    const { addedRanges, removedRanges } = planLineStaging(sel);
     return run(async () => {
-      await invoke('cmd_stage_lines', { repoId: props.repoId, path, lineRanges: plan.ranges });
+      await invoke('cmd_stage_lines', { repoId: props.repoId, path, addedRanges, removedRanges });
       showToast(`Staged ${sel.size} line${sel.size > 1 ? 's' : ''}`, 'success');
     }, 'Failed to stage lines');
   };
 
   function toggleLine(line: DiffLine, shift: boolean) {
     const key = lineKey(line);
-    if (!canStagePartial() || !key) return;
+    if (!canPartial() || !key) return;
     const next = new Set(selLines());
     if (shift && lastClicked) {
       const keys = (fileDiff()?.hunks ?? []).flatMap(h => h.lines).map(lineKey).filter((k): k is string => !!k);
@@ -418,7 +454,7 @@ export function Diff(props: DiffProps) {
         </button>
       </div>
 
-      <div class="dv-main">
+      <div class="dv-main" classList={{ 'is-workdir': mode() === 'workdir' }}>
         {/* ── File list ── */}
         <div class="dv-files">
           <Show
@@ -471,24 +507,42 @@ export function Diff(props: DiffProps) {
                     </button>
                     <button class="diff-tool-btn" onClick={() => setSelLines(new Set<string>())}>Clear</button>
                   </Show>
-                  <Show when={wdEntry()!.status !== 'Untracked'}>
-                    <button class="diff-tool-btn wt-danger" disabled={busy()} onClick={discardFile}>Discard</button>
-                  </Show>
+                  <button class="diff-tool-btn wt-danger" disabled={busy()} onClick={discardFile}>
+                    {wdEntry()!.status === 'Untracked' ? 'Delete' : 'Discard'}
+                  </button>
                   <button class="diff-tool-btn accent" disabled={busy()} onClick={stageFile}>Stage file</button>
                 </Show>
                 <Show when={mode() === 'workdir' && wdEntry()?.side === 'staged'}>
+                  <Show when={selLines().size > 0}>
+                    <button class="diff-tool-btn" disabled={busy()} onClick={unstageSelectedLines}>
+                      Unstage {selLines().size} line{selLines().size > 1 ? 's' : ''}
+                    </button>
+                    <button class="diff-tool-btn" onClick={() => setSelLines(new Set<string>())}>Clear</button>
+                  </Show>
+                  <button class="diff-tool-btn wt-danger" disabled={busy()} title="Discard staged and unstaged changes" onClick={discardFile}>Discard</button>
                   <button class="diff-tool-btn" disabled={busy()} onClick={unstageFile}>Unstage file</button>
                 </Show>
                 <div class="diff-seg">
-                  <button class="diff-seg-btn" classList={{ active: diffMode() === 'inline' }} onClick={() => setDiffMode('inline')}>Inline</button>
-                  <button class="diff-seg-btn" classList={{ active: diffMode() === 'split' }} onClick={() => setDiffMode('split')}>Split</button>
+                  <button class="diff-seg-btn" classList={{ active: diffMode() === 'inline' }} aria-pressed={diffMode() === 'inline'} onClick={() => setDiffMode('inline')}>Inline</button>
+                  <button class="diff-seg-btn" classList={{ active: diffMode() === 'split' }} aria-pressed={diffMode() === 'split'} onClick={() => setDiffMode('split')}>Split</button>
                 </div>
+                <Show when={mode() === 'commit' && activeStatus() !== 'Deleted' && details()}>
+                  {(d) => (
+                    <button
+                      class="diff-tool-btn"
+                      title="Show the whole file as it is in this commit"
+                      onClick={() => openModal('file-at-commit', { sha: d().sha, path: activePath()! })}
+                    >View file</button>
+                  )}
+                </Show>
                 <Show when={mode() === 'commit'}>
                   <button
                     class="diff-tool-btn"
-                    classList={{ active: blameOn() }}
+                    classList={{ active: blameOn() && diffMode() === 'inline' }}
+                    aria-pressed={blameOn() && diffMode() === 'inline'}
+                    disabled={diffMode() === 'split'}
                     onClick={() => setBlameOn(v => !v)}
-                    title={diffMode() === 'split' ? 'Blame is shown in inline mode' : 'Toggle blame'}
+                    title={diffMode() === 'split' ? 'Blame is only available in inline mode' : 'Toggle blame'}
                   >Blame</button>
                 </Show>
               </div>
@@ -497,8 +551,8 @@ export function Diff(props: DiffProps) {
             <Show when={mode() === 'workdir' && !precise() && wdEntry() && isPartiallyStaged(wdEntry()!.path)}>
               <div class="dv-notice">This file has staged and unstaged changes — showing the combined diff against HEAD. Hunk and line staging are disabled for it.</div>
             </Show>
-            <Show when={canStagePartial() && diffMode() === 'inline'}>
-              <div class="dv-hint">Tip: click changed lines (Shift for a range) to stage only those lines.</div>
+            <Show when={canPartial() && diffMode() === 'inline'}>
+              <div class="dv-hint">Tip: click changed lines (Shift for a range) to {canUnstagePartial() ? 'unstage' : 'stage'} only those lines.</div>
             </Show>
 
             <div class="dv-body">
@@ -509,9 +563,10 @@ export function Diff(props: DiffProps) {
                 forceLarge={forceLarge()}
                 onForceLarge={() => setForceLarge(true)}
                 split={diffMode() === 'split'}
-                canStageHunks={canStagePartial()}
+                canStageHunks={canPartial()}
+                hunkLabel={canUnstagePartial() ? 'Unstage hunk' : 'Stage hunk'}
                 busy={busy()}
-                onStageHunk={stageHunk}
+                onStageHunk={(idx) => (canUnstagePartial() ? unstageHunk(idx) : stageHunk(idx))}
                 selected={selLines()}
                 onLineClick={toggleLine}
                 blame={showBlame() ? blame() : null}
@@ -568,7 +623,7 @@ function FileGroup(props: {
 
 // ── Diff body ────────────────────────────────────────────────────────────────
 
-interface DiffBodyProps {
+export interface DiffBodyProps {
   file:          FileDiff | null;
   loading:       boolean;
   error:         string | null;
@@ -576,6 +631,7 @@ interface DiffBodyProps {
   onForceLarge:  () => void;
   split:         boolean;
   canStageHunks: boolean;
+  hunkLabel?:    string;
   busy:          boolean;
   onStageHunk:   (idx: number) => void;
   selected:      Set<string>;
@@ -583,19 +639,22 @@ interface DiffBodyProps {
   blame:         Map<number, BlameLineDTO> | null;
 }
 
-function DiffBody(props: DiffBodyProps): JSX.Element {
+export function DiffBody(props: DiffBodyProps): JSX.Element {
   const lineCount = () => (props.file ? diffLineCount(props.file) : 0);
   return (
     <Show when={!props.error} fallback={<div class="dv-empty dv-error">{props.error}</div>}>
       <Show when={props.file} fallback={<div class="dv-empty">{props.loading ? 'Loading diff…' : 'No changes to show for this file.'}</div>}>
         {(file) => (
           <Show when={!file().binary} fallback={<div class="dv-empty">Binary file — no text diff available.</div>}>
+            <Show when={file().truncated}>
+              <div class="dv-notice dv-truncated" role="status">Diff truncated: this file is too large to display completely. Line staging is disabled for it.</div>
+            </Show>
             <Show when={file().hunks.length > 0} fallback={<div class="dv-empty">No content changes (empty file or mode change only).</div>}>
               <Show
                 when={props.forceLarge || lineCount() <= LARGE_DIFF_LINES}
                 fallback={
                   <div class="dv-empty">
-                    Large diff ({lineCount().toLocaleString()} lines) hidden for performance.
+                    Large diff ({lineCount().toLocaleString('en')} lines) hidden for performance.
                     <button class="diff-tool-btn" onClick={props.onForceLarge}>Show anyway</button>
                   </div>
                 }
@@ -608,7 +667,7 @@ function DiffBody(props: DiffBodyProps): JSX.Element {
                           <span class="dv-hunk-at">@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@</span>
                           <span class="dv-hunk-ctx">{hunk.section}</span>
                           <Show when={props.canStageHunks}>
-                            <button class="diff-stage-hunk" disabled={props.busy} onClick={() => props.onStageHunk(hi())}>Stage hunk</button>
+                            <button class="diff-stage-hunk" disabled={props.busy} onClick={() => props.onStageHunk(hi())}>{props.hunkLabel ?? 'Stage hunk'}</button>
                           </Show>
                         </div>
                         <Show when={props.split} fallback={<InlineHunk hunk={hunk} {...props} />}>
@@ -642,7 +701,7 @@ function InlineHunk(props: DiffBodyProps & { hunk: DiffHunk }) {
           >
             <Show when={props.blame}>
               <span class="dv-blame" title={b() ? `${b()!.author} · ${formatDate(b()!.date)}\n${b()!.sha.slice(0, 7)} ${b()!.message}` : ''}>
-                <Show when={b()}>{initials(b()!.author)} <span class="dv-blame-date">{new Date(b()!.date * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: '2-digit' })}</span></Show>
+                <Show when={b()}>{initials(b()!.author)} <span class="dv-blame-date">{new Date(b()!.date * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: '2-digit' })}</span></Show>
               </span>
             </Show>
             <span class="dv-ln">{line.oldNo ?? ''}</span>

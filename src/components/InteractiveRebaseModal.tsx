@@ -1,9 +1,11 @@
 import { createSignal, createEffect, For, Index, Show, onMount, onCleanup } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { exclusive } from '../gitActions';
 import { ModalFrame } from './modals/ModalFrame';
 import { showToast } from './Toast';
 import { errorMessage } from '../utils/errorHandler';
-import { getActiveRepo, notifyRepoChanged, selectedCommitSha } from '../stores/repoStore';
+import { getActiveRepo, selectedCommitSha } from '../stores/repoStore';
+import { asCommitSha } from './graph/graphStore';
 import { isEditableTarget } from '../shortcuts';
 import type { BranchInfo, RebaseAction, RebaseCommitPlan, RebasePlan, RebasePreview, StatusInfo } from '../types';
 
@@ -45,7 +47,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
   const [rewordingIdx, setRewordingIdx] = createSignal<number | null>(null);
 
   const [dirty, setDirty] = createSignal(false);
-  const selectedSha = selectedCommitSha();
+  const selectedSha = asCommitSha(selectedCommitSha());
   const currentBranch = () => getActiveRepo()?.branch;
 
   // apply_rebase refuses a dirty tree; checking up front gives a clear message before planning.
@@ -165,17 +167,20 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     if (await checkDirty()) { setLoading(false); return; }
     setStep('applying');
     try {
-      await invoke('cmd_apply_rebase', { repoId: props.repoId, plan: p });
-      const n = preview()?.estimated_result_commits ?? p.commits.length;
-      const onto = /^[0-9a-f]{40}$/i.test(p.onto_branch) ? p.onto_branch.slice(0, 7) : p.onto_branch;
-      showToast('Rebase complete', 'success', `${n} commit${n === 1 ? '' : 's'} onto ${onto}`);
-      props.onClose();
-    } catch (e) {
-      setError(errorMessage(e));
-      setStep('preview');
+      await exclusive(props.repoId, 'rebase', async () => {
+        try {
+          await invoke('cmd_apply_rebase', { repoId: props.repoId, plan: p });
+          const n = preview()?.estimated_result_commits ?? p.commits.length;
+          const onto = /^[0-9a-f]{40}$/i.test(p.onto_branch) ? p.onto_branch.slice(0, 7) : p.onto_branch;
+          showToast('Rebase complete', 'success', `${n} commit${n === 1 ? '' : 's'} onto ${onto}`);
+          props.onClose();
+        } catch (e) {
+          setError(errorMessage(e));
+          setStep('preview');
+        }
+      });
     } finally {
       setLoading(false);
-      notifyRepoChanged();
     }
   };
 
@@ -238,18 +243,18 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
 
   return (
     <ModalFrame
-      title="Interactive Rebase"
+      title="Interactive rebase"
       subtitle={subtitle()}
       width={700}
       busy={step() === 'applying'}
       onClose={props.onClose}
     >
-      <div style="display:flex;flex-direction:column;gap:12px;min-height:320px">
+      <div class="rebase-body">
 
         <Show when={dirty() && step() !== 'applying'}>
           <div class="rebase-dirty-banner">
             You have uncommitted changes. Commit or stash them before rebasing — the rebase rewrites the working tree.
-            <button class="btn-secondary" style="margin-left:auto;padding:3px 10px;font-size:11.5px" onClick={() => void checkDirty()}>Re-check</button>
+            <button class="btn-secondary rebase-recheck" onClick={() => void checkDirty()}>Re-check</button>
           </div>
         </Show>
 
@@ -507,7 +512,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
           </Show>
           <Show when={step() === 'preview'}>
             <button class="btn-primary" disabled={loading() || dirty()} onClick={handleApply}>
-              {loading() ? '…' : 'Apply Rebase'}
+              {loading() ? '…' : 'Apply rebase'}
             </button>
           </Show>
         </div>

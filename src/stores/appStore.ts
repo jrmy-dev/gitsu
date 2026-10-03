@@ -117,12 +117,18 @@ export function settingsFromBackend(raw: Record<string, unknown>, storedDensity:
   };
 }
 
+function withoutKey(o: Record<string, unknown>, key: string): Record<string, unknown> {
+  const copy = { ...o };
+  delete copy[key];
+  return copy;
+}
+
 /** Pure inverse of settingsFromBackend: the payload for cmd_save_settings. */
 export function settingsToBackend(s: AppSettings, extras: Record<string, unknown>): Record<string, unknown> {
   return {
-    ...extras,
+    ...withoutKey(extras, 'density'),
     theme: s.theme,
-    density: s.density,
+    // Rust Settings has no density: it lives in localStorage, compact_mode mirrors it.
     compact_mode: s.density === 'compact',
     ai_provider: s.ai_provider || null,
     ai_model: s.ai_model || null,
@@ -134,6 +140,14 @@ export function settingsToBackend(s: AppSettings, extras: Record<string, unknown
     confirm_destructive_ops: s.confirm_destructive_ops,
     terminal_shell: s.terminal_shell.trim() || null,
   };
+}
+
+/** Restores the backend defaults (and the default density), then reloads them. */
+export async function resetAppSettings(): Promise<void> {
+  if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; }
+  await invoke('cmd_reset_settings');
+  try { localStorage.removeItem(DENSITY_KEY); } catch {}
+  await loadAppSettings();
 }
 
 export async function loadAppSettings(): Promise<void> {

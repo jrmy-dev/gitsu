@@ -1,11 +1,12 @@
 import { createSignal, createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { exclusive } from '../gitActions';
 import { open as dialogOpen } from '@tauri-apps/plugin-dialog';
 import { ModalFrame } from './modals/ModalFrame';
 import { showToast } from './Toast';
 import { confirm } from './ConfirmDialog';
 import { errorMessage, toastError } from '../utils/errorHandler';
-import { getActiveRepo, notifyRepoChanged, repoVersion } from '../stores/repoStore';
+import { getActiveRepo, repoVersion } from '../stores/repoStore';
 import { validateRefName } from '../utils/refNames';
 import type { BranchInfo, WorktreeInfo } from '../types';
 
@@ -61,21 +62,24 @@ export function WorktreeManager(props: WorktreeManagerProps) {
     if (!canCreate()) return;
     setBusy(true);
     try {
-      await invoke('cmd_add_worktree', {
-        repoId: props.repoId,
-        path: newPath().trim(),
-        branch: newBranch().trim(),
-        newBranch: mode() === 'new',
+      await exclusive(props.repoId, 'add worktree', async () => {
+        try {
+          await invoke('cmd_add_worktree', {
+            repoId: props.repoId,
+            path: newPath().trim(),
+            branch: newBranch().trim(),
+            newBranch: mode() === 'new',
+          });
+          showToast('Worktree created', 'success', `${newBranch().trim()} → ${newPath().trim()}`);
+          setNewPath('');
+          setNewBranch('');
+          setShowCreate(false);
+        } catch (e) {
+          toastError(e, 'Could not create worktree');
+        }
       });
-      showToast('Worktree created', 'success', `${newBranch().trim()} → ${newPath().trim()}`);
-      setNewPath('');
-      setNewBranch('');
-      setShowCreate(false);
-    } catch (e) {
-      toastError(e, 'Could not create worktree');
     } finally {
       setBusy(false);
-      notifyRepoChanged();
       refetch();
     }
   }
@@ -91,27 +95,30 @@ export function WorktreeManager(props: WorktreeManagerProps) {
     if (!ok) return;
     setBusy(true);
     try {
-      try {
-        await invoke('cmd_remove_worktree', { repoId: props.repoId, path: wt.path, force: false });
-      } catch (e) {
-        // git refuses to remove a worktree with local modifications unless forced.
-        if (!/modified|untracked|dirty|--force|locked/i.test(errorMessage(e))) throw e;
-        const force = await confirm({
-          title: 'Worktree has changes',
-          message: 'This worktree has uncommitted or untracked files. Remove it anyway and lose them?',
-          detail: errorMessage(e),
-          confirmLabel: 'Force remove',
-          dangerConfirm: true,
-        });
-        if (!force) return;
-        await invoke('cmd_remove_worktree', { repoId: props.repoId, path: wt.path, force: true });
-      }
-      showToast('Worktree removed', 'success', wt.path);
-    } catch (e) {
-      toastError(e, 'Could not remove worktree');
+      await exclusive(props.repoId, 'remove worktree', async () => {
+        try {
+          try {
+            await invoke('cmd_remove_worktree', { repoId: props.repoId, path: wt.path, force: false });
+          } catch (e) {
+            // git refuses to remove a worktree with local modifications unless forced.
+            if (!/modified|untracked|dirty|--force|locked/i.test(errorMessage(e))) throw e;
+            const force = await confirm({
+              title: 'Worktree has changes',
+              message: 'This worktree has uncommitted or untracked files. Remove it anyway and lose them?',
+              detail: errorMessage(e),
+              confirmLabel: 'Force remove',
+              dangerConfirm: true,
+            });
+            if (!force) return;
+            await invoke('cmd_remove_worktree', { repoId: props.repoId, path: wt.path, force: true });
+          }
+          showToast('Worktree removed', 'success', wt.path);
+        } catch (e) {
+          toastError(e, 'Could not remove worktree');
+        }
+      });
     } finally {
       setBusy(false);
-      notifyRepoChanged();
       refetch();
     }
   }
@@ -119,10 +126,14 @@ export function WorktreeManager(props: WorktreeManagerProps) {
   async function handlePrune() {
     setBusy(true);
     try {
-      await invoke('cmd_prune_worktrees', { repoId: props.repoId });
-      showToast('Stale worktrees pruned', 'success');
-    } catch (e) {
-      toastError(e, 'Prune failed');
+      await exclusive(props.repoId, 'prune worktrees', async () => {
+        try {
+          await invoke('cmd_prune_worktrees', { repoId: props.repoId });
+          showToast('Stale worktrees pruned', 'success');
+        } catch (e) {
+          toastError(e, 'Prune failed');
+        }
+      });
     } finally {
       setBusy(false);
       refetch();

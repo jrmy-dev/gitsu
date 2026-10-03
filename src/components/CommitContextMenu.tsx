@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { notifyRepoChanged } from '../stores/repoStore';
+import { runRepoAction } from '../gitActions';
 import { openModal } from '../stores/appStore';
 import { confirm, promptText } from './ConfirmDialog';
 import { showToast } from './Toast';
@@ -24,22 +24,15 @@ interface CommitContextMenuProps {
 
 const short = (sha: string) => sha.slice(0, 7);
 
-/** Runs a repo mutation, reports the real backend error and always refreshes views. */
-export async function runRepoAction(fn: () => Promise<unknown>, success: string, errorTitle: string): Promise<boolean> {
-  try {
-    await fn();
-    showToast(success, 'success');
-    return true;
-  } catch (e) {
-    toastError(e, errorTitle);
-    return false;
-  } finally {
-    notifyRepoChanged();
-  }
-}
+/** Kept here for existing importers; implemented in gitActions under the repository lock. */
+export { runRepoAction };
 
 export function CommitContextMenu(props: CommitContextMenuProps) {
-  const sha = () => props.commit.sha;
+  // Snapshot the target: actions run after onClose() unmounts the menu, when reading
+  // props would hit a disposed <Show> ("Stale read") in the parent.
+  const commit = { ...props.commit };
+  const repoId = props.repoId;
+  const sha = () => commit.sha;
 
   // Close first so prompts/confirm dialogs are not stacked under the menu.
   const act = (fn: () => void | Promise<void>) => () => { props.onClose(); void fn(); };
@@ -60,7 +53,8 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
     });
     if (!name) return;
     await runRepoAction(
-      () => invoke('cmd_create_branch', { repoId: props.repoId, name, fromSha: sha() }),
+      repoId,
+      () => invoke('cmd_create_branch', { repoId: repoId, name, fromSha: sha() }),
       `Branch "${name}" created`, 'Create branch failed',
     );
   });
@@ -76,13 +70,15 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
     });
     if (!name) return;
     await runRepoAction(
-      () => invoke('cmd_create_tag', { repoId: props.repoId, name, sha: sha(), message: null }),
+      repoId,
+      () => invoke('cmd_create_tag', { repoId: repoId, name, sha: sha(), message: null }),
       `Tag "${name}" created`, 'Create tag failed',
     );
   });
 
   const cherryPick = act(() => runRepoAction(
-    () => invoke('cmd_cherry_pick', { repoId: props.repoId, commitSha: sha() }),
+    repoId,
+    () => invoke('cmd_cherry_pick', { repoId: repoId, commitSha: sha() }),
     `Cherry-picked ${short(sha())}`, 'Cherry-pick failed',
   ).then(() => {}));
 
@@ -90,12 +86,13 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
     const ok = await confirm({
       title: 'Revert commit',
       message: 'Create a new commit that undoes the changes of this commit?',
-      detail: `${short(sha())}  ${props.commit.message_short}`,
+      detail: `${short(sha())}  ${commit.message_short}`,
       confirmLabel: 'Revert',
     });
     if (!ok) return;
     await runRepoAction(
-      () => invoke('cmd_revert', { repoId: props.repoId, commitSha: sha() }),
+      repoId,
+      () => invoke('cmd_revert', { repoId: repoId, commitSha: sha() }),
       `Reverted ${short(sha())}`, 'Revert failed',
     );
   });
@@ -109,23 +106,24 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
     const ok = await confirm({
       title: `${mode[0].toUpperCase()}${mode.slice(1)} reset`,
       message: `Move the current branch to this commit? ${what}`,
-      detail: `${short(sha())}  ${props.commit.message_short}`,
+      detail: `${short(sha())}  ${commit.message_short}`,
       confirmLabel: `Reset (${mode})`,
       dangerConfirm: mode === 'hard',
     });
     if (!ok) return;
     await runRepoAction(
-      () => invoke('cmd_reset', { repoId: props.repoId, toSha: sha(), mode }),
+      repoId,
+      () => invoke('cmd_reset', { repoId: repoId, toSha: sha(), mode }),
       `Reset (${mode}) to ${short(sha())}`, 'Reset failed',
     );
   });
 
   return (
     <MenuShell x={props.x} y={props.y} onClose={props.onClose}>
-      <MenuHeader kind={`commit ${short(sha())}`} title={props.commit.message_short} sub={props.commit.author} />
+      <MenuHeader kind={`commit ${short(sha())}`} title={commit.message_short} sub={commit.author} />
       <MenuItem label="View details" hint="Enter" onClick={act(() => openModal('commit-details', sha()))} />
       <MenuItem label="Copy SHA" onClick={copy(sha(), 'SHA')} />
-      <MenuItem label="Copy message" onClick={copy(props.commit.message_short, 'Message')} />
+      <MenuItem label="Copy message" onClick={copy(commit.message_short, 'Message')} />
       <MenuSep />
       <MenuItem label="Create branch here…" onClick={createBranch} />
       <MenuItem label="Create tag here…" onClick={createTag} />

@@ -1,8 +1,9 @@
-import { createSignal, createResource, Show, For } from 'solid-js';
+import { createSignal, createResource, createEffect, on, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { commitDraft, setCommitDraft, notifyRepoChanged } from '../stores/repoStore';
-import { openModal, activeModal } from '../stores/appStore';
-import type { CommitTemplate } from '../stores/repoStore';
+import { commitDraft, setCommitDraft, openRepos } from '../stores/repoStore';
+import { openModal, activeModal, appSettings } from '../stores/appStore';
+import type { CommitDraft, CommitTemplate } from '../stores/repoStore';
+import { exclusive, runPush } from '../gitActions';
 import type { AISettingsInfo, CommitDetailsInfo, ReflogEntry } from '../types';
 import { buildCommitMessage, parseCommitMessage } from '../utils/commitMessage';
 import { toastError } from '../utils/errorHandler';
@@ -19,6 +20,12 @@ const PROVIDER_LABELS: Record<string, string> = {
   ollama:     'Ollama',
 };
 
+// Unsent drafts per repository, so switching tabs neither loses nor leaks a message.
+const draftsByRepo = new Map<string, CommitDraft>();
+
+/** Previous HEAD message loaded for an amend, and the draft text it produced. */
+interface AmendSource { repoId: string; message: string; built: string }
+
 interface ComposerProps {
   repoId:       string | null;
   stagedCount:  number;
@@ -32,6 +39,17 @@ export function Composer(props: ComposerProps) {
   const [showEmojis, setShowEmojis] = createSignal(false);
   const [busy,       setBusy]       = createSignal(false);
   const [amend,      setAmend]      = createSignal(false);
+  let amendSource: AmendSource | null = null;
+
+  // The panel is not re-created on repo switch: park this repo's draft and drop the amend
+  // state, or an amend would rewrite the new repo's HEAD with the old repo's message.
+  createEffect(on(() => props.repoId, (id, prev) => {
+    if (prev) draftsByRepo.set(prev, commitDraft());
+    setAmend(false);
+    amendSource = null;
+    const saved = id ? draftsByRepo.get(id) : undefined;
+    setCommitDraft(d => saved ?? { ...d, subject: '', body: '', scope: '', breaking: false });
+  }, { defer: true }));
 
   // Refetch whenever a modal opens/closes so the chip reflects changes saved in AI settings.
   const [aiSettings] = createResource(
@@ -86,6 +104,13 @@ export function Composer(props: ComposerProps) {
     if (parsed.body) setShowBody(true);
   }
 
+  /** The message to commit: the untouched previous message (byte for byte) when amending without edits. */
+  function finalMessage(id: string, isAmend: boolean): string {
+    const built = buildCommitMessage(draft());
+    if (isAmend && amendSource && amendSource.repoId === id && amendSource.built === built) return amendSource.message;
+    return built;
+  }
+
   async function suggestWithAI() {
     const id = props.repoId;
     if (streaming() || !id) return;
@@ -121,7 +146,10 @@ export function Composer(props: ComposerProps) {
     const id = props.repoId;
     if (!next || !id || draft().subject.trim()) return;
     const msg = await headMessage(id);
-    if (msg && amend() && props.repoId === id && !draft().subject.trim()) applyMessage(msg);
+    if (msg && amend() && props.repoId === id && !draft().subject.trim()) {
+      applyMessage(msg);
+      amendSource = { repoId: id, message: msg, built: buildCommitMessage(draft()) };
+    }
   }
 
   async function doCommit() {
@@ -131,30 +159,40 @@ export function Composer(props: ComposerProps) {
       if (reason && !busy()) showToast(reason, 'info');
       return;
     }
-    const message = buildCommitMessage(draft());
-    if (!message) return;
     const isAmend = amend();
+    const message = finalMessage(id, isAmend);
+    if (!message) return;
     const push = draft().push;
+    const stageAll = willStageAll();
     setBusy(true);
+    let committed = false;
     try {
-      if (willStageAll()) await invoke('cmd_stage_all', { repoId: id });
-      const sha = await invoke<string>('cmd_create_commit', { repoId: id, message, amend: isAmend, sign: false });
-      setCommitDraft(d => ({ ...d, subject: '', body: '', scope: '' }));
-      setAmend(false);
-      showToast(isAmend ? 'Commit amended' : 'Committed', 'success', `${String(sha).slice(0, 7)} ${message.split('\n')[0]}`);
-      if (push) {
+      await exclusive(id, isAmend ? 'amend' : 'commit', async () => {
         try {
-          await invoke('cmd_push', { repoId: id });
-          showToast('Pushed', 'success');
+          if (stageAll) await invoke('cmd_stage_all', { repoId: id });
+          const sha = await invoke<string>('cmd_create_commit', {
+            repoId: id, message, amend: isAmend, sign: appSettings().gpg_sign_commits,
+          });
+          committed = true;
+          if (props.repoId === id) {
+            setCommitDraft(d => ({ ...d, subject: '', body: '', scope: '', breaking: false }));
+            setAmend(false);
+            amendSource = null;
+          } else {
+            draftsByRepo.delete(id);
+          }
+          showToast(isAmend ? 'Commit amended' : 'Committed', 'success', `${String(sha).slice(0, 7)} ${message.split('\n')[0]}`);
         } catch (e) {
-          toastError(e, 'Push failed');
+          toastError(e, isAmend ? 'Amend failed' : 'Commit failed');
         }
-      }
-    } catch (e) {
-      toastError(e, isAmend ? 'Amend failed' : 'Commit failed');
+      });
     } finally {
       setBusy(false);
-      notifyRepoChanged();
+    }
+    // Same flow as the toolbar Push (repository lock, "publish branch?" without upstream).
+    if (committed && push) {
+      const repo = openRepos().find(r => r.id === id) ?? null;
+      if (repo) await runPush(repo);
     }
   }
 
@@ -198,23 +236,37 @@ export function Composer(props: ComposerProps) {
       {/* Subject row */}
       <div class="composer-subject-row">
         <Show when={draft().template === 'conventional'}>
-          <select
-            class="composer-type-select"
-            value={draft().type}
-            onChange={e => setCommitDraft(d => ({ ...d, type: e.currentTarget.value }))}
-          >
-            <For each={CONVENTIONAL_TYPES}>
-              {(t) => <option value={t}>{t}</option>}
-            </For>
-          </select>
-          <span class="composer-punct">(</span>
-          <input
-            class="composer-scope-input"
-            placeholder="scope"
-            value={draft().scope}
-            onInput={e => setCommitDraft(d => ({ ...d, scope: e.currentTarget.value }))}
-          />
-          <span class="composer-punct">):</span>
+          <div class="composer-prefix">
+            <select
+              class="composer-type-select"
+              aria-label="Commit type"
+              value={draft().type}
+              title={draft().type ? 'Commit type' : 'No type prefix'}
+              onChange={e => setCommitDraft(d => ({ ...d, type: e.currentTarget.value }))}
+            >
+              <option value="">—</option>
+              <For each={CONVENTIONAL_TYPES}>
+                {(t) => <option value={t}>{t}</option>}
+              </For>
+            </select>
+            <span class="composer-punct">(</span>
+            <input
+              class="composer-scope-input"
+              placeholder="scope"
+              aria-label="Scope"
+              value={draft().scope}
+              onInput={e => setCommitDraft(d => ({ ...d, scope: e.currentTarget.value }))}
+            />
+            <button
+              class="composer-breaking-btn"
+              classList={{ active: !!draft().breaking }}
+              aria-pressed={!!draft().breaking}
+              title="Breaking change (type!:)"
+              onClick={() => setCommitDraft(d => ({ ...d, breaking: !d.breaking }))}
+              aria-label="Breaking change"
+            >!</button>
+            <span class="composer-punct">):</span>
+          </div>
         </Show>
 
         <Show when={draft().template === 'gitmoji'}>
@@ -240,6 +292,7 @@ export function Composer(props: ComposerProps) {
 
         <input
           class="composer-subject-input"
+          aria-label="Commit summary"
           placeholder={amend() ? 'Amended commit message…' : 'Commit message…'}
           value={draft().subject}
           onInput={e => setCommitDraft(d => ({ ...d, subject: e.currentTarget.value }))}
@@ -262,6 +315,8 @@ export function Composer(props: ComposerProps) {
           class="ruler-body-toggle"
           onClick={() => setShowBody(v => !v)}
           title="Toggle body"
+          aria-label="Toggle description"
+          aria-expanded={showBody()}
         >
           <svg width="10" height="10" viewBox="0 0 10 10" fill="none"
             style={`transform:rotate(${showBody()?'180deg':'0deg'});transition:transform 200ms`}>
@@ -274,6 +329,7 @@ export function Composer(props: ComposerProps) {
       <Show when={showBody()}>
         <textarea
           class="composer-body"
+          aria-label="Commit description"
           placeholder="Optional extended description…"
           value={draft().body}
           onInput={e => setCommitDraft(d => ({ ...d, body: e.currentTarget.value }))}

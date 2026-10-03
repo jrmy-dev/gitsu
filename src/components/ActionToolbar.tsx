@@ -1,8 +1,11 @@
-import { createSignal, Show, onCleanup, onMount } from 'solid-js';
+import { createResource, createSignal, Show, onCleanup, onMount } from 'solid-js';
+import { invoke } from '@tauri-apps/api/core';
+import { MenuShell, MenuItem } from './graph/GraphMenu';
+import type { UndoPlan } from '../types';
 import type { JSX } from 'solid-js';
-import { getActiveRepo } from '../stores/repoStore';
+import { getActiveRepo, activeRepoId, repoVersion } from '../stores/repoStore';
 import { openModal, terminalOpen, setTerminalOpen, prPanelOpen, setPrPanelOpen } from '../stores/appStore';
-import { busyOp, runFetch, runPull, runPush, runUndo, type SyncOp } from '../gitActions';
+import { busyOp, cancelSyncOp, runFetch, runPull, runPush, runUndo, type SyncOp } from '../gitActions';
 import { registerGlobalShortcuts, shortcutHint } from '../shortcuts';
 
 interface ToolbarBtnProps {
@@ -59,6 +62,23 @@ export function ActionToolbar() {
   const branch = () => getActiveRepo()?.branch ?? '—';
   const noRepo = () => !getActiveRepo();
   const syncDisabled = () => noRepo() || busyOp() !== null;
+  const [syncMenu, setSyncMenu] = createSignal<{ x: number; y: number } | null>(null);
+
+  // What Undo would do now; Undo is disabled when the backend says nothing can be undone.
+  const [undoPlan] = createResource(
+    () => { const id = activeRepoId(); return id ? { id, v: repoVersion() } : undefined; },
+    ({ id }) => invoke<UndoPlan>('cmd_describe_undo', { repoId: id }).catch(() => null),
+  );
+  const undoBlocked = () => {
+    const p = undoPlan.latest;
+    return !!p && !p.can_undo;
+  };
+  const undoLabel = () => {
+    const p = undoPlan.latest;
+    if (!p) return 'Undo last operation';
+    return p.can_undo ? (p.description || 'Undo last operation') : `Nothing to undo${p.description ? ` — ${p.description}` : ''}`;
+  };
+  const cancellable = () => busyOp() === 'fetch' || busyOp() === 'pull' || busyOp() === 'push';
 
   onMount(() => {
     const dispose = registerGlobalShortcuts();
@@ -84,8 +104,8 @@ export function ActionToolbar() {
       <ToolbarDivider />
 
       {/* Group 2: History — no redo: the backend has no way to replay an undone operation. */}
-      <ToolbarBtn icon={busyIcon('undo', <IconUndo />)} label="Undo last operation" kbd={shortcutHint('undo')}
-        disabled={syncDisabled()} onClick={() => { void runUndo(); }} />
+      <ToolbarBtn icon={busyIcon('undo', <IconUndo />)} label={undoLabel()} kbd={shortcutHint('undo')}
+        disabled={syncDisabled() || undoBlocked()} onClick={() => { void runUndo(); }} />
 
       <ToolbarDivider />
 
@@ -96,6 +116,29 @@ export function ActionToolbar() {
         disabled={syncDisabled()} onClick={() => { void runPull(); }} />
       <ToolbarBtn icon={busyIcon('push', <IconPush />)} label={busyOp() === 'push' ? 'Pushing…' : 'Push'} kbd={shortcutHint('push')}
         disabled={syncDisabled()} onClick={() => { void runPush(); }} />
+      <Show
+        when={cancellable()}
+        fallback={
+          <button
+            class="toolbar-more-btn"
+            disabled={syncDisabled()}
+            title="More sync options"
+            aria-label="More sync options"
+            aria-haspopup="menu"
+            onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setSyncMenu({ x: r.left, y: r.bottom + 4 }); }}
+          >{ico(<path d="m4 6 4 4 4-4"/>)}</button>
+        }
+      >
+        <button class="toolbar-cancel-btn" title={`Cancel ${busyOp()}`} onClick={() => { void cancelSyncOp(); }}>Cancel</button>
+      </Show>
+      <Show when={syncMenu()} keyed>
+        {(m) => (
+          <MenuShell x={m.x} y={m.y} onClose={() => setSyncMenu(null)}>
+            <MenuItem label="Pull (rebase)" hint="rebase local commits" onClick={() => { setSyncMenu(null); void runPull({ rebase: true }); }} />
+            <MenuItem label="Force push…" hint="with lease" danger onClick={() => { setSyncMenu(null); void runPush(getActiveRepo(), { force: true }); }} />
+          </MenuShell>
+        )}
+      </Show>
 
       <ToolbarDivider />
 

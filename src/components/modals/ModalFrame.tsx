@@ -1,6 +1,7 @@
-import { onMount, onCleanup, type JSX } from 'solid-js';
+import { onMount, onCleanup, createUniqueId, type JSX } from 'solid-js';
 import { closeModal } from '../../stores/appStore';
 import { isEditableTarget } from '../../shortcuts';
+import { setupDialogFocus } from '../../utils/a11y';
 
 interface ModalFrameProps {
   title:    string;
@@ -16,10 +17,10 @@ interface ModalFrameProps {
   children: JSX.Element;
 }
 
-const FOCUSABLE = 'input:not([type=hidden]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly]), select:not([disabled])';
-
 export function ModalFrame(props: ModalFrameProps) {
   let bodyRef: HTMLDivElement | undefined;
+  let frameRef: HTMLDivElement | undefined;
+  const titleId = createUniqueId();
 
   function handleClose() {
     if (props.busy) return;
@@ -47,12 +48,9 @@ export function ModalFrame(props: ModalFrameProps) {
 
   onMount(() => {
     window.addEventListener('keydown', handleKeyDown);
-    // Native `autofocus` is unreliable for nodes inserted after page load.
-    queueMicrotask(() => {
-      const el = bodyRef?.querySelector<HTMLElement>('[autofocus]') ?? bodyRef?.querySelector<HTMLElement>(FOCUSABLE);
-      el?.focus();
-      if (el instanceof HTMLInputElement && el.type === 'text') el.select();
-    });
+    // Native `autofocus` is unreliable for nodes inserted after page load; body fields
+    // win over footer buttons, which win over the frame itself.
+    if (frameRef) onCleanup(setupDialogFocus(frameRef, () => bodyRef?.querySelector<HTMLElement>('[autofocus]')));
   });
   onCleanup(() => window.removeEventListener('keydown', handleKeyDown));
 
@@ -61,7 +59,11 @@ export function ModalFrame(props: ModalFrameProps) {
   return (
     <div class="modal-backdrop" onClick={handleBackdropClick}>
       <div
+        ref={frameRef}
         class="modal-frame gitsu-fadein"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         style={`width: ${w}; max-width: calc(100vw - 32px); max-height: 82vh`}
         onClick={e => e.stopPropagation()}
         onKeyDown={handleFrameKeyDown}
@@ -70,7 +72,7 @@ export function ModalFrame(props: ModalFrameProps) {
           <div class="modal-header-left">
             {props.icon && <span class="modal-icon">{props.icon}</span>}
             <div>
-              <div class="modal-title">{props.title}</div>
+              <div class="modal-title" id={titleId}>{props.title}</div>
               {props.subtitle && <div class="modal-subtitle">{props.subtitle}</div>}
             </div>
           </div>

@@ -34,6 +34,8 @@ export interface FileDiff {
   path:      string;
   status:    FileDiffStatus;
   binary:    boolean;
+  /** The backend cut this file's diff at its display limit: later lines are missing. */
+  truncated?: boolean;
   hunks:     DiffHunk[];
   additions: number;
   deletions: number;
@@ -45,12 +47,47 @@ function stripCR(s: string): string {
   return s.endsWith('\r') ? s.slice(0, -1) : s;
 }
 
-function unquote(p: string): string {
-  if (p.length >= 2 && p.startsWith('"') && p.endsWith('"')) {
-    return p.slice(1, -1).replace(/\\(["\\])/g, '$1').replace(/\\t/g, '\t');
+const C_ESCAPES: Record<string, number> = {
+  a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92,
+};
+
+/**
+ * Decodes a git C-quoted path ("caf\303\251.txt"): octal escapes are UTF-8 bytes, so
+ * non-ASCII names must be rebuilt byte by byte, not char by char.
+ */
+export function unquoteGitPath(p: string): string {
+  if (p.length < 2 || !p.startsWith('"') || !p.endsWith('"')) return p;
+  const inner = p.slice(1, -1);
+  const bytes: number[] = [];
+  const encoder = new TextEncoder();
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch !== '\\' || i + 1 >= inner.length) {
+      const cp = inner.codePointAt(i)!;
+      const s = String.fromCodePoint(cp);
+      bytes.push(...encoder.encode(s));
+      i += s.length - 1;
+      continue;
+    }
+    const next = inner[i + 1];
+    const oct = /^[0-7]{3}/.exec(inner.slice(i + 1, i + 4));
+    if (oct) {
+      bytes.push(parseInt(oct[0], 8) & 0xff);
+      i += 3;
+    } else if (next in C_ESCAPES) {
+      bytes.push(C_ESCAPES[next]);
+      i += 1;
+    } else {
+      bytes.push(92);
+    }
   }
-  return p;
+  return new TextDecoder().decode(new Uint8Array(bytes));
 }
+
+const unquote = unquoteGitPath;
+
+/** Marker the backend writes when it cuts a diff ("\ Diff truncated: ..."). */
+const TRUNCATED_RE = /^\\ Diff truncated/;
 
 function stripPrefix(p: string): string | null {
   const raw = unquote(p.replace(/\t.*$/, ''));
@@ -84,6 +121,18 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
   let oldNo = 0;
   let newNo = 0;
 
+  /** The cut ends the hunk; the whole-output cut is preceded by an extra empty row. */
+  const markTruncated = (prevRow: string | undefined) => {
+    if (!file) return;
+    file.truncated = true;
+    const last = hunk?.lines[hunk.lines.length - 1];
+    if (hunk && last && prevRow !== undefined && stripCR(prevRow) === '' && last.kind === 'ctx' && last.content === '') {
+      hunk.lines.pop();
+    }
+    hunk = null;
+    oldLeft = newLeft = 0;
+  };
+
   const finishFile = () => {
     if (!file) return;
     file.path = file.newPath ?? file.oldPath ?? '';
@@ -114,6 +163,10 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
         continue;
       }
       if (c === '\\') {
+        if (TRUNCATED_RE.test(row)) {
+          markTruncated(rows[i - 1]);
+          continue;
+        }
         const last = hunk!.lines[hunk!.lines.length - 1];
         if (last) last.noNewline = true;
         continue;
@@ -130,6 +183,7 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
     }
 
     if (row.startsWith('\\')) {
+      if (TRUNCATED_RE.test(row)) { markTruncated(rows[i - 1]); continue; }
       const last = hunk?.lines[hunk.lines.length - 1];
       if (last) last.noNewline = true;
       continue;
@@ -157,8 +211,8 @@ export function parseUnifiedDiff(text: string): FileDiff[] {
     if (row.startsWith('+++ ')) { file.newPath = stripPrefix(row.slice(4)); continue; }
     if (row.startsWith('new file mode')) { file.status = 'added'; file.oldPath = null; continue; }
     if (row.startsWith('deleted file mode')) { file.status = 'deleted'; file.newPath = null; continue; }
-    if (row.startsWith('rename from ')) { file.oldPath = row.slice(12); file.status = 'renamed'; continue; }
-    if (row.startsWith('rename to ')) { file.newPath = row.slice(10); file.status = 'renamed'; continue; }
+    if (row.startsWith('rename from ')) { file.oldPath = unquote(row.slice(12)); file.status = 'renamed'; continue; }
+    if (row.startsWith('rename to ')) { file.newPath = unquote(row.slice(10)); file.status = 'renamed'; continue; }
     if (row.startsWith('Binary files ') || row.startsWith('GIT binary patch')) { file.binary = true; continue; }
   }
   finishFile();
@@ -176,12 +230,25 @@ export function diffLineCount(file: FileDiff): number {
   return n;
 }
 
+interface HunkDTOLike {
+  header: string;
+  lines: { content: string; kind: 'add' | 'del' | null }[];
+  binary?: boolean;
+  truncated?: boolean;
+}
+
+/** Binary / truncated flags carried by cmd_get_commit_hunks output. */
+export function hunkFlags(dtos: HunkDTOLike[]): { binary: boolean; truncated: boolean } {
+  return { binary: dtos.some(d => d.binary), truncated: dtos.some(d => d.truncated) };
+}
+
 /**
  * Converts cmd_get_commit_hunks output (HunkJson) into DiffHunks with line numbers
  * derived from each @@ header. Line content arrives with its trailing newline.
+ * Binary placeholders (no header, no lines) are dropped: see hunkFlags.
  */
-export function fromHunkDTOs(dtos: { header: string; lines: { content: string; kind: 'add' | 'del' | null }[] }[]): DiffHunk[] {
-  return dtos.map(dto => {
+export function fromHunkDTOs(dtos: HunkDTOLike[]): DiffHunk[] {
+  return dtos.filter(dto => !dto.binary).map(dto => {
     const m = HUNK_RE.exec(stripCR(dto.header.trim()));
     const oldStart = m ? parseInt(m[1], 10) : 0;
     const oldCount = m ? (m[2] === undefined ? 1 : parseInt(m[2], 10)) : 0;
@@ -262,19 +329,13 @@ export function lineKey(l: DiffLine): string | null {
 }
 
 /**
- * cmd_stage_lines takes one list of ranges matched against new numbers for added lines
- * and old numbers for removed lines, so a range can catch lines that were not selected.
- * `extra` counts those collateral lines so the caller can refuse an ambiguous request.
+ * Arguments of cmd_stage_lines: added lines by their new (workdir) number, removed lines
+ * by their old (index) number, as separate unambiguous range lists.
  */
-export function planLineStaging(hunks: DiffHunk[], selected: Set<string>): { ranges: [number, number][]; extra: number } {
-  const ranges = toLineRanges([...selected].map(k => parseInt(k.slice(1), 10)).filter(n => !Number.isNaN(n)));
-  const inRanges = (n: number) => ranges.some(([a, b]) => n >= a && n <= b);
-  let extra = 0;
-  for (const h of hunks) for (const l of h.lines) {
-    const key = lineKey(l);
-    if (!key || selected.has(key)) continue;
-    const n = l.kind === 'add' ? l.newNo! : l.oldNo!;
-    if (inRanges(n)) extra++;
-  }
-  return { ranges, extra };
+export function planLineStaging(selected: Set<string>): { addedRanges: [number, number][]; removedRanges: [number, number][] } {
+  const nums = (sign: '+' | '-') => [...selected]
+    .filter(k => k.startsWith(sign))
+    .map(k => parseInt(k.slice(1), 10))
+    .filter(n => !Number.isNaN(n));
+  return { addedRanges: toLineRanges(nums('+')), removedRanges: toLineRanges(nums('-')) };
 }

@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { confirm, promptText } from '../ConfirmDialog';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
-import { runRepoAction } from '../CommitContextMenu';
+import { runRepoAction } from '../../gitActions';
 import { MenuShell, MenuHeader, MenuItem, MenuSep } from './GraphMenu';
 import { RefGroupIcons } from './RefPills';
 import { describeRefGroup, type RefGroup } from './graphModel';
@@ -34,6 +34,7 @@ export async function checkoutRef(repoId: string, g: RefGroup) {
   const target = checkoutTarget(g);
   if (!target || g.isHead) return;
   await runRepoAction(
+    repoId,
     () => invoke('cmd_checkout', { repoId, refName: target }),
     g.kind === 'remote' ? `Checked out ${target} (tracking branch)` : `Checked out ${target}`,
     'Checkout failed',
@@ -41,8 +42,12 @@ export async function checkoutRef(repoId: string, g: RefGroup) {
 }
 
 export function RefContextMenu(props: RefContextMenuProps) {
+  // Actions run after onClose() unmounts the menu: never read props from them.
+  const repoId = props.repoId;
   const act = (fn: () => void | Promise<unknown>) => () => { props.onClose(); void fn(); };
   const g = () => props.group;
+
+  const checkoutGroup = (group: RefGroup) => act(() => checkoutRef(repoId, group));
 
   const copyName = (name: string) => act(async () => {
     try { await navigator.clipboard.writeText(name); showToast('Name copied', 'success'); }
@@ -60,13 +65,15 @@ export function RefContextMenu(props: RefContextMenuProps) {
     });
     if (!ok) return;
     await runRepoAction(
-      () => invoke('cmd_delete_branch', { repoId: props.repoId, name, force }),
+      repoId,
+      () => invoke('cmd_delete_branch', { repoId, name, force }),
       `Deleted branch ${name}`, 'Delete branch failed',
     );
   });
 
   const pushBranch = (name: string, remote: string) => act(() => runRepoAction(
-    () => invoke('cmd_push', { repoId: props.repoId, remote, branch: name, force: false }),
+    repoId,
+    () => invoke('cmd_push', { repoId, remote, branch: name, force: false }),
     `Pushed ${name} to ${remote}`, 'Push failed',
   ));
 
@@ -77,7 +84,8 @@ export function RefContextMenu(props: RefContextMenuProps) {
     });
     if (!next || next === name) return;
     await runRepoAction(
-      () => invoke('cmd_rename_branch', { repoId: props.repoId, oldName: name, newName: next }),
+      repoId,
+      () => invoke('cmd_rename_branch', { repoId, oldName: name, newName: next }),
       `Renamed ${name} to ${next}`, 'Rename failed',
     );
   });
@@ -85,7 +93,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
   const deleteTag = (name: string) => act(async () => {
     const ok = await confirm({ title: 'Delete tag', message: `Delete local tag "${name}"?`, confirmLabel: 'Delete', dangerConfirm: true });
     if (!ok) return;
-    await runRepoAction(() => invoke('cmd_delete_tag', { repoId: props.repoId, name }), `Deleted tag ${name}`, 'Delete tag failed');
+    await runRepoAction(repoId, () => invoke('cmd_delete_tag', { repoId, name }), `Deleted tag ${name}`, 'Delete tag failed');
   });
 
   const stashIndex = (label: string) => Number(/\{(\d+)\}/.exec(label)?.[1] ?? 0);
@@ -94,7 +102,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
       const ok = await confirm({ title: 'Drop stash', message: `Permanently delete ${label}?`, confirmLabel: 'Drop', dangerConfirm: true });
       if (!ok) return;
     }
-    await runRepoAction(() => invoke(cmd, { repoId: props.repoId, index: stashIndex(label) }), done, 'Stash operation failed');
+    await runRepoAction(repoId, () => invoke(cmd, { repoId, index: stashIndex(label) }), done, 'Stash operation failed');
   });
 
   return (
@@ -106,7 +114,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
             <MenuHeader kind={`${props.groups.length} refs`} title={`on ${props.sha.slice(0, 7)}`} />
             <For each={props.groups}>
               {(item) => (
-                <button class="gmenu-item gmenu-ref" title={describeRefGroup(item)} onClick={() => props.onPick(item)}>
+                <button role="menuitem" class="gmenu-item gmenu-ref" title={describeRefGroup(item)} onClick={() => props.onPick(item)}>
                   <span class={`ref-pill ref-pill-${item.kind}`} classList={{ 'ref-pill-head': item.isHead }}>
                     <RefGroupIcons group={item} />
                     <span class="ref-pill-label">{item.label}</span>
@@ -124,7 +132,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
             <Show when={grp().kind === 'branch' && grp().local}>
               {(local) => (
                 <>
-                  <MenuItem label={`Checkout ${local()}`} disabled={grp().isHead} onClick={act(() => checkoutRef(props.repoId, grp()))} />
+                  <MenuItem label={`Checkout ${local()}`} disabled={grp().isHead} onClick={checkoutGroup(grp())} />
                   <MenuItem label={`Push ${local()}`} onClick={pushBranch(local(), grp().remotes[0] ? remoteOf(grp().remotes[0]) : 'origin')} />
                   <MenuItem label="Rename…" onClick={renameBranch(local())} />
                   <MenuItem label="Copy branch name" onClick={copyName(local())} />
@@ -136,12 +144,12 @@ export function RefContextMenu(props: RefContextMenuProps) {
             </Show>
 
             <Show when={grp().kind === 'remote'}>
-              <MenuItem label={`Checkout ${grp().label}`} hint="new local branch" onClick={act(() => checkoutRef(props.repoId, grp()))} />
+              <MenuItem label={`Checkout ${grp().label}`} hint="new local branch" onClick={checkoutGroup(grp())} />
               <MenuItem label="Copy branch name" onClick={copyName(grp().label)} />
             </Show>
 
             <Show when={grp().kind === 'tag'}>
-              <MenuItem label={`Checkout ${grp().label}`} hint="detached" onClick={act(() => checkoutRef(props.repoId, grp()))} />
+              <MenuItem label={`Checkout ${grp().label}`} hint="detached" onClick={checkoutGroup(grp())} />
               <MenuItem label="Copy tag name" onClick={copyName(grp().label)} />
               <MenuSep />
               <MenuItem label="Delete tag…" danger onClick={deleteTag(grp().label)} />

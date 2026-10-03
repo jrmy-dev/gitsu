@@ -1,7 +1,10 @@
 import { createResource, createSignal, For, Show } from 'solid-js';
 import { getVersion } from '@tauri-apps/api/app';
 import { ModalFrame } from './modals/ModalFrame';
-import { closeModal, openModal, activeModal, appSettings, updateAppSettings } from '../stores/appStore';
+import { closeModal, openModal, activeModal, appSettings, updateAppSettings, resetAppSettings } from '../stores/appStore';
+import { confirm } from './ConfirmDialog';
+import { showToast } from './Toast';
+import { toastError } from '../utils/errorHandler';
 import type { AppSettings } from '../stores/appStore';
 import { ProviderSettings } from './ProviderSettings';
 import { GitProfileManager } from './GitProfileManager';
@@ -56,9 +59,29 @@ export function SettingsPanel() {
 
   const branchError = () => validateRefName(s().default_branch || '', 'branch');
 
+  async function resetAll() {
+    const ok = await confirm({
+      title: 'Reset all settings?',
+      message: 'Theme, density, identity, auto-fetch, terminal and confirmation preferences go back to their defaults. Accounts, AI keys and Git profiles are kept.',
+      confirmLabel: 'Reset settings',
+      dangerConfirm: true,
+    });
+    if (!ok) return;
+    try {
+      await resetAppSettings();
+      setFetchDraft(null);
+      showToast('Settings reset to defaults', 'success');
+    } catch (e) {
+      toastError(e, 'Could not reset settings');
+    }
+  }
+
   return (
     <ModalFrame title="Settings" width="820px" footer={
-      <button class="btn-primary" onClick={() => { commitFetch(); closeModal(); }}>Done</button>
+      <>
+        <button class="btn-secondary settings-reset-btn" onClick={resetAll}>Reset to defaults</button>
+        <button class="btn-primary" onClick={() => { commitFetch(); closeModal(); }}>Done</button>
+      </>
     }>
       <div class="settings-layout">
         <nav class="settings-nav" role="tablist">
@@ -182,7 +205,7 @@ export function SettingsPanel() {
                 placeholder="you@example.com"
                 onInput={e => updateAppSettings({ author_email: e.currentTarget.value })}
               />
-              <label class="form-label" style="margin-top:12px">Default branch for new repositories</label>
+              <label class="form-label" style="margin-top:12px">Default base branch</label>
               <input
                 class="form-input mono"
                 style="width:200px"
@@ -190,7 +213,9 @@ export function SettingsPanel() {
                 placeholder="main"
                 onInput={e => updateAppSettings({ default_branch: e.currentTarget.value.trim() })}
               />
-              <Show when={s().default_branch && branchError()}>
+              <Show when={s().default_branch && branchError()} fallback={
+                <p class="settings-hint">Proposed as the pull request base when the remote does not advertise its default branch.</p>
+              }>
                 <p class="settings-hint error">{branchError()}</p>
               </Show>
               <label class="form-checkbox" style="margin-top:12px">
@@ -207,7 +232,7 @@ export function SettingsPanel() {
           <Show when={activeTab() === 'ai'}>
             <div class="settings-section" style="padding-top:8px">
               <p class="settings-hint">
-                Provider, model and API key used for AI commit messages, PR summaries and semantic search.
+                Provider, model and API key used for AI commit messages, pull request descriptions, tag release notes and semantic search.
                 Keys are stored in the OS keychain.
               </p>
               <div>
@@ -219,8 +244,14 @@ export function SettingsPanel() {
           <Show when={activeTab() === 'accounts'}>
             <div class="settings-accounts">
               <ProviderSettings />
-              <div class="settings-divider" />
-              <GitProfileManager repoId={getActiveRepo()?.id ?? ''} />
+              <Show when={getActiveRepo()?.id} keyed fallback={<p class="settings-hint">Open a repository to apply a Git profile to it.</p>}>
+                {(id) => (
+                  <>
+                    <div class="settings-divider" />
+                    <GitProfileManager repoId={id} />
+                  </>
+                )}
+              </Show>
             </div>
           </Show>
 

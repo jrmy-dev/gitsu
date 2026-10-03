@@ -3771,3 +3771,207 @@ input, textarea, select { font-family: inherit; color: inherit; }
 }
 .filter-nav:hover { background: var(--bg-3); color: var(--fg); }
 .bisect-culprit { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex-shrink: 1; color: var(--fg); }
+
+/* === UX polish === */
+/* Contrast-checked tokens (WCAG AA for text on --bg / --bg-2). Dark values are scoped to
+   :not(light) so they never override the light theme block above. */
+:root:not([data-theme="light"]) {
+  --fg-3: oklch(0.68 0.005 60);
+  --fg-4: oklch(0.62 0.005 60);
+  --fg-disabled: oklch(0.46 0.005 60);
+  --feat: oklch(0.74 0.14 150);
+  --feat-soft: oklch(0.74 0.14 150 / 0.15);
+  --fix: oklch(0.72 0.14 40);
+  --fix-soft: oklch(0.72 0.14 40 / 0.15);
+  --chore: oklch(0.72 0.02 250);
+  --chore-soft: oklch(0.72 0.02 250 / 0.15);
+  --added: oklch(0.74 0.14 150);
+  --removed: oklch(0.68 0.17 25);
+  --on-semantic: oklch(0.15 0.01 60);
+  --focus-ring: oklch(0.70 0.14 250);
+  --focus-halo: oklch(0.70 0.14 250 / 0.28);
+}
+:root[data-theme="light"] {
+  --fg-4: oklch(0.50 0.005 60);
+  --fg-disabled: oklch(0.66 0.005 60);
+  --accent: oklch(0.56 0.18 30);
+  --accent-2: oklch(0.50 0.18 30);
+  --accent-fg: #ffffff;
+  --accent-soft: oklch(0.56 0.18 30 / 0.12);
+  --accent-soft-2: oklch(0.56 0.18 30 / 0.20);
+  --feat: oklch(0.48 0.13 150);
+  --feat-soft: oklch(0.48 0.13 150 / 0.12);
+  --fix: oklch(0.52 0.15 40);
+  --fix-soft: oklch(0.52 0.15 40 / 0.12);
+  --chore: oklch(0.46 0.03 250);
+  --chore-soft: oklch(0.46 0.03 250 / 0.12);
+  --added: oklch(0.48 0.13 150);
+  --removed: oklch(0.52 0.19 25);
+  --on-semantic: #ffffff;
+  --focus-ring: oklch(0.55 0.17 255);
+  --focus-halo: oklch(0.55 0.17 255 / 0.25);
+}
+:root {
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+}
+
+/* Text on solid accent / semantic fills */
+.btn-primary,
+.composer-commit-btn,
+.head-pill,
+.app-empty-btn { color: var(--accent-fg); }
+.btn-primary.confirm-danger,
+.composer-commit-btn.is-amend:not(.disabled),
+.btn-feat, .btn-bad,
+.file-status-badge.wt-stat-X { color: var(--on-semantic); }
+.btn-primary:disabled,
+.composer-commit-btn.disabled { color: var(--fg-disabled); }
+.sb-ctx-item:disabled { color: var(--fg-disabled); }
+:root[data-theme] .terminal-tab { color: var(--fg-3); }
+
+/* Conventional-commit badges: legible at small size */
+.type-badge { font-size: var(--fs-xs); font-weight: 600; line-height: 16px; padding: 0 5px; }
+
+/* Focus: neutral blue ring, red stays reserved for .invalid */
+:where(button, a[href], summary, [role="button"], [role="tab"], [role="treeitem"], [role="option"],
+       [role="menuitem"], input[type="checkbox"], input[type="radio"], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.repo-tab:focus-visible,
+.recent-repo-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.form-input:focus,
+.input:focus, .select:focus,
+.composer-body:focus,
+.commit-box textarea:focus { border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-halo); }
+.composer-subject-row:focus-within,
+.sidebar-filter:focus-within,
+.filter-search:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-halo); }
+.form-input.invalid, .form-input.invalid:focus { border-color: var(--removed); box-shadow: 0 0 0 3px color-mix(in oklch, var(--removed) 18%, transparent); }
+.gmenu-item:focus-visible,
+.sb-ctx-item:focus-visible,
+.wt-menu-item:focus-visible { outline: none; background: var(--bg-3); color: var(--fg); box-shadow: inset 0 0 0 1px var(--focus-ring); }
+
+/* Graph columns collapse (Author, then SHA) when the center column gets narrow */
+.gr { container-type: inline-size; container-name: gr; }
+.gr-header, .gr-scroll { scrollbar-gutter: stable; }
+.gr-header { overflow: hidden; }
+@container gr (max-width: 760px) {
+  .gr-header, .gr-scroll { --refs-w: 136px; --gr-cols: var(--refs-w) var(--graph-w, 56px) minmax(120px, 1fr) 0 74px 78px; }
+  .gr-author, .gr-header > :nth-child(4) { padding: 0; visibility: hidden; }
+}
+@container gr (max-width: 600px) {
+  .gr-header, .gr-scroll { --refs-w: 112px; --gr-cols: var(--refs-w) var(--graph-w, 56px) minmax(100px, 1fr) 0 0 66px; }
+  .gr-sha, .gr-header > :nth-child(5) { padding: 0; visibility: hidden; }
+}
+
+/* Staging: the unstaged list keeps a usable height, the composer absorbs the rest */
+.app-right > .staging-panel { flex: 1 1 auto; }
+.staging-changes { flex: 1 1 0; min-height: 112px; }
+.composer { flex: 1 1 auto; flex-shrink: 1; min-height: 0; overflow-y: auto; }
+.composer-body { flex: 1 1 auto; min-height: 48px; resize: none; }
+
+/* Composer: type + scope on their own row above the subject */
+.composer-subject-row { flex-wrap: wrap; row-gap: 6px; }
+.composer-prefix {
+  flex: 1 0 100%; display: flex; align-items: center; gap: 4px; min-width: 0;
+  padding-bottom: 6px; border-bottom: 1px solid var(--border);
+}
+.composer-prefix .composer-scope-input { flex: 1; min-width: 40px; width: auto; }
+.composer-type-select { padding: 2px 4px; border-radius: var(--radius-sm); }
+.composer-type-select option { background: var(--bg-2); color: var(--fg); }
+.composer-breaking-btn {
+  flex-shrink: 0; height: 20px; min-width: 22px; padding: 0 6px;
+  border-radius: var(--radius-sm); border: 1px solid var(--border-strong);
+  background: transparent; color: var(--fg-3);
+  font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 700; line-height: 1;
+  cursor: pointer; transition: background 120ms, color 120ms, border-color 120ms;
+}
+.composer-breaking-btn:hover { background: var(--bg-3); color: var(--fg); }
+.composer-breaking-btn.active {
+  background: color-mix(in oklch, var(--removed) 18%, transparent);
+  border-color: color-mix(in oklch, var(--removed) 50%, transparent); color: var(--removed);
+}
+
+/* Diff: the working-tree file list already lives in the right panel */
+.dv-main.is-workdir { grid-template-columns: minmax(0, 1fr); }
+.dv-main.is-workdir > .dv-files { display: none; }
+.diff-tool-btn:disabled { opacity: 0.5; cursor: default; }
+
+/* Interactive rebase */
+.rebase-body { display: flex; flex-direction: column; gap: 12px; }
+.rebase-recheck { margin-left: auto; padding: 3px 10px; font-size: var(--fs-sm); white-space: nowrap; flex-shrink: 0; }
+
+/* Settings */
+.settings-section .filter-scope { display: inline-flex; align-self: flex-start; width: auto; }
+[data-density-option] { text-transform: capitalize; }
+.theme-card-preview[data-theme=system] {
+  background: linear-gradient(135deg, #fbfaf7 0 50%, #1a1714 50% 100%);
+  border-color: var(--border-strong);
+}
+
+/* Sidebar: collapsed sections are not focusable */
+.sidebar-section-body:not(.open) > .sidebar-section-inner { visibility: hidden; transition: visibility 0s 220ms; }
+.sidebar-section-header:focus-visible { outline-offset: -2px; }
+.sidebar-section-header:focus-within .sidebar-add-btn,
+.sidebar-add-btn:focus-visible { opacity: 1; }
+
+/* ── FE fixes round 2 (correctness agent) ─────────────────────────────────── */
+.graph-node-overflow { fill: none; stroke-width: 1.4; stroke-dasharray: 2 2; opacity: 0.85; }
+
+.composer-breaking-btn {
+  min-width: 18px; height: 22px; padding: 0 4px; border-radius: 4px;
+  font-family: var(--font-mono); font-size: 12px; font-weight: 700;
+  color: var(--fg-4); background: transparent; border: 1px solid transparent; cursor: pointer;
+}
+.composer-breaking-btn:hover { color: var(--fg-2); border-color: var(--border); }
+.composer-breaking-btn.active { color: var(--removed); border-color: color-mix(in oklch, var(--removed) 45%, transparent); }
+
+.toolbar-more-btn {
+  width: 18px; height: 28px; margin-left: -4px; display: inline-flex; align-items: center; justify-content: center;
+  color: var(--fg-3); background: transparent; border: none; border-radius: 4px; cursor: pointer;
+}
+.toolbar-more-btn svg { width: 12px; height: 12px; }
+.toolbar-more-btn:hover:not(:disabled) { background: var(--bg-2); color: var(--fg); }
+.toolbar-more-btn:disabled { opacity: 0.4; cursor: default; }
+.toolbar-cancel-btn {
+  height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: 4px; cursor: pointer;
+  color: var(--removed); background: transparent; border: 1px solid color-mix(in oklch, var(--removed) 45%, transparent);
+}
+.toolbar-cancel-btn:hover { background: color-mix(in oklch, var(--removed) 12%, transparent); }
+
+.dv-truncated { border-bottom: 1px solid var(--border); }
+.conflict-details-error, .ai-load-error {
+  padding: 6px 10px; font-size: 12px; border-radius: 4px;
+  color: var(--removed); background: color-mix(in oklch, var(--removed) 10%, transparent);
+}
+
+.repo-tab.missing .repo-tab-name, .repo-tab.missing .repo-tab-branch { opacity: 0.5; text-decoration: line-through; }
+.missing-repo-actions { display: flex; gap: 8px; margin-top: 4px; }
+
+.app-crash { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: var(--bg); z-index: 10000; }
+.app-crash-card { max-width: 560px; width: calc(100% - 32px); padding: 24px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-1); }
+.app-crash-title { margin: 0 0 6px; font-size: 16px; color: var(--fg); }
+.app-crash-sub { margin: 0 0 12px; font-size: 12.5px; color: var(--fg-3); }
+.app-crash-detail { max-height: 180px; overflow: auto; padding: 8px; font-family: var(--font-mono); font-size: 11px; color: var(--removed); background: var(--bg-2); border-radius: 4px; white-space: pre-wrap; }
+.app-crash-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+.file-viewer {
+  margin: 0; max-height: 65vh; overflow: auto; padding: 10px 12px;
+  font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--fg-2);
+  background: var(--bg-2); border-radius: 6px; white-space: pre; tab-size: 4;
+}
+.file-viewer-status { padding: 24px; font-size: 12px; color: var(--fg-4); display: flex; gap: 8px; align-items: center; }
+.file-viewer-status.error { color: var(--removed); }
+
+.compare-layout { display: grid; grid-template-columns: minmax(180px, 260px) 1fr; gap: 8px; height: 65vh; min-height: 0; }
+.compare-files { overflow: auto; border-right: 1px solid var(--border); }
+.compare-body { overflow: auto; min-width: 0; }
+
+.pr-create-desc-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pr-generate-btn, .newtag-notes-btn { height: 24px; padding: 0 8px; font-size: 11.5px; }
+.newtag-annotated-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
+.settings-reset-btn { margin-right: auto; }

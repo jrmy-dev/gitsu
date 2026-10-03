@@ -1,11 +1,12 @@
 import { createResource, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { activeRepoId, repoVersion, notifyRepoChanged } from '../stores/repoStore';
+import { activeRepoId, repoVersion } from '../stores/repoStore';
 import { activeModal, openModal } from '../stores/appStore';
 import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
-import type { ConflictFile } from '../types';
+import { exclusive } from '../gitActions';
+import type { ConflictFile, RebaseResult } from '../types';
 
 export type RepoOpState = 'merge' | 'cherry-pick' | 'revert' | 'rebase' | 'none';
 
@@ -43,6 +44,35 @@ export async function detectRepoState(repoId: string): Promise<RepoStateInfo> {
 /** cmd_abort_merge resets merge / cherry-pick / revert (like `reset --merge`); rebase has its own abort. */
 export const abortCommand = (kind: RepoOpState) => (kind === 'rebase' ? 'cmd_abort_rebase' : 'cmd_abort_merge');
 
+/** Operations replaying commits one by one, where the current commit can be skipped. */
+export const canSkipStep = (kind: RepoOpState) => kind === 'rebase' || kind === 'cherry-pick' || kind === 'revert';
+
+/**
+ * Drops the commit the paused rebase / cherry-pick / revert is applying and goes on.
+ * Resolves true when the operation then finished.
+ */
+export async function skipCurrentStep(repoId: string, kind: RepoOpState): Promise<boolean> {
+  const ok = await confirm({
+    title: 'Skip this commit?',
+    message: `The commit being applied is dropped (its changes are discarded) and the ${opLabel(kind).toLowerCase()} continues with the next one.`,
+    confirmLabel: 'Skip commit',
+    dangerConfirm: true,
+  });
+  if (!ok) return false;
+  let done = false;
+  await exclusive(repoId, 'skip', async () => {
+    try {
+      const res = await invoke<RebaseResult>('cmd_skip_rebase_step', { repoId });
+      done = res.success;
+      if (res.success) showToast(`${opLabel(kind)} completed`, 'success', res.message || undefined);
+      else showToast('Commit skipped', 'info', res.message || `${res.conflicts.length} conflicted file${res.conflicts.length === 1 ? '' : 's'} in the next commit.`);
+    } catch (e) {
+      toastError(e, 'Skip failed');
+    }
+  });
+  return done;
+}
+
 /** Persistent strip shown while a merge/rebase is in progress or conflicts are left in the index. */
 export function RepoStateBanner() {
   const [state, { refetch }] = createResource(
@@ -51,12 +81,16 @@ export function RepoStateBanner() {
       // Re-check after every repo mutation and when the conflict modal closes.
       return id ? { id, v: repoVersion(), modal: activeModal()?.name } : null;
     },
-    ({ id }) => detectRepoState(id).catch(() => ({ kind: 'none', conflicts: 0 }) as RepoStateInfo),
+    async ({ id }) => ({
+      repoId: id,
+      ...await detectRepoState(id).catch(() => ({ kind: 'none', conflicts: 0 }) as RepoStateInfo),
+    }),
   );
 
+  // `latest` survives a repo switch: never show the previous repository's operation.
   const visible = () => {
     const s = state.latest;
-    return !!s && (s.kind !== 'none' || s.conflicts > 0);
+    return !!s && s.repoId === activeRepoId() && (s.kind !== 'none' || s.conflicts > 0);
   };
 
   const label = () => {
@@ -78,14 +112,25 @@ export function RepoStateBanner() {
     });
     if (!ok) return;
     try {
-      await invoke(abortCommand(kind), { repoId: id });
-      showToast(`${opLabel(kind)} aborted`, 'info');
-    } catch (e) {
-      toastError(e, 'Abort failed');
+      await exclusive(id, 'abort', async () => {
+        try {
+          await invoke(abortCommand(kind), { repoId: id });
+          showToast(`${opLabel(kind)} aborted`, 'info');
+        } catch (e) {
+          toastError(e, 'Abort failed');
+        }
+      });
     } finally {
-      notifyRepoChanged();
       refetch();
     }
+  }
+
+  async function skip() {
+    const id = activeRepoId();
+    const kind = state.latest?.kind;
+    if (!id || !kind || !canSkipStep(kind)) return;
+    await skipCurrentStep(id, kind);
+    refetch();
   }
 
   return (
@@ -100,6 +145,9 @@ export function RepoStateBanner() {
         <button class="btn-feat" onClick={() => openModal('conflicts')}>
           {state.latest!.conflicts ? 'Resolve conflicts' : state.latest!.kind === 'rebase' ? 'Continue' : 'Commit'}
         </button>
+        <Show when={canSkipStep(state.latest!.kind)}>
+          <button class="btn-secondary repo-state-abort" title="Drop the commit being applied and continue" onClick={skip}>Skip commit</button>
+        </Show>
         <Show when={state.latest!.kind !== 'none'}>
           <button class="btn-secondary repo-state-abort" onClick={abort}>Abort</button>
         </Show>

@@ -174,9 +174,9 @@ describe('HunkJson conversion and line staging', () => {
     expect(countChanges(hunks)).toEqual({ additions: 1, deletions: 1 });
   });
 
-  it('flags ranges that would stage unselected lines', () => {
-    expect(planLineStaging(hunks, new Set(['+4']))).toEqual({ ranges: [[4, 4]], extra: 1 });
-    expect(planLineStaging(hunks, new Set(['+4', '-4']))).toEqual({ ranges: [[4, 4]], extra: 0 });
+  it('splits added and removed lines into separate ranges', () => {
+    expect(planLineStaging(new Set(['+4']))).toEqual({ addedRanges: [[4, 4]], removedRanges: [] });
+    expect(planLineStaging(new Set(['+4', '-4', '+5', '-9']))).toEqual({ addedRanges: [[4, 5]], removedRanges: [[4, 4], [9, 9]] });
   });
 });
 
@@ -199,8 +199,9 @@ describe('commit messages', () => {
   it('parses messages back into draft fields', () => {
     const types = ['feat', 'fix'];
     expect(parseCommitMessage('fix(api): retry\n\nBecause.', 'conventional', types))
-      .toEqual({ type: 'fix', scope: 'api', subject: 'retry', body: 'Because.' });
-    expect(parseCommitMessage('wip: stuff', 'conventional', types)).toEqual({ subject: 'wip: stuff', body: '' });
+      .toEqual({ type: 'fix', scope: 'api', breaking: false, subject: 'retry', body: 'Because.' });
+    expect(parseCommitMessage('wip: stuff', 'conventional', types))
+      .toEqual({ type: '', scope: '', breaking: false, subject: 'wip: stuff', body: '' });
     expect(parseCommitMessage('🐛 fix crash\r\n\r\nDetails', 'gitmoji', types))
       .toEqual({ emoji: '🐛', subject: 'fix crash', body: 'Details' });
     expect(parseCommitMessage('Plain', 'freeform', types)).toEqual({ subject: 'Plain', body: '' });

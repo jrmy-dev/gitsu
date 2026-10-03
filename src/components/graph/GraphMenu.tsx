@@ -1,5 +1,6 @@
 import { createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
+import { focusFirstMenuItem, handleMenuKey } from '../../utils/a11y';
 
 interface MenuShellProps {
   x:        number;
@@ -12,6 +13,11 @@ interface MenuShellProps {
 export function MenuShell(props: MenuShellProps) {
   let el!: HTMLDivElement;
   const [pos, setPos] = createSignal({ left: props.x, top: props.y });
+  const opener = document.activeElement as HTMLElement | null;
+  onCleanup(() => {
+    const active = document.activeElement;
+    if (opener?.isConnected && (!active || active === document.body || el?.contains(active))) opener.focus({ preventScroll: true });
+  });
 
   onMount(() => {
     const r = el.getBoundingClientRect();
@@ -21,7 +27,10 @@ export function MenuShell(props: MenuShellProps) {
     });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); props.onClose(); }
+      else if (e.key === 'Tab') { e.preventDefault(); props.onClose(); }
+      else handleMenuKey(e, el);
     };
+    focusFirstMenuItem(el);
     window.addEventListener('keydown', onKey, true);
     onCleanup(() => window.removeEventListener('keydown', onKey, true));
   });

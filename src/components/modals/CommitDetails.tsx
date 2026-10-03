@@ -6,7 +6,7 @@ import { Avatar } from '../../icons';
 import type { CommitDetailsInfo, CommitStatus } from '../../types';
 import type { StatusState } from '../../types';
 import { parseIssueLinks } from '../../utils/issueLinks';
-import { parseGitHubInfo } from '../../utils/gitUtils';
+import { parseRemoteUrl } from '../../utils/shellUtils';
 import { statusCode, statusClass } from '../../utils/fileStatus';
 import { errorMessage } from '../../utils/errorHandler';
 
@@ -39,25 +39,37 @@ export function CommitDetails(props: {
   repoOwner?: string;
   repoName?: string;
 }): JSX.Element {
-  const [details] = createResource(
+  // The fetcher never rejects: reading an errored resource would throw out of the modal.
+  const [result] = createResource(
     () => props.sha && props.repoId ? { sha: props.sha, repoId: props.repoId } : null,
-    async (p) => invoke<CommitDetailsInfo>('cmd_get_commit_details', { repoId: p.repoId, sha: p.sha })
+    async (p): Promise<{ data: CommitDetailsInfo | null; error: string | null }> => {
+      try {
+        return { data: await invoke<CommitDetailsInfo>('cmd_get_commit_details', { repoId: p.repoId, sha: p.sha }), error: null };
+      } catch (e) {
+        return { data: null, error: errorMessage(e, 'Could not load commit') };
+      }
+    },
   );
+  const details = () => result()?.data ?? null;
+  const loadError = () => result()?.error ?? null;
 
-  // CI status needs the GitHub owner/name: use explicit props, else derive them from the origin remote.
+  // CI status needs the hosting owner/name: explicit props (GitHub), else the origin remote.
   const [ciStatus] = createResource<CommitStatus | null, { sha: string; repoId: string }>(
     () => (props.sha && props.repoId ? { sha: props.sha, repoId: props.repoId } : undefined),
     async ({ sha, repoId }) => {
+      let provider: string = 'github';
       let owner = props.repoOwner;
       let name = props.repoName;
       if (!owner || !name) {
         const remotes = await invoke<[string, string][]>('cmd_list_remotes', { repoId }).catch(() => []);
         const origin = remotes.find(([n]) => n === 'origin') ?? remotes[0];
-        const gh = origin ? parseGitHubInfo(origin[1]) : null;
-        if (!gh) return null;
-        owner = gh.owner; name = gh.name;
+        const hosted = origin ? parseRemoteUrl(origin[1]) : null;
+        if (!hosted) return null;
+        provider = hosted.provider; owner = hosted.owner; name = hosted.name;
       }
-      return invoke<CommitStatus>('cmd_get_commit_status', { provider: 'github', repoOwner: owner, repoName: name, sha })
+      const authed = await invoke<boolean>('cmd_is_provider_authenticated', { provider }).catch(() => false);
+      if (!authed) return null;
+      return invoke<CommitStatus>('cmd_get_commit_status', { provider, repoOwner: owner, repoName: name, sha })
         .catch(() => null);
     }
   );
@@ -78,8 +90,8 @@ export function CommitDetails(props: {
       }
     >
       <Show when={details()} fallback={
-        <div style={{ padding: "24px", color: details.error ? "var(--removed)" : "var(--fg-4)", "font-family": "var(--font-mono)", "font-size": "11px" }}>
-          {details.loading ? 'Loading…' : details.error ? `Error: ${errorMessage(details.error)}` : 'No details.'}
+        <div role={loadError() ? 'alert' : undefined} style={{ padding: "24px", color: loadError() ? "var(--removed)" : "var(--fg-4)", "font-family": "var(--font-mono)", "font-size": "11px" }}>
+          {result.loading ? 'Loading…' : loadError() ? `Error: ${loadError()}` : 'No details.'}
         </div>
       }>
         {(d) => (
@@ -91,7 +103,7 @@ export function CommitDetails(props: {
                   <span style={{ color: "var(--fg-4)", "font-weight": "400" }}> · </span>
                   <span style={{ color: "var(--fg-3)", "font-family": "var(--font-mono)", "font-size": "11.5px" }}>{d().author_email}</span>
                 </div>
-                <div class="when">{new Date(d().date * 1000).toLocaleString()}</div>
+                <div class="when">{new Date(d().date * 1000).toLocaleString('en', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
                 <Show when={d().message !== d().message_short}>
                   <div class="body-md">{d().message}</div>
                 </Show>

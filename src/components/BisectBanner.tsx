@@ -1,10 +1,11 @@
 import { createEffect, createSignal, on, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { bisect, setBisect, getActiveRepo, activeRepoId, notifyRepoChanged, setSelectedCommitSha } from '../stores/repoStore';
+import { bisect, setBisect, getActiveRepo, activeRepoId, setSelectedCommitSha } from '../stores/repoStore';
 import { openModal } from '../stores/appStore';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { RepoStateBanner } from './RepoStateBanner';
+import { exclusive } from '../gitActions';
 
 export interface BisectStatusDTO {
   current_sha: string;
@@ -23,6 +24,13 @@ const [culpritSummary, setCulpritSummary] = createSignal<string | null>(null);
 
 /** Folds a backend bisect status into the store. `fresh` resets the progress baseline. */
 export function applyBisectStatus(s: BisectStatusDTO, fresh = false) {
+  if (s.is_complete && !s.result_sha) {
+    // Skipped commits can leave several candidates: the backend reports no single culprit.
+    setCulpritSummary(null);
+    setBisect(b => ({ ...b, active: false, remaining: 0, result: null }));
+    showToast('Bisect finished without a single culprit', 'warn', s.message || 'Skipped commits left several candidates for the first bad commit.');
+    return;
+  }
   if (s.is_complete) {
     const culprit = s.result_sha ?? s.current_sha;
     setCulpritSummary(s.result_summary ?? null);
@@ -45,15 +53,18 @@ export function applyBisectStatus(s: BisectStatusDTO, fresh = false) {
 export function BisectBanner() {
   const [busy, setBusy] = createSignal(false);
 
-  // Restore an in-progress bisect after a reload or when switching repos.
+  // Restore an in-progress bisect after a reload or when switching repos. The bisect state
+  // is global: reset it first so the previous repo's session never shows (or sticks when
+  // the status call fails).
   createEffect(on(activeRepoId, async (repoId) => {
+    setBisect({ active: false, good: '', bad: '', current: '', total: 0, remaining: 0, result: null });
+    setCulpritSummary(null);
     if (!repoId) return;
     try {
       const s = await invoke<BisectStatusDTO | null>('cmd_get_bisect_status', { repoId });
       if (activeRepoId() !== repoId) return;
       if (s && !s.is_complete) applyBisectStatus(s, true);
-      else setBisect(b => ({ ...b, active: false, result: null }));
-    } catch { /* older backend without the command: keep local state */ }
+    } catch { /* no bisect info: stay inactive */ }
   }));
 
   async function mark(cmd: 'cmd_bisect_good' | 'cmd_bisect_bad' | 'cmd_bisect_skip') {
@@ -61,12 +72,15 @@ export function BisectBanner() {
     if (!repoId || busy()) return;
     setBusy(true);
     try {
-      applyBisectStatus(await invoke<BisectStatusDTO>(cmd, { repoId }));
-    } catch (e) {
-      toastError(e, 'Bisect step failed');
+      await exclusive(repoId, 'bisect', async () => {
+        try {
+          applyBisectStatus(await invoke<BisectStatusDTO>(cmd, { repoId }));
+        } catch (e) {
+          toastError(e, 'Bisect step failed');
+        }
+      });
     } finally {
       setBusy(false);
-      notifyRepoChanged();
     }
   }
 
@@ -75,14 +89,17 @@ export function BisectBanner() {
     if (!repoId) return;
     setBusy(true);
     try {
-      await invoke('cmd_abort_bisect', { repoId });
-      setBisect(b => ({ ...b, active: false, result: null }));
-      showToast('Bisect aborted', 'info', 'Returned to the original branch');
-    } catch (e) {
-      toastError(e, 'Could not abort bisect');
+      await exclusive(repoId, 'bisect', async () => {
+        try {
+          await invoke('cmd_abort_bisect', { repoId });
+          setBisect(b => ({ ...b, active: false, result: null }));
+          showToast('Bisect aborted', 'info', 'Returned to the original branch');
+        } catch (e) {
+          toastError(e, 'Could not abort bisect');
+        }
+      });
     } finally {
       setBusy(false);
-      notifyRepoChanged();
     }
   }
 

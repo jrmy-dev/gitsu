@@ -111,6 +111,49 @@ export const Icon = {
       <circle cx="3.5" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="12.5" cy="8" r="1.2"/>
     </svg>
   ),
+  // Pull request: two commits on the source branch, an arrow into the target branch.
+  pullRequest: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="12.5" r="1.5"/>
+      <path d="M4 5v6M12 11V6.5a2 2 0 0 0-2-2H7M8.5 3 7 4.5 8.5 6"/>
+    </svg>
+  ),
+  cloud: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M4.6 12.5h6.9a2.9 2.9 0 0 0 .3-5.8A4 4 0 0 0 4.1 7.6a2.5 2.5 0 0 0 .5 4.9Z"/>
+    </svg>
+  ),
+  gear: (s = 14): JSX.Element => (
+    <svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2Z"/>
+      <circle cx="12" cy="12" r="3"/>
+    </svg>
+  ),
+  // Stash: an archive box (changes put aside).
+  stashBox: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <rect x="2" y="3" width="12" height="3" rx="0.8"/>
+      <path d="M3 6v6a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V6M6.5 9h3"/>
+    </svg>
+  ),
+  // Bisect: a commit line searched with a magnifier.
+  bisect: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M4 2v12"/><circle cx="4" cy="4" r="1.3"/><circle cx="4" cy="12" r="1.3"/>
+      <circle cx="10.5" cy="7.5" r="2.6"/><path d="m12.4 9.4 2 2"/>
+    </svg>
+  ),
+  worktree: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M2 4.5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V4.5Z"/>
+      <path d="M6.5 7.5v3M6.5 9c0-1.2 3-1 3-2.5"/>
+    </svg>
+  ),
+  submodule: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M8 1.8 13.5 5v6L8 14.2 2.5 11V5L8 1.8Z"/><path d="M2.5 5 8 8l5.5-3M8 8v6.2"/>
+    </svg>
+  ),
   collapse: (s = 12): JSX.Element => (
     <svg {...S(s)}>
       <path d="M2 6l3-3 3 3M14 10l-3 3-3-3"/>

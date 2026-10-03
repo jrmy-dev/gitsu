@@ -1,4 +1,5 @@
-import { openModal, setTerminalOpen } from './stores/appStore';
+import { activeModal, openModal, setTerminalOpen } from './stores/appStore';
+import { isDialogOpen } from './components/ConfirmDialog';
 import { getActiveRepo } from './stores/repoStore';
 import { runFetch, runPull, runPush, runUndo } from './gitActions';
 
@@ -94,11 +95,20 @@ export function shortcutRows(): { action: string; kbd: string }[] {
   return SHORTCUTS.map(s => ({ action: s.label, kbd: formatShortcut(s.spec) }));
 }
 
-export function findShortcut(e: KeyLike, inEditable: boolean, hasRepo: boolean): ShortcutDef | null {
+/** Shortcuts that may run over an open modal / confirm (they don't replace or mutate anything). */
+const OVER_MODAL: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['terminal']);
+
+/**
+ * `overlayOpen`: a modal or confirm dialog is open. Other shortcuts are then ignored so
+ * Mod+B / Mod+O... can't replace a modal with unsaved work (rebase plan, manual merge edit)
+ * and Mod+Z can't stack an undo confirmation over it.
+ */
+export function findShortcut(e: KeyLike, inEditable: boolean, hasRepo: boolean, overlayOpen = false): ShortcutDef | null {
   for (const s of SHORTCUTS) {
     if (!matchShortcut(e, s.spec)) continue;
     if (inEditable && !s.inInput) return null;
     if (s.needsRepo && !hasRepo) return null;
+    if (overlayOpen && !OVER_MODAL.has(s.id)) return null;
     return s;
   }
   return null;
@@ -114,8 +124,13 @@ export function registerGlobalShortcuts(): () => void {
   if (unregister) return unregister;
   const handler = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.isComposing) return;
-    const s = findShortcut(e, isEditableTarget(e.target), !!getActiveRepo());
-    if (!s) return;
+    const overlayOpen = !!activeModal() || isDialogOpen();
+    const s = findShortcut(e, isEditableTarget(e.target), !!getActiveRepo(), overlayOpen);
+    if (!s) {
+      // Still keep WebView2's print / open-file dialogs away while a modal is open.
+      if (overlayOpen && findShortcut(e, false, true)) e.preventDefault();
+      return;
+    }
     // Ctrl+P / Ctrl+O would otherwise open WebView2's print / file dialogs.
     e.preventDefault();
     e.stopPropagation();

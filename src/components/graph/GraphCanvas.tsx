@@ -30,6 +30,8 @@ interface NodeDesc {
   selected: boolean;
   dimmed:   boolean;
   head:     boolean;
+  /** Real lane is beyond the drawn ones: drawn on the last lane with an overflow mark. */
+  overflow: boolean;
 }
 
 export interface GraphCanvasProps {
@@ -45,6 +47,8 @@ export interface GraphCanvasProps {
   refRows:    Set<number>;       // rows that show ref pills (draw connector)
   /** History continues below the last loaded row: fade its lines out. */
   dangling:   boolean;
+  /** Lanes actually drawn; deeper lanes are folded onto the last one. */
+  maxLanes?:  number;
 }
 
 /**
@@ -56,7 +60,9 @@ export function GraphCanvas(props: GraphCanvasProps) {
     const { rowH, laneW, nodeR, pad } = props.geo;
     const half = rowH / 2;
     const rc = Math.min(half, laneW);
-    const x = (l: number) => pad + l * laneW + laneW / 2;
+    const lastLane = Math.max(0, (props.maxLanes ?? Infinity) - 1);
+    // Lanes past the visible width collapse onto the last lane instead of being clipped away.
+    const x = (l: number) => pad + Math.min(l, lastLane) * laneW + laneW / 2;
     const lines: string[] = new Array(LANE_PALETTE_SIZE).fill('');
     const tail: string[] = new Array(LANE_PALETTE_SIZE).fill('');
     let tailY = -1;
@@ -111,6 +117,7 @@ export function GraphCanvas(props: GraphCanvasProps) {
         selected: i === props.selected,
         dimmed:   !!props.matches && !props.matches.has(i),
         head:     row.sha === props.headSha,
+        overflow: r.lane > lastLane,
       });
     }
     return { lines, tail, tailY, connectors, nodes };
@@ -155,7 +162,11 @@ export function GraphCanvas(props: GraphCanvasProps) {
         {(n) => {
           const color = () => laneVar(n().lane);
           return (
-            <g class="graph-node" classList={{ dimmed: n().dimmed, selected: n().selected, head: n().head }}>
+            <g class="graph-node" classList={{ dimmed: n().dimmed, selected: n().selected, head: n().head, overflow: n().overflow }}>
+              <Show when={n().overflow}>
+                <title>{`Lane ${n().lane + 1}: graph too wide, shown on the last lane`}</title>
+                <circle class="graph-node-overflow" cx={n().x} cy={n().y} r={r() + 2.5} style={`stroke:${color()}`} />
+              </Show>
               <Show when={n().selected}>
                 <circle class="graph-node-halo" cx={n().x} cy={n().y} r={r() + 3.5} style={`stroke:${color()}`} />
               </Show>

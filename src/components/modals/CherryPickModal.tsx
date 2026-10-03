@@ -1,8 +1,10 @@
 import { createSignal, createResource, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
 import { activeModal, closeModal } from '../../stores/appStore';
-import { getActiveRepo, selectedCommitSha, notifyRepoChanged } from '../../stores/repoStore';
+import { getActiveRepo, selectedCommitSha } from '../../stores/repoStore';
+import { asCommitSha } from '../graph/graphStore';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { openConflictsIfNeeded } from '../../gitActions';
@@ -14,7 +16,7 @@ export function CherryPickModal() {
     const p = activeModal()?.props;
     return typeof p === 'string' ? p : (p as { sha?: string } | undefined)?.sha;
   };
-  const [sha, setSha] = createSignal(preset() ?? selectedCommitSha() ?? '');
+  const [sha, setSha] = createSignal(preset() ?? asCommitSha(selectedCommitSha()) ?? '');
   const [loading, setLoading] = createSignal(false);
 
   // Shows which commit will be applied; silently empty while the user is typing a partial SHA.
@@ -36,19 +38,22 @@ export function CherryPickModal() {
     if (!r || !input || loading()) return;
     setLoading(true);
     try {
-      await invoke('cmd_cherry_pick', { repoId: r.id, commitSha: input });
-      showToast(`Cherry-picked ${(commit()?.sha ?? input).slice(0, 7)} onto ${r.branch}`, 'success', commit()?.message_short);
-      closeModal();
-    } catch (e) {
-      // Opening the resolver replaces this modal; other errors keep it open for a retry.
-      if (await openConflictsIfNeeded(r.id)) {
-        showToast('Cherry-pick stopped on conflicts', 'warn', errorMessage(e));
-      } else {
-        toastError(e, 'Cherry-pick failed');
-      }
+      await exclusive(r.id, 'cherry-pick', async () => {
+        try {
+          await invoke('cmd_cherry_pick', { repoId: r.id, commitSha: input });
+          showToast(`Cherry-picked ${(commit()?.sha ?? input).slice(0, 7)} onto ${r.branch}`, 'success', commit()?.message_short);
+          closeModal();
+        } catch (e) {
+          // Opening the resolver replaces this modal; other errors keep it open for a retry.
+          if (await openConflictsIfNeeded(r.id)) {
+            showToast('Cherry-pick stopped on conflicts', 'warn', errorMessage(e));
+          } else {
+            toastError(e, 'Cherry-pick failed');
+          }
+        }
+      });
     } finally {
       setLoading(false);
-      notifyRepoChanged();
     }
   }
 

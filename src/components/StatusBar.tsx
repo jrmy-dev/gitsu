@@ -29,7 +29,7 @@ export function StatusBar(): JSX.Element {
   const stateLabel = (): string | null => {
     const r = repo();
     if (!r) return null;
-    const label = repoStateLabel(opState.latest ?? r.state);
+    const label = repoStateLabel(opState.latest);
     if (label) return label;
     return bisect().active ? 'bisecting' : null;
   };
@@ -40,6 +40,8 @@ export function StatusBar(): JSX.Element {
     const parts: string[] = [];
     if (r.staged_count > 0) parts.push(`${r.staged_count} staged`);
     if (r.unstaged_count > 0) parts.push(`${r.unstaged_count} modified`);
+    if ((r.untracked_count ?? 0) > 0) parts.push(`${r.untracked_count} untracked`);
+    if ((r.conflicted_count ?? 0) > 0) parts.push(`${r.conflicted_count} conflicted`);
     return parts.join(', ');
   };
 

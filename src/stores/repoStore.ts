@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { errorMessage } from '../utils/errorHandler';
 
 export interface ManagedRepo {
   id:               string;
@@ -9,13 +10,17 @@ export interface ManagedRepo {
   is_dirty:         boolean;
   staged_count:     number;
   unstaged_count:   number;
+  /** Untracked files (not part of unstaged_count). */
+  untracked_count?: number;
+  /** Conflicted files (not part of unstaged_count). */
+  conflicted_count?: number;
   ahead:            number;
   behind:           number;
   last_fetch:       number | null;
   opened_at:        number;
   last_accessed_at: number;
-  /** git2 RepositoryState in snake_case ("clean", "merge", "rebase_interactive"...) when the backend provides it. */
-  state?:           string;
+  /** The folder was unavailable (deleted, unmounted, no longer a repo) at the last check. */
+  missing?:         boolean;
 }
 
 export type DiffMode      = 'inline' | 'split';
@@ -30,6 +35,8 @@ export interface CommitDraft {
   subject:  string;
   body:     string;
   push:     boolean;
+  /** Conventional "type!:" marker. */
+  breaking?: boolean;
 }
 
 export interface BisectState {
@@ -184,9 +191,8 @@ export async function openRepo(path: string): Promise<ManagedRepo> {
   let repo: ManagedRepo;
   try {
     repo = await invoke<ManagedRepo>('cmd_register_repo', { path });
-  } catch (e: any) {
-    const msg = typeof e === 'string' ? e : (e?.message ?? String(e));
-    throw new Error(msg || 'Failed to open repository');
+  } catch (e) {
+    throw new Error(errorMessage(e, 'Failed to open repository'));
   }
   setOpenRepos(prev => {
     const exists = prev.find(r => r.id === repo.id);

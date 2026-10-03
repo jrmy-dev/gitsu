@@ -1,8 +1,10 @@
 import { createSignal, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
 import { activeModal, closeModal } from '../../stores/appStore';
-import { getActiveRepo, selectedCommitSha, notifyRepoChanged } from '../../stores/repoStore';
+import { getActiveRepo, selectedCommitSha } from '../../stores/repoStore';
+import { asCommitSha } from '../graph/graphStore';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 import { validateRefName } from '../../utils/refNames';
@@ -10,7 +12,7 @@ import { validateRefName } from '../../utils/refNames';
 export function NewBranch() {
   // Graph context menu may pass { sha } to branch from a specific commit.
   const presetSha = () => (activeModal()?.props as { sha?: string } | undefined)?.sha;
-  const startSha = presetSha() ?? selectedCommitSha();
+  const startSha = presetSha() ?? asCommitSha(selectedCommitSha());
 
   const [name, setName] = createSignal('');
   const [touched, setTouched] = createSignal(false);
@@ -29,27 +31,30 @@ export function NewBranch() {
     const fromSha = base() === 'commit' && startSha ? startSha : null;
     setLoading(true);
     try {
-      await invoke('cmd_create_branch', { repoId: repo.id, name: branch, fromSha });
-      if (checkout()) {
+      await exclusive(repo.id, 'create branch', async () => {
         try {
-          await invoke('cmd_checkout', { repoId: repo.id, refName: branch });
-        } catch (e) {
-          toastError(e, `Created ${branch}, but checkout failed`);
+          await invoke('cmd_create_branch', { repoId: repo.id, name: branch, fromSha });
+          if (checkout()) {
+            try {
+              await invoke('cmd_checkout', { repoId: repo.id, refName: branch });
+            } catch (e) {
+              toastError(e, `Created ${branch}, but checkout failed`);
+              closeModal();
+              return;
+            }
+          }
+          showToast(
+            checkout() ? `Switched to new branch ${branch}` : `Created branch ${branch}`,
+            'success',
+            fromSha ? `from ${fromSha.slice(0, 7)}` : `from ${repo.branch}`,
+          );
           closeModal();
-          return;
+        } catch (e) {
+          toastError(e, 'Could not create branch');
         }
-      }
-      showToast(
-        checkout() ? `Switched to new branch ${branch}` : `Created branch ${branch}`,
-        'success',
-        fromSha ? `from ${fromSha.slice(0, 7)}` : `from ${repo.branch}`,
-      );
-      closeModal();
-    } catch (e) {
-      toastError(e, 'Could not create branch');
+      });
     } finally {
       setLoading(false);
-      notifyRepoChanged();
     }
   }
 

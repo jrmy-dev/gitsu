@@ -8,6 +8,13 @@ export interface RemoteRepoRef {
   name: string;
 }
 
+const HOSTS: Record<string, HostedProvider> = {
+  'github.com': 'github',
+  'ssh.github.com': 'github',
+  'gitlab.com': 'gitlab',
+  'bitbucket.org': 'bitbucket',
+};
+
 /**
  * Parses an SSH / HTTPS remote URL of a hosted provider.
  * Repo names may contain dots ("my.repo.git" -> "my.repo"); GitLab owners may be nested groups.
@@ -15,12 +22,9 @@ export interface RemoteRepoRef {
 export function parseRemoteUrl(url: string): RemoteRepoRef | null {
   const m = url.trim().match(/^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]+(.+?)\/?$/i);
   if (!m) return null;
-  const host = m[1].toLowerCase();
-  const provider: HostedProvider | null =
-    host.endsWith('github.com') ? 'github'
-    : host.endsWith('gitlab.com') ? 'gitlab'
-    : host.endsWith('bitbucket.org') ? 'bitbucket'
-    : null;
+  // Exact hosts: a suffix match would accept "evilgithub.com" and send it the provider token.
+  const host = m[1].toLowerCase().replace(/^www\./, '');
+  const provider: HostedProvider | null = HOSTS[host] ?? null;
   if (!provider) return null;
   const parts = m[2].replace(/\.git$/i, '').split('/').filter(Boolean);
   if (parts.length < 2) return null;
@@ -55,7 +59,9 @@ export interface RepoStatusLike {
   ahead: number;
   behind: number;
   last_fetch: number | null;
-  state?: string;
+  missing?: boolean;
+  untracked_count?: number;
+  conflicted_count?: number;
 }
 
 /** True when a status poll found something other views should reload for. */
@@ -68,7 +74,9 @@ export function repoStatusChanged(a: RepoStatusLike | null | undefined, b: RepoS
     || a.ahead !== b.ahead
     || a.behind !== b.behind
     || a.last_fetch !== b.last_fetch
-    || a.state !== b.state;
+    || !!a.missing !== !!b.missing
+    || (a.untracked_count ?? 0) !== (b.untracked_count ?? 0)
+    || (a.conflicted_count ?? 0) !== (b.conflicted_count ?? 0);
 }
 
 /** Human label for git2's RepositoryState (snake_case / PascalCase), or null when clean. */

@@ -49,7 +49,7 @@
 
 .app-main {
   display: grid;
-  grid-template-columns: 252px 1fr 340px;
+  grid-template-columns: var(--sidebar-w, 252px) minmax(0, 1fr) var(--right-w, 340px);
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -59,6 +59,7 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
   border-left: 1px solid var(--border);
   border-right: 1px solid var(--border);
 }
@@ -164,7 +165,7 @@
 
 /* Titlebar tabs */
 .repo-tab { max-width: 260px; }
-.repo-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.repo-tab:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .repo-tab-name { min-width: 0; }
 .repo-tab-branch {
   font-family: 'Geist Mono', monospace; font-size: 11px; color: var(--fg-4);
@@ -198,7 +199,7 @@
   border: 1px solid var(--border); border-radius: var(--radius-md);
   background: var(--bg); color: var(--fg-4); flex-shrink: 0;
 }
-.sidebar-filter:focus-within { border-color: var(--accent); }
+.sidebar-filter:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-halo); }
 .sidebar-filter input {
   flex: 1; min-width: 0; border: none; outline: none; background: transparent;
   color: var(--fg); font-size: 12px; font-family: 'Geist', sans-serif;
@@ -255,7 +256,7 @@
   cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .sb-ctx-item:hover:not(:disabled) { background: var(--accent-soft); color: var(--fg); }
-.sb-ctx-item:disabled { color: var(--fg-4); cursor: default; }
+.sb-ctx-item:disabled { color: var(--fg-disabled); cursor: default; }
 .sb-ctx-item.danger { color: var(--removed); }
 .sb-ctx-sep { height: 1px; margin: 4px 6px; background: var(--border); }
 
@@ -297,7 +298,7 @@
 .repo-picker-progress { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-3); }
 .recent-repo-row { position: relative; }
 .recent-repo-row.busy { opacity: 0.6; pointer-events: none; }
-.recent-repo-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.recent-repo-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .recent-repo-tile {
   display: inline-flex; align-items: center; justify-content: center;
   font-size: 13px; font-weight: 600; color: var(--accent-2);
@@ -351,3 +352,39 @@
 }
 .ai-test-msg.ok { color: var(--feat); }
 .ai-test-msg.fail { color: var(--removed); }
+
+/* === UX polish === */
+@media (max-width: 1279px) {
+  .app-main { grid-template-columns: var(--sidebar-w, 220px) minmax(0, 1fr) var(--right-w, 300px); }
+}
+.app-right { min-width: 0; }
+
+/* Sidebar tree rows: one template (icon + name + meta), consistent indentation */
+.sb-row {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  height: var(--row-h); padding: 0 12px 0 24px; cursor: pointer;
+}
+.sb-row.sidebar-remote-row { padding-left: 42px; }
+.sb-row:hover { background: var(--bg-3); }
+.sb-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.sb-row-icon {
+  width: 14px; height: 14px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center; color: var(--fg-3);
+}
+.sb-row.head .sb-row-icon { color: var(--accent-2); }
+.sidebar-tag-row .sb-row-icon { color: var(--fix); }
+.sb-row-name {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-sm); color: var(--fg-2);
+}
+.sb-row-name.branch-row-name { font-family: var(--font-mono); }
+.sb-row-name.stash-msg { font-family: var(--font-ui); }
+.sb-row.head .sb-row-name { color: var(--fg); font-weight: 600; }
+.sb-row-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.sb-meta-mono { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-4); }
+.sb-row.sidebar-remote-group { cursor: default; height: 26px; padding-top: 0; padding-bottom: 0; font-size: inherit; }
+.sb-row.sidebar-remote-group:hover { background: transparent; }
+.sb-row.sidebar-remote-group .sb-row-name { color: var(--fg-3); }
+.sidebar-ab { font-size: var(--fs-xs); }
+.sidebar-badge { font-size: var(--fs-xs); }
+.head-pill { font-size: var(--fs-xs); font-weight: 600; }

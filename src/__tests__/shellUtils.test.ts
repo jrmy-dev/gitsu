@@ -20,6 +20,8 @@ describe('parseRemoteUrl', () => {
   it('detects bitbucket and rejects unknown hosts / local paths', () => {
     expect(parseRemoteUrl('git@bitbucket.org:team/app.git')?.provider).toBe('bitbucket');
     expect(parseRemoteUrl('https://example.com/a/b.git')).toBeNull();
+    expect(parseRemoteUrl('https://evilgithub.com/a/b.git')).toBeNull();
+    expect(parseRemoteUrl('https://github.com.evil.io/a/b.git')).toBeNull();
     expect(parseRemoteUrl('../origin.git')).toBeNull();
   });
 });
@@ -51,10 +53,10 @@ describe('repoStatusChanged', () => {
   it('ignores identical snapshots', () => {
     expect(repoStatusChanged(base, { ...base })).toBe(false);
   });
-  it('detects branch, count and state changes', () => {
+  it('detects branch, count and availability changes', () => {
     expect(repoStatusChanged(base, { ...base, branch: 'dev' })).toBe(true);
     expect(repoStatusChanged(base, { ...base, unstaged_count: 2, is_dirty: true })).toBe(true);
-    expect(repoStatusChanged(base, { ...base, state: 'merge' })).toBe(true);
+    expect(repoStatusChanged(base, { ...base, missing: true })).toBe(true);
     expect(repoStatusChanged(null, base)).toBe(true);
   });
 });

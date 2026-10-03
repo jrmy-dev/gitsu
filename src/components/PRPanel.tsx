@@ -1,8 +1,8 @@
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { setPrPanelOpen, openModal } from '../stores/appStore';
+import { setPrPanelOpen, openModal, appSettings } from '../stores/appStore';
 import { getActiveRepo } from '../stores/repoStore';
-import type { PR } from '../types';
+import type { BranchInfo, PR } from '../types';
 import { parseRemoteUrl } from '../utils/shellUtils';
 import type { RemoteRepoRef } from '../utils/shellUtils';
 import { errorMessage } from '../utils/errorHandler';
@@ -49,6 +49,25 @@ export async function loadPullRequests(repoId: string): Promise<PRLoadResult> {
   }
 }
 
+/**
+ * The repository's default branch: what origin/HEAD points to, else the configured default
+ * branch, else main/master when they exist.
+ */
+export function defaultBaseBranch(branches: BranchInfo[], configured: string): string {
+  const remoteHead = branches.find(b => !b.is_local && b.name === 'origin/HEAD');
+  if (remoteHead) {
+    const twin = branches.find(b => !b.is_local && b.name.startsWith('origin/') && b.name !== 'origin/HEAD' && b.target_sha === remoteHead.target_sha
+      && (b.name === `origin/${configured}` || b.name === 'origin/main' || b.name === 'origin/master'))
+      ?? branches.find(b => !b.is_local && b.name.startsWith('origin/') && b.name !== 'origin/HEAD' && b.target_sha === remoteHead.target_sha);
+    if (twin) return twin.name.slice('origin/'.length);
+  }
+  const names = new Set(branches.map(b => (b.is_local ? b.name : b.name.replace(/^[^/]+\//, ''))));
+  if (configured && names.has(configured)) return configured;
+  if (names.has('main')) return 'main';
+  if (names.has('master')) return 'master';
+  return configured || 'main';
+}
+
 function relativeDate(secs: number): string {
   if (!secs) return '';
   const diff = Math.max(0, Date.now() / 1000 - secs);
@@ -62,9 +81,50 @@ function CreatePRForm(props: { remote: RemoteRepoRef; onCreated: () => void; onC
   const [title, setTitle] = createSignal('');
   const [description, setDescription] = createSignal('');
   const [head, setHead] = createSignal(repo?.branch ?? '');
-  const [base, setBase] = createSignal('main');
+  const [base, setBase] = createSignal(appSettings().default_branch || 'main');
+  const [baseTouched, setBaseTouched] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  const [generating, setGenerating] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+
+  const [branches] = createResource(
+    () => repo?.id,
+    (repoId) => invoke<BranchInfo[]>('cmd_list_branches', { repoId }).catch(() => [] as BranchInfo[]),
+  );
+  createEffect(() => {
+    const list = branches();
+    if (list && !baseTouched()) setBase(defaultBaseBranch(list, appSettings().default_branch));
+  });
+
+  /** Tip of a branch name as typed (local first, then origin/<name>). */
+  const tipOf = (name: string) => {
+    const list = branches() ?? [];
+    return list.find(b => b.is_local && b.name === name)?.target_sha
+      ?? list.find(b => !b.is_local && b.name === `origin/${name}`)?.target_sha
+      ?? list.find(b => b.name === name)?.target_sha
+      ?? null;
+  };
+
+  const generate = async () => {
+    if (!repo || generating()) return;
+    const headSha = tipOf(head().trim());
+    const baseSha = tipOf(base().trim());
+    if (!headSha || !baseSha) { setError('Unknown head or base branch'); return; }
+    setGenerating(true);
+    setError(null);
+    try {
+      const text = await invoke<string>('cmd_generate_pr_summary', { repoId: repo.id, baseSha, headSha });
+      const trimmed = text.trim();
+      // A first "# Title" line fills an empty title; the rest is the description.
+      const m = /^#+\s*(.+)\n+([\s\S]*)$/.exec(trimmed);
+      if (m && !title().trim()) { setTitle(m[1].trim()); setDescription(m[2].trim()); }
+      else setDescription(trimmed);
+    } catch (e) {
+      setError(errorMessage(e, 'Could not generate a description'));
+    } finally {
+      setGenerating(false);
+    }
+  };
 
   const submit = async () => {
     if (!title().trim() || !head().trim() || !base().trim() || busy()) return;
@@ -101,10 +161,15 @@ function CreatePRForm(props: { remote: RemoteRepoRef; onCreated: () => void; onC
         <span class="pr-create-arrow">→</span>
         <div style="flex:1">
           <label class="form-label">Into (base)</label>
-          <input class="form-input mono" value={base()} onInput={e => setBase(e.currentTarget.value)} />
+          <input class="form-input mono" value={base()} onInput={e => { setBaseTouched(true); setBase(e.currentTarget.value); }} />
         </div>
       </div>
-      <label class="form-label">Description</label>
+      <div class="pr-create-desc-label">
+        <label class="form-label">Description</label>
+        <button class="btn-secondary pr-generate-btn" onClick={generate} disabled={generating() || busy()} title="Summarize the commits between base and head with AI">
+          {generating() ? 'Generating…' : 'Generate description'}
+        </button>
+      </div>
       <textarea class="form-input" rows={5} value={description()} onInput={e => setDescription(e.currentTarget.value)} placeholder="Optional" />
       <Show when={error()}><div class="repo-picker-error" role="alert"><span>{error()}</span></div></Show>
       <div class="pr-create-actions">

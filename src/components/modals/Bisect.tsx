@@ -1,14 +1,16 @@
 import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
 import { closeModal } from '../../stores/appStore';
-import { getActiveRepo, setBisect, selectedCommitSha, notifyRepoChanged } from '../../stores/repoStore';
+import { getActiveRepo, setBisect, selectedCommitSha } from '../../stores/repoStore';
+import { asCommitSha } from '../graph/graphStore';
 import { toastError } from '../../utils/errorHandler';
 import { applyBisectStatus, type BisectStatusDTO } from '../BisectBanner';
 
 export function BisectModal() {
   // Typical flow: select an old commit known to work, current HEAD is broken.
-  const [good, setGood] = createSignal(selectedCommitSha() ?? '');
+  const [good, setGood] = createSignal(asCommitSha(selectedCommitSha()) ?? '');
   const [bad,  setBad]  = createSignal('HEAD');
   const [loading, setLoading] = createSignal(false);
 
@@ -19,17 +21,20 @@ export function BisectModal() {
     if (!repo || !canStart()) return;
     setLoading(true);
     try {
-      const goodSha = good().trim();
-      const badSha = bad().trim();
-      const status = await invoke<BisectStatusDTO>('cmd_start_bisect', { repoId: repo.id, goodSha, badSha });
-      setBisect({ active: true, good: goodSha, bad: badSha, current: '', total: 0, remaining: 0, result: null });
-      applyBisectStatus(status, true);
-      closeModal();
-    } catch (e) {
-      toastError(e, 'Could not start bisect');
+      await exclusive(repo.id, 'bisect', async () => {
+        try {
+          const goodSha = good().trim();
+          const badSha = bad().trim();
+          const status = await invoke<BisectStatusDTO>('cmd_start_bisect', { repoId: repo.id, goodSha, badSha });
+          setBisect({ active: true, good: goodSha, bad: badSha, current: '', total: 0, remaining: 0, result: null });
+          applyBisectStatus(status, true);
+          closeModal();
+        } catch (e) {
+          toastError(e, 'Could not start bisect');
+        }
+      });
     } finally {
       setLoading(false);
-      notifyRepoChanged();
     }
   }
 

@@ -110,7 +110,7 @@ export function formatRelativeDate(timestamp: number): string {
   if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d ago`;
   if (diff < 86400 * 30) return `${Math.floor(diff / 86400 / 7)}w ago`;
 
-  return new Date(timestamp * 1000).toLocaleDateString();
+  return new Date(timestamp * 1000).toLocaleDateString('en', { year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 /**

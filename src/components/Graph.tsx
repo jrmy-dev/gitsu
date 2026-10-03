@@ -12,7 +12,8 @@ import { useDraggable, registerDropTarget } from '../dnd';
 import { showToast } from './Toast';
 import { confirm, promptText } from './ConfirmDialog';
 import { errorMessage } from '../utils/errorHandler';
-import { CommitContextMenu, runRepoAction, type CommitMenuTarget } from './CommitContextMenu';
+import { CommitContextMenu, type CommitMenuTarget } from './CommitContextMenu';
+import { runRepoAction } from '../gitActions';
 import { computeLaneLayout, type GraphLayout } from './graph/laneLayout';
 import {
   buildGraphRows, filterByScope, findHeadSha, groupRefs, searchMatches, stepMatch,
@@ -21,10 +22,11 @@ import {
 import { GraphCanvas, DENSITY_GEOMETRY, laneVar } from './graph/GraphCanvas';
 import { RefPills } from './graph/RefPills';
 import { RefContextMenu, checkoutRef } from './graph/RefContextMenu';
-import { setMatchInfo, registerMatchJump } from './graph/graphStore';
+import { setMatchInfo, registerMatchJump, setStashShas } from './graph/graphStore';
+import { isContextMenuKey, menuPointFor } from '../utils/a11y';
 
 const MAX_COMMITS = 5000;
-const MAX_GRAPH_LANES = 14;   // wider graphs are clipped; keeps the message column readable
+const MAX_GRAPH_LANES = 14;   // deeper lanes fold onto the last one; keeps the message column readable
 const REFS_W = 184;
 
 interface GraphProps { repoId: string | null }
@@ -52,7 +54,7 @@ export function Graph(props: GraphProps) {
 
   async function load(id: string | null) {
     const seq = ++loadSeq;
-    if (!id) { setAllRows([]); setHeadSha(null); setLoadedId(null); return; }
+    if (!id) { setAllRows([]); setHeadSha(null); setLoadedId(null); setStashShas(new Set<string>()); return; }
     const switching = untrack(loadedId) !== id;
     if (switching) { setLoading(true); setAllRows([]); }
     try {
@@ -70,6 +72,7 @@ export function Graph(props: GraphProps) {
 
       const rows = buildGraphRows(commits, stashes);
       setAllRows(rows);
+      setStashShas(new Set(stashes.map(s => s.sha)));
       setHeadSha(head);
       setLoadErr(null);
       setLoadedId(id);
@@ -161,6 +164,15 @@ export function Graph(props: GraphProps) {
     if (e.target !== scrollEl && (e.target as HTMLElement)?.closest?.('input,textarea,select')) return;
     const cur = selectedIndex();
     const last = rows().length - 1;
+    if (isContextMenuKey(e)) {
+      const r = rows()[cur];
+      const el = scrollEl?.querySelector('.gr-row.selected');
+      if (r?.kind !== 'commit' || !el) return;
+      e.preventDefault();
+      const p = menuPointFor(el);
+      setCommitMenu({ target: { sha: r.sha, message_short: r.commit.message_short, author: r.commit.author, date: r.commit.date }, isHead: r.sha === headSha(), x: p.x, y: p.y });
+      return;
+    }
     switch (e.key) {
       case 'ArrowDown': selectIndex(cur < 0 ? 0 : cur + 1); break;
       case 'ArrowUp':   selectIndex(cur < 0 ? 0 : cur - 1); break;
@@ -196,7 +208,7 @@ export function Graph(props: GraphProps) {
   async function quickCherryPick(sha: string) {
     const id = props.repoId;
     if (!id) return;
-    await runRepoAction(() => invoke('cmd_cherry_pick', { repoId: id, commitSha: sha }), `Cherry-picked ${sha.slice(0, 7)}`, 'Cherry-pick failed');
+    await runRepoAction(id, () => invoke('cmd_cherry_pick', { repoId: id, commitSha: sha }), `Cherry-picked ${sha.slice(0, 7)}`, 'Cherry-pick failed');
   }
 
   async function quickCreateBranch(sha: string) {
@@ -208,20 +220,20 @@ export function Graph(props: GraphProps) {
       validate: v => /\s/.test(v) ? 'Branch names cannot contain spaces' : null,
     });
     if (!name) return;
-    await runRepoAction(() => invoke('cmd_create_branch', { repoId: id, name, fromSha: sha }), `Branch "${name}" created`, 'Create branch failed');
+    await runRepoAction(id, () => invoke('cmd_create_branch', { repoId: id, name, fromSha: sha }), `Branch "${name}" created`, 'Create branch failed');
   }
 
   async function onDropOnCommit(targetSha: string, action: string, sourceSha: string) {
     const id = props.repoId;
     if (!id) return;
     if (action === 'cherry-pick') {
-      await runRepoAction(() => invoke('cmd_cherry_pick', { repoId: id, commitSha: sourceSha }), `Cherry-picked ${sourceSha.slice(0, 7)}`, 'Cherry-pick failed');
+      await runRepoAction(id, () => invoke('cmd_cherry_pick', { repoId: id, commitSha: sourceSha }), `Cherry-picked ${sourceSha.slice(0, 7)}`, 'Cherry-pick failed');
     } else if (action === 'reset') {
       const ok = await confirm({
         title: 'Mixed reset', message: 'Move the current branch to this commit? Later changes stay in the working tree.',
         detail: targetSha.slice(0, 7), confirmLabel: 'Reset (mixed)',
       });
-      if (ok) await runRepoAction(() => invoke('cmd_reset', { repoId: id, toSha: targetSha, mode: 'mixed' }), `Reset to ${targetSha.slice(0, 7)}`, 'Reset failed');
+      if (ok) await runRepoAction(id, () => invoke('cmd_reset', { repoId: id, toSha: targetSha, mode: 'mixed' }), `Reset to ${targetSha.slice(0, 7)}`, 'Reset failed');
     } else {
       showToast('Not supported yet', 'info', `Drag action "${action}"`);
     }
@@ -233,6 +245,8 @@ export function Graph(props: GraphProps) {
     const parts: string[] = [];
     if (repo.staged_count) parts.push(`${repo.staged_count} staged`);
     if (repo.unstaged_count) parts.push(`${repo.unstaged_count} changed`);
+    if (repo.untracked_count) parts.push(`${repo.untracked_count} untracked`);
+    if (repo.conflicted_count) parts.push(`${repo.conflicted_count} conflicted`);
     return parts.join(' · ');
   };
 
@@ -405,34 +419,36 @@ export function Graph(props: GraphProps) {
               headSha={headSha()}
               refRows={refRows()}
               dangling={layout().danglingLanes.length > 0}
+              maxLanes={MAX_GRAPH_LANES}
             />
           </Show>
         </div>
       </div>
 
-      <Show when={commitMenu()}>
+      {/* Keyed: menu actions run after onClose(), so they must hold values, not <Show> accessors. */}
+      <Show when={commitMenu()} keyed>
         {(m) => (
           <CommitContextMenu
-            commit={m().target}
-            isHead={m().isHead}
+            commit={m.target}
+            isHead={m.isHead}
             repoId={props.repoId ?? ''}
-            x={m().x}
-            y={m().y}
+            x={m.x}
+            y={m.y}
             onClose={() => setCommitMenu(null)}
           />
         )}
       </Show>
 
-      <Show when={refMenu()}>
+      <Show when={refMenu()} keyed>
         {(m) => (
           <RefContextMenu
             repoId={props.repoId ?? ''}
-            sha={m().sha}
-            groups={m().groups}
-            group={m().group}
-            x={m().x}
-            y={m().y}
-            onPick={(g) => setRefMenu({ ...m(), group: g })}
+            sha={m.sha}
+            groups={m.groups}
+            group={m.group}
+            x={m.x}
+            y={m.y}
+            onPick={(g) => setRefMenu({ ...m, group: g })}
             onClose={() => setRefMenu(null)}
           />
         )}
