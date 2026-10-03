@@ -100,6 +100,8 @@ export interface ConflictFile {
 export interface MergeResult {
   success: boolean;
   conflicts: ConflictFile[];
+  /** Human-readable summary from the backend (may be empty on older builds). */
+  message?: string;
 }
 
 export interface RebaseResult {
@@ -127,6 +129,8 @@ export interface StatusInfo {
   staged: FileChange[];
   unstaged: FileChange[];
   untracked: string[];
+  /** Added by the backend once conflicted entries are reported; may be missing on older builds. */
+  conflicted?: (string | { path: string })[];
 }
 
 export type ResetMode = 'soft' | 'mixed' | 'hard';
@@ -328,22 +332,24 @@ export interface PRDTO {
   body?:     string;
 }
 
+/** Mirrors Rust `LineJson` (cmd_get_commit_hunks). `content` keeps its trailing newline. */
 export interface LineDTO {
-  n1?:     number;
-  n2?:     number;
   content: string;
-  kind?:   'add' | 'del';
+  kind:    'add' | 'del' | null;
 }
 
+/** Mirrors Rust `HunkJson`. */
 export interface HunkDTO {
   header: string;
   lines:  LineDTO[];
   staged: boolean;
 }
 
+/** Mirrors Rust `git::blame::BlameLine` (date in unix seconds). */
 export interface BlameLineDTO {
-  sha:     string;
-  author:  string;
-  age:     string;
-  subject: string;
+  line_number: number;
+  sha:         string;
+  author:      string;
+  date:        number;
+  message:     string;
 }

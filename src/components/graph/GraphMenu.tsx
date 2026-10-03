@@ -1,0 +1,66 @@
+import { createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { Portal } from 'solid-js/web';
+
+interface MenuShellProps {
+  x:        number;
+  y:        number;
+  onClose:  () => void;
+  children: JSX.Element;
+}
+
+/** Fixed-position context menu that stays inside the viewport and closes on Escape / outside click. */
+export function MenuShell(props: MenuShellProps) {
+  let el!: HTMLDivElement;
+  const [pos, setPos] = createSignal({ left: props.x, top: props.y });
+
+  onMount(() => {
+    const r = el.getBoundingClientRect();
+    setPos({
+      left: Math.max(4, Math.min(props.x, window.innerWidth - r.width - 4)),
+      top:  Math.max(4, Math.min(props.y, window.innerHeight - r.height - 4)),
+    });
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); props.onClose(); }
+    };
+    window.addEventListener('keydown', onKey, true);
+    onCleanup(() => window.removeEventListener('keydown', onKey, true));
+  });
+
+  return (
+    <Portal>
+      <div class="gmenu-backdrop" onMouseDown={props.onClose} onContextMenu={(e) => { e.preventDefault(); props.onClose(); }} />
+      <div ref={el} class="gmenu" role="menu" style={`left:${pos().left}px;top:${pos().top}px`} onContextMenu={(e) => e.preventDefault()}>
+        {props.children}
+      </div>
+    </Portal>
+  );
+}
+
+export function MenuHeader(props: { kind: string; title: string; sub?: string }) {
+  return (
+    <div class="gmenu-header">
+      <div class="gmenu-kind">{props.kind}</div>
+      <div class="gmenu-title" title={props.title}>{props.title}</div>
+      <Show when={props.sub}><div class="gmenu-sub" title={props.sub}>{props.sub}</div></Show>
+    </div>
+  );
+}
+
+export function MenuItem(props: { label: string; hint?: string; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+  return (
+    <button
+      class="gmenu-item"
+      classList={{ danger: props.danger }}
+      role="menuitem"
+      disabled={props.disabled}
+      onClick={() => props.onClick()}
+    >
+      <span class="gmenu-label">{props.label}</span>
+      <Show when={props.hint}><span class="gmenu-hint">{props.hint}</span></Show>
+    </button>
+  );
+}
+
+export function MenuSep() {
+  return <div class="gmenu-sep" />;
+}

@@ -14,6 +14,8 @@ export interface ManagedRepo {
   last_fetch:       number | null;
   opened_at:        number;
   last_accessed_at: number;
+  /** git2 RepositoryState in snake_case ("clean", "merge", "rebase_interactive"...) when the backend provides it. */
+  state?:           string;
 }
 
 export type DiffMode      = 'inline' | 'split';
@@ -37,6 +39,8 @@ export interface BisectState {
   current:   string;
   total:     number;
   remaining: number;
+  /** First bad commit once the bisect has converged (banner shows it until dismissed). */
+  result?:   string | null;
 }
 
 export interface SidebarSections {
@@ -74,6 +78,16 @@ export const [bisect,            setBisect]            = createSignal<BisectStat
   active: false, good: '', bad: '', current: '', total: 0, remaining: 0,
 });
 
+// Bumped after any operation that mutates the repo (commit, checkout, stash...)
+// or when the window regains focus — every view that shows repo data tracks it.
+export const [repoVersion, setRepoVersion] = createSignal(0);
+
+export function notifyRepoChanged(): void {
+  setRepoVersion(v => v + 1);
+  const id = activeRepoId();
+  if (id) refreshRepoStatus(id).catch(() => {});
+}
+
 export const getActiveRepo = (): ManagedRepo | null => {
   const id = activeRepoId();
   return openRepos().find(r => r.id === id) ?? null;
@@ -101,21 +115,69 @@ function saveRecentRepo(repo: ManagedRepo) {
   } catch {}
 }
 
-export async function initRepos(): Promise<void> {
+const SESSION_KEY = 'gitsu_session_repos';
+
+/** Remembers which repos are open (and which is active) so a restart can restore them. */
+function saveSession() {
   try {
-    const repos = await invoke<ManagedRepo[]>('cmd_list_open_repos');
-    setOpenRepos(repos);
-    if (repos.length > 0) {
-      try {
-        const active = await invoke<ManagedRepo>('cmd_get_active_repo');
-        setActiveRepoId(active.id);
-      } catch { setActiveRepoId(repos[0].id); }
-    }
+    const active = getActiveRepo()?.path ?? null;
+    localStorage.setItem(SESSION_KEY, JSON.stringify({ paths: openRepos().map(r => r.path), active }));
   } catch {}
+}
+
+function loadSession(): { paths: string[]; active: string | null } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) ?? '{}');
+    return {
+      paths: Array.isArray(raw.paths) ? raw.paths.filter((p: unknown) => typeof p === 'string') : [],
+      active: typeof raw.active === 'string' ? raw.active : null,
+    };
+  } catch { return { paths: [], active: null }; }
+}
+
+export function removeRecentRepo(path: string) {
+  try {
+    localStorage.setItem(RECENT_KEY, JSON.stringify(loadRecentRepos().filter(r => r.path !== path)));
+  } catch {}
+}
+
+export async function initRepos(): Promise<void> {
   try {
     const saved = JSON.parse(localStorage.getItem(SECTIONS_KEY) ?? '{}');
     setSidebarSections(prev => ({ ...prev, ...saved }));
   } catch {}
+
+  // The backend restores the repos that were open last session; if it doesn't (older
+  // backend, or its state file was lost) fall back to the paths remembered locally.
+  let repos: ManagedRepo[] = [];
+  try {
+    repos = await invoke<ManagedRepo[]>('cmd_list_open_repos');
+  } catch {}
+
+  const session = loadSession();
+  if (repos.length === 0 && session.paths.length > 0) {
+    for (const path of session.paths) {
+      try {
+        const repo = await invoke<ManagedRepo>('cmd_register_repo', { path });
+        if (!repos.some(r => r.id === repo.id)) repos.push(repo);
+      } catch {
+        // Moved or deleted since last session — skip silently.
+      }
+    }
+  }
+  setOpenRepos(repos);
+  if (repos.length === 0) return;
+
+  let activeId: string | null = null;
+  try {
+    const active = await invoke<ManagedRepo>('cmd_get_active_repo');
+    if (repos.some(r => r.id === active.id)) activeId = active.id;
+  } catch {}
+  if (!activeId && session.active) activeId = repos.find(r => r.path === session.active)?.id ?? null;
+  activeId ??= repos[0].id;
+  setActiveRepoId(activeId);
+  invoke('cmd_set_active_repo', { repoId: activeId }).catch(() => {});
+  saveSession();
 }
 
 export async function openRepo(path: string): Promise<ManagedRepo> {
@@ -134,6 +196,7 @@ export async function openRepo(path: string): Promise<ManagedRepo> {
   setSelectedCommitSha(null);
   setSelectedFilePath(null);
   saveRecentRepo(repo);
+  saveSession();
   return repo;
 }
 
@@ -141,11 +204,14 @@ export async function closeRepo(repoId: string): Promise<void> {
   await invoke('cmd_close_repo', { repoId });
   const remaining = openRepos().filter(r => r.id !== repoId);
   if (activeRepoId() === repoId) {
-    setActiveRepoId(remaining[0]?.id ?? null);
+    const next = remaining[0]?.id ?? null;
+    setActiveRepoId(next);
     setSelectedCommitSha(null);
     setSelectedFilePath(null);
+    if (next) invoke('cmd_set_active_repo', { repoId: next }).catch(() => {});
   }
   setOpenRepos(remaining);
+  saveSession();
 }
 
 export function switchRepo(repoId: string): void {
@@ -154,6 +220,7 @@ export function switchRepo(repoId: string): void {
   setSelectedFilePath(null);
   setCommitFilter('');
   invoke('cmd_set_active_repo', { repoId }).catch(() => {});
+  saveSession();
 }
 
 export async function refreshRepoStatus(repoId: string): Promise<void> {

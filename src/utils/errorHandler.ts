@@ -1,5 +1,25 @@
 import { showToast } from '../components/Toast';
 
+/**
+ * Tauri commands reject with the raw `Err(String)` from Rust, not an Error —
+ * so `e.message` is undefined. Always go through this to get readable text.
+ */
+export function errorMessage(e: unknown, fallback = 'Operation failed'): string {
+  if (typeof e === 'string') return e || fallback;
+  if (e instanceof Error) return e.message || fallback;
+  if (e && typeof e === 'object' && 'message' in e && typeof (e as any).message === 'string') {
+    return (e as any).message || fallback;
+  }
+  return e == null ? fallback : String(e);
+}
+
+/** Shows an error toast with the real backend message. */
+export function toastError(e: unknown, title?: string) {
+  const msg = errorMessage(e);
+  if (title) showToast(title, 'error', msg);
+  else showToast(msg, 'error');
+}
+
 export async function withErrorHandling<T>(
   fn: () => Promise<T>,
   successMessage?: string
@@ -11,18 +31,7 @@ export async function withErrorHandling<T>(
     }
     return result;
   } catch (error) {
-    const raw = error instanceof Error ? error.message : String(error);
-    const message = parseErrorMessage(raw);
-    showToast(message, 'error');
+    toastError(error);
     return null;
   }
-}
-
-function parseErrorMessage(raw: string): string {
-  const lower = raw.toLowerCase();
-  if (lower.includes('not found') || lower.includes('no such')) return 'Repository not found. Check the path.';
-  if (lower.includes('permission')) return 'Permission denied. Check your access.';
-  if (lower.includes('network')) return 'Network error. Check your connection.';
-  if (lower.includes('timeout')) return 'Request timed out. Try again.';
-  return raw;
 }

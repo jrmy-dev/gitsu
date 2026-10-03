@@ -1,3 +1,4 @@
+import { Show } from 'solid-js';
 import type { CommitType, RefKind } from '../types';
 
 // ── TypeBadge ─────────────────────────────────────────────────────────────────
@@ -33,15 +34,20 @@ const TYPE_BG: Record<NonNullable<CommitType>, string> = {
   WIP:     'var(--bg-3)',
 };
 
+// Solid components run once: the null check must stay reactive or a reused
+// row whose type becomes null would read TYPE_COLORS[null].
 export function TypeBadge(props: TypeBadgeProps) {
-  if (!props.type) return null;
   return (
-    <span
-      class="type-badge"
-      style={`color:${TYPE_COLORS[props.type]};background:${TYPE_BG[props.type]}`}
-    >
-      {props.type.toUpperCase()}
-    </span>
+    <Show when={props.type}>
+      {(type) => (
+        <span
+          class="type-badge"
+          style={`color:${TYPE_COLORS[type()]};background:${TYPE_BG[type()]}`}
+        >
+          {type().toUpperCase()}
+        </span>
+      )}
+    </Show>
   );
 }
 

@@ -1,13 +1,32 @@
+import { Show } from 'solid-js';
 import { commitFilter, setCommitFilter, commitScope, setCommitScope } from '../stores/repoStore';
 import { openModal } from '../stores/appStore';
 import type { CommitScope } from '../stores/repoStore';
+import { shortcutHint } from '../shortcuts';
+import { matchInfo, jumpToMatch } from './graph/graphStore';
 
 interface CommitFilterProps { count: number }
 
 const SCOPES: CommitScope[] = ['all', 'local', 'current'];
 const SCOPE_LABELS: Record<CommitScope, string> = { all: 'All', local: 'Local', current: 'Current' };
+const SCOPE_TITLES: Record<CommitScope, string> = {
+  all:     'All branches, remotes, tags and stashes',
+  local:   'Hide commits only reachable from remote branches',
+  current: 'Only commits reachable from HEAD',
+};
 
 export function CommitFilter(props: CommitFilterProps) {
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      jumpToMatch(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape' && commitFilter()) {
+      e.preventDefault();
+      e.stopPropagation();
+      setCommitFilter('');
+    }
+  };
+
   return (
     <div class="filter-row">
       <div class="filter-search">
@@ -17,14 +36,35 @@ export function CommitFilter(props: CommitFilterProps) {
         <input
           class="filter-input"
           type="text"
-          placeholder="Search commits…"
+          placeholder="Search message, author, SHA or ref…"
           value={commitFilter()}
           onInput={e => setCommitFilter(e.currentTarget.value)}
+          onKeyDown={onKeyDown}
         />
+        <Show when={matchInfo()}>
+          {(m) => (
+            <span class="filter-matches" classList={{ none: m().count === 0 }} title="Enter: next match · Shift+Enter: previous">
+              {m().count === 0 ? 'No matches' : `${m().position || '–'} / ${m().count}`}
+            </span>
+          )}
+        </Show>
+        <Show when={matchInfo() && matchInfo()!.count > 0}>
+          <button class="filter-nav" title="Previous match (Shift+Enter)" onClick={() => jumpToMatch(-1)}>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>
+          </button>
+          <button class="filter-nav" title="Next match (Enter)" onClick={() => jumpToMatch(1)}>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
+          </button>
+        </Show>
+        <Show when={commitFilter()}>
+          <button class="filter-nav" title="Clear search (Esc)" onClick={() => setCommitFilter('')}>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          </button>
+        </Show>
         <button
           class="filter-ai-pill"
           onClick={() => openModal('search')}
-          title="Semantic search (⌘P)"
+          title={`Semantic search (${shortcutHint('search')})`}
         >
           <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8 2 9.4 6 13 7.4 9.4 8.8 8 13 6.6 8.8 3 7.4 6.6 6 Z"/>
@@ -38,6 +78,7 @@ export function CommitFilter(props: CommitFilterProps) {
           <button
             class="scope-btn"
             classList={{ active: commitScope() === s }}
+            title={SCOPE_TITLES[s]}
             onClick={() => setCommitScope(s)}
           >
             {SCOPE_LABELS[s]}
@@ -46,12 +87,6 @@ export function CommitFilter(props: CommitFilterProps) {
       </div>
 
       <span class="filter-count">{props.count} commits</span>
-
-      <button class="filter-funnel" title="Filter options">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M2 3.5h12M4 7.5h8M6.5 11.5h3"/>
-        </svg>
-      </button>
     </div>
   );
 }

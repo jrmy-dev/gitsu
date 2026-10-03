@@ -1,390 +1,387 @@
 import { createVirtualizer } from '@tanstack/solid-virtual';
-import { createSignal, createEffect, createMemo, For, Show, onCleanup } from 'solid-js';
+import { createSignal, createEffect, createMemo, Index, Show, on, onCleanup, untrack } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { selectedCommitSha, setSelectedCommitSha, commitFilter, commitScope, setCommitCount } from '../stores/repoStore';
+import {
+  selectedCommitSha, setSelectedCommitSha, commitFilter, commitScope, setCommitCount,
+  repoVersion, notifyRepoChanged, openRepos,
+} from '../stores/repoStore';
 import { openModal, appSettings } from '../stores/appStore';
-import type { CommitInfo, RefLabel, StashInfo } from '../types';
+import type { CommitInfo, CommitType, ReflogEntry, StashInfo } from '../types';
 import { TypeBadge } from './primitives';
 import { useDraggable, registerDropTarget } from '../dnd';
 import { showToast } from './Toast';
-import { CommitContextMenu } from './CommitContextMenu';
+import { confirm, promptText } from './ConfirmDialog';
+import { errorMessage } from '../utils/errorHandler';
+import { CommitContextMenu, runRepoAction, type CommitMenuTarget } from './CommitContextMenu';
+import { computeLaneLayout, type GraphLayout } from './graph/laneLayout';
+import {
+  buildGraphRows, filterByScope, findHeadSha, groupRefs, searchMatches, stepMatch,
+  WIP_SHA, type GraphRow, type RefGroup,
+} from './graph/graphModel';
+import { GraphCanvas, DENSITY_GEOMETRY, laneVar } from './graph/GraphCanvas';
+import { RefPills } from './graph/RefPills';
+import { RefContextMenu, checkoutRef } from './graph/RefContextMenu';
+import { setMatchInfo, registerMatchJump } from './graph/graphStore';
 
-// ── Lane allocator ────────────────────────────────────────────────────────────
-
-const LANE_COLORS = ['#d97757','#7a5cd9','#3b82f6','#2b9e5c','#c93e3e','#b07d2e','#2b7a7a','#9b59b6','#e67e22'];
-
-interface ParentEdge {
-  toLane: number; // existing/new lane a parent lives on — curve from dot DOWN into it
-  color:  string;
-}
-
-interface JoinEdge {
-  fromLane: number; // lane of a branch ending at this commit — curve from top INTO the dot
-  color:    string;
-}
-
-interface RowLayout {
-  sha:             string;
-  lane:            number;
-  color:           string;
-  isMerge:         boolean;
-  isTip:           boolean;  // no lane above was waiting for this commit — line starts at the dot
-  hasContinuation: boolean;  // own lane keeps going below (first parent promised there)
-  activeLanes:     Array<{ lane: number; color: string }>; // pass-through lanes (full height)
-  joinEdges:       JoinEdge[];
-  parentEdges:     ParentEdge[];
-}
-
-const laneColor = (lane: number) => LANE_COLORS[lane % LANE_COLORS.length];
-
-// GitKraken-style lane allocation. Multiple lanes may wait on the same sha
-// (several branches sharing an ancestor); the commit lands on the SMALLEST
-// waiting lane — keeping main straight — and every other waiting lane draws
-// a join curve into the dot at THIS row.
-function allocateLanes(commits: Array<{ sha: string; parents: string[] }>): RowLayout[] {
-  const laneAlloc = new Map<number, string>(); // lane → sha it is waiting for
-  const result: RowLayout[] = [];
-
-  const freeLane = () => { let l = 0; while (laneAlloc.has(l)) l++; return l; };
-
-  for (const commit of commits) {
-    const waiting: number[] = [];
-    for (const [l, sha] of laneAlloc.entries()) if (sha === commit.sha) waiting.push(l);
-    waiting.sort((a, b) => a - b);
-
-    const isTip = waiting.length === 0;
-    const lane  = isTip ? freeLane() : waiting[0];
-
-    const joinEdges: JoinEdge[] = waiting.slice(1).map(l => ({ fromLane: l, color: laneColor(l) }));
-    for (const l of waiting) laneAlloc.delete(l);
-
-    // Pass-through lanes: still waiting for someone further down
-    const activeLanes: Array<{ lane: number; color: string }> = [];
-    for (const [l] of laneAlloc.entries()) activeLanes.push({ lane: l, color: laneColor(l) });
-    activeLanes.sort((a, b) => a.lane - b.lane);
-
-    const parentEdges: ParentEdge[] = [];
-    let   hasContinuation           = false;
-
-    for (let pi = 0; pi < commit.parents.length; pi++) {
-      const pSha = commit.parents[pi];
-      const promisedAt = [...laneAlloc.entries()].find(([, s]) => s === pSha)?.[0];
-
-      if (pi === 0) {
-        // First parent: own lane continues straight down until the parent's row
-        // (even if another lane already waits for it — they join at that row).
-        laneAlloc.set(lane, pSha);
-        hasContinuation = true;
-      } else if (promisedAt !== undefined) {
-        // Merged-in parent already has a lane — curve into it at this row
-        parentEdges.push({ toLane: promisedAt, color: laneColor(promisedAt) });
-      } else {
-        const pLane = freeLane();
-        laneAlloc.set(pLane, pSha);
-        parentEdges.push({ toLane: pLane, color: laneColor(pLane) });
-      }
-    }
-
-    result.push({
-      sha:  commit.sha,
-      lane,
-      color:           laneColor(lane),
-      isMerge:         commit.parents.length >= 2,
-      isTip,
-      hasContinuation,
-      activeLanes,
-      joinEdges,
-      parentEdges,
-    });
-  }
-
-  return result;
-}
-
-// ── Graph component ───────────────────────────────────────────────────────────
-
-const DENSITY_ROW_H = { compact: 22, regular: 26, comfy: 32 } as const;
+const MAX_COMMITS = 5000;
+const MAX_GRAPH_LANES = 14;   // wider graphs are clipped; keeps the message column readable
+const REFS_W = 184;
 
 interface GraphProps { repoId: string | null }
 
-interface CtxMenuState { sha: string; message: string; author: string; date: number; x: number; y: number }
-interface RefCtxState  { name: string; kind: string; x: number; y: number }
+interface CommitMenuState { target: CommitMenuTarget; isHead: boolean; x: number; y: number }
+interface RefMenuState    { sha: string; groups: RefGroup[]; group: RefGroup | null; x: number; y: number }
+
+const EMPTY_LAYOUT: GraphLayout = { rows: [], laneCount: 0, danglingLanes: [] };
 
 export function Graph(props: GraphProps) {
-  const [allCommits, setAllCommits] = createSignal<CommitInfo[]>([]);
-  const [laidOut,    setLaidOut]    = createSignal<RowLayout[]>([]);
-  const [stashShas,  setStashShas]  = createSignal<Set<string>>(new Set());
-  const [refreshTick, setRefreshTick] = createSignal(0);
-  const [ctxMenu,    setCtxMenu]    = createSignal<CtxMenuState | null>(null);
-  const [refCtx,     setRefCtx]     = createSignal<RefCtxState | null>(null);
+  const [allRows,  setAllRows]  = createSignal<GraphRow[]>([]);
+  const [headSha,  setHeadSha]  = createSignal<string | null>(null);
+  const [loading,  setLoading]  = createSignal(false);
+  const [loadErr,  setLoadErr]  = createSignal<string | null>(null);
+  const [loadedId, setLoadedId] = createSignal<string | null>(null);
+  const [commitMenu, setCommitMenu] = createSignal<CommitMenuState | null>(null);
+  const [refMenu,    setRefMenu]    = createSignal<RefMenuState | null>(null);
   let scrollEl!: HTMLDivElement;
 
-  // Row height follows the density setting (--row-h in CSS)
-  const rowH = () => DENSITY_ROW_H[appSettings().density] ?? DENSITY_ROW_H.regular;
+  const geo = () => DENSITY_GEOMETRY[appSettings().density] ?? DENSITY_GEOMETRY.regular;
 
-  // Derived: filter-aware list used for rendering (flat mode when filter active)
-  const isFiltered      = () => commitFilter().trim().length > 0;
-  const displayCommits  = createMemo(() => {
-    const q = commitFilter().toLowerCase().trim();
-    if (!q) return allCommits();
-    return allCommits().filter(c =>
-      c.message_short.toLowerCase().includes(q) ||
-      c.author.toLowerCase().includes(q) ||
-      c.sha.startsWith(q)
-    );
-  });
-  // O(1) layout lookup by sha — works even when filter reorders indices
-  const laidOutMap = createMemo(() => {
-    const m = new Map<string, RowLayout>();
-    for (const l of laidOut()) if (l) m.set(l.sha, l);
-    return m;
-  });
-  const totalLanes = createMemo(() => Math.max(1, laidOut().reduce((m, l) => Math.max(m, (l?.lane ?? 0) + 1), 1)));
-  const graphW     = () => Math.max(56, totalLanes() * LANE_W + 8);
+  // ── Data loading ────────────────────────────────────────────────────────────
+  let loadSeq = 0;
+  createEffect(on([() => props.repoId, repoVersion], ([id]) => { void load(id); }));
 
-  const virtualizer = createVirtualizer({
-    get count()       { return displayCommits().length; },
-    getScrollElement: () => scrollEl,
-    estimateSize:     () => rowH(),
-    overscan:         12,
-  });
-
-  // Re-measure rows when density changes
-  createEffect(() => { rowH(); virtualizer.measure(); });
-
-  // Load commits + stashes whenever repoId or refreshTick changes
-  createEffect(async () => {
-    refreshTick(); // reactive dependency
-    const id = props.repoId;
-    if (!id) { setAllCommits([]); setLaidOut([]); setCommitCount(0); return; }
+  async function load(id: string | null) {
+    const seq = ++loadSeq;
+    if (!id) { setAllRows([]); setHeadSha(null); setLoadedId(null); return; }
+    const switching = untrack(loadedId) !== id;
+    if (switching) { setLoading(true); setAllRows([]); }
     try {
-      const [commitResult, stashResult] = await Promise.all([
-        invoke<CommitInfo[]>('cmd_list_commits', { repoId: id, maxCount: 5000 }),
-        invoke<StashInfo[]>('cmd_list_stashes', { repoId: id }),
+      const [commits, stashes] = await Promise.all([
+        invoke<CommitInfo[]>('cmd_list_commits', { repoId: id, maxCount: MAX_COMMITS }),
+        invoke<StashInfo[]>('cmd_list_stashes', { repoId: id }).catch(() => [] as StashInfo[]),
       ]);
-      if (props.repoId !== id) return;
-      const stashCommits: CommitInfo[] = stashResult.map(s => ({
-        sha:           s.sha,
-        parents:       s.parent_sha ? [s.parent_sha] : [],
-        author:        'Stash',
-        author_email:  '',
-        date:          0,
-        message:       s.message,
-        message_short: s.message.replace(/^(WIP on|On) \S+: /, ''),
-        refs:          [{ name: `stash@{${s.index}}`, kind: 'tag' as const, is_head: false }],
-      }));
-      setStashShas(new Set(stashResult.map(s => s.sha)));
-
-      // Insert each stash immediately BEFORE its parent commit so the lane
-      // branches off at the correct position (matching GitKraken's placement).
-      const byParent = new Map<string, CommitInfo[]>();
-      const orphans:  CommitInfo[] = [];
-      for (const s of stashCommits) {
-        const p = s.parents[0];
-        if (p) { if (!byParent.has(p)) byParent.set(p, []); byParent.get(p)!.push(s); }
-        else   orphans.push(s);
+      let head = findHeadSha(commits);
+      if (!head && commits.length) {
+        // Detached HEAD without local changes: the reflog's newest entry is HEAD.
+        const reflog = await invoke<ReflogEntry[]>('cmd_get_reflog', { repoId: id, limit: 1 }).catch(() => [] as ReflogEntry[]);
+        head = reflog[0]?.sha ?? null;
       }
-      const all: CommitInfo[] = [...orphans];
-      for (const c of commitResult) {
-        const attached = byParent.get(c.sha);
-        if (attached) all.push(...attached);
-        all.push(c);
-      }
+      if (seq !== loadSeq || props.repoId !== id) return; // repo switched or newer load started
 
-      setAllCommits(all);
-      setCommitCount(commitResult.length);
-      setLaidOut(allocateLanes(all.map(c => ({ sha: c.sha, parents: c.parents ?? [] }))));
-    } catch {}
-  });
+      const rows = buildGraphRows(commits, stashes);
+      setAllRows(rows);
+      setHeadSha(head);
+      setLoadErr(null);
+      setLoadedId(id);
+      if (switching && scrollEl) scrollEl.scrollTop = 0;
 
-  const refreshGraph = () => setRefreshTick(t => t + 1);
-
-  // Keyboard navigation
-  const selectedIndex = () => displayCommits().findIndex(c => c.sha === selectedCommitSha());
-  function navigateBy(delta: number) {
-    const all = displayCommits();
-    const idx = selectedIndex();
-    const next = Math.max(0, Math.min(all.length - 1, (idx < 0 ? 0 : idx) + delta));
-    const c = all[next];
-    if (c) { setSelectedCommitSha(c.sha); virtualizer.scrollToIndex(next, { align: 'auto' }); }
+      // Drop a selection that no longer exists (amended / reset away / WIP committed).
+      const sel = untrack(selectedCommitSha);
+      if (sel && !rows.some(r => r.sha === sel)) setSelectedCommitSha(null);
+    } catch (e) {
+      if (seq !== loadSeq || props.repoId !== id) return;
+      setLoadErr(errorMessage(e, 'Could not load history'));
+      if (switching) setAllRows([]);
+    } finally {
+      if (seq === loadSeq) setLoading(false);
+    }
   }
 
-  // Quick commit action helpers
+  // ── Derived model ───────────────────────────────────────────────────────────
+  const rows = createMemo(() => filterByScope(allRows(), commitScope(), headSha()));
+  const layout = createMemo(() => {
+    const r = rows();
+    if (!r.length) return EMPTY_LAYOUT;
+    const mainTip = r[0].kind === 'wip' ? WIP_SHA : headSha();
+    return computeLaneLayout(r, { mainTip });
+  });
+  const indexBySha = createMemo(() => {
+    const m = new Map<string, number>();
+    rows().forEach((r, i) => m.set(r.sha, i));
+    return m;
+  });
+  const matches = createMemo(() => searchMatches(rows(), commitFilter()));
+  const matchSet = createMemo(() => { const m = matches(); return m ? new Set(m) : null; });
+  const selectedIndex = () => { const s = selectedCommitSha(); return s ? indexBySha().get(s) ?? -1 : -1; };
+
+  createEffect(() => setCommitCount(rows().reduce((n, r) => n + (r.kind === 'commit' ? 1 : 0), 0)));
+  createEffect(() => {
+    const m = matches();
+    if (!m) { setMatchInfo(null); return; }
+    const pos = m.indexOf(selectedIndex());
+    setMatchInfo({ count: m.length, position: pos + 1 });
+  });
+
+  const laneCount = () => Math.max(1, layout().laneCount);
+  const graphW = () => {
+    const g = geo();
+    return g.pad * 2 + Math.min(laneCount(), MAX_GRAPH_LANES) * g.laneW;
+  };
+
+  // ── Virtualization ──────────────────────────────────────────────────────────
+  const virtualizer = createVirtualizer({
+    get count() { return rows().length; },
+    getScrollElement: () => scrollEl,
+    estimateSize: () => geo().rowH,
+    overscan: 10,
+  });
+  createEffect(on(() => geo().rowH, () => virtualizer.measure(), { defer: true }));
+
+  const items = () => virtualizer.getVirtualItems();
+  const range = createMemo(() => {
+    const it = items();
+    return it.length ? { start: it[0].index, end: it[it.length - 1].index } : { start: 0, end: -1 };
+  });
+  const refRows = createMemo(() => {
+    const s = new Set<number>();
+    const { start, end } = range();
+    const r = rows();
+    for (let i = start; i <= end && i < r.length; i++) {
+      if (groupRefs(r[i].commit.refs ?? []).length) s.add(i);
+    }
+    return s;
+  });
+
+  // ── Selection & keyboard ────────────────────────────────────────────────────
+  function selectIndex(i: number, align: 'auto' | 'center' = 'auto') {
+    const r = rows();
+    if (!r.length) return;
+    const idx = Math.max(0, Math.min(r.length - 1, i));
+    setSelectedCommitSha(r[idx].sha);
+    virtualizer.scrollToIndex(idx, { align });
+  }
+
+  const pageSize = () => Math.max(1, Math.floor((scrollEl?.clientHeight ?? 300) / geo().rowH) - 1);
+
+  function openDetails(row: GraphRow | undefined) {
+    if (row?.kind === 'commit') openModal('commit-details', row.sha);
+  }
+
+  function onKeyDown(e: KeyboardEvent) {
+    if (e.target !== scrollEl && (e.target as HTMLElement)?.closest?.('input,textarea,select')) return;
+    const cur = selectedIndex();
+    const last = rows().length - 1;
+    switch (e.key) {
+      case 'ArrowDown': selectIndex(cur < 0 ? 0 : cur + 1); break;
+      case 'ArrowUp':   selectIndex(cur < 0 ? 0 : cur - 1); break;
+      case 'PageDown':  selectIndex((cur < 0 ? 0 : cur) + pageSize()); break;
+      case 'PageUp':    selectIndex((cur < 0 ? 0 : cur) - pageSize()); break;
+      case 'Home':      selectIndex(0); break;
+      case 'End':       selectIndex(last); break;
+      case 'Enter':     openDetails(rows()[cur]); break;
+      case 'Escape':    if (!selectedCommitSha()) return; setSelectedCommitSha(null); break;
+      default: return;
+    }
+    e.preventDefault();
+  }
+
+  // Search: Enter / Shift+Enter in the filter box jump between matches.
+  registerMatchJump((dir) => {
+    const m = matches();
+    if (!m) return;
+    const next = stepMatch(m, selectedIndex(), dir);
+    if (next !== null) selectIndex(next, 'center');
+  });
+  onCleanup(() => { registerMatchJump(null); setMatchInfo(null); });
+
+  // Typing a query brings the first match into view without changing selection.
+  createEffect(on(matches, (m) => {
+    if (!m?.length) return;
+    const sel = untrack(selectedIndex);
+    if (sel >= 0 && m.includes(sel)) return;
+    virtualizer.scrollToIndex(m[0], { align: 'center' });
+  }, { defer: true }));
+
+  // ── Quick actions ───────────────────────────────────────────────────────────
   async function quickCherryPick(sha: string) {
     const id = props.repoId;
     if (!id) return;
-    try {
-      await invoke('cmd_cherry_pick', { repoId: id, commitSha: sha });
-      showToast(`Cherry-picked ${sha.slice(0, 7)}`, 'success');
-      refreshGraph();
-    } catch (e: any) { showToast(e?.message ?? 'Cherry-pick failed', 'error'); }
+    await runRepoAction(() => invoke('cmd_cherry_pick', { repoId: id, commitSha: sha }), `Cherry-picked ${sha.slice(0, 7)}`, 'Cherry-pick failed');
   }
-  function quickCreateBranch(sha: string) {
-    const name = prompt('New branch name:');
-    if (!name?.trim() || !props.repoId) return;
-    invoke('cmd_create_branch', { repoId: props.repoId, name: name.trim(), fromSha: sha })
-      .then(() => { showToast(`Branch "${name.trim()}" created`, 'success'); refreshGraph(); })
-      .catch((e: any) => showToast(e?.message ?? 'Failed', 'error'));
+
+  async function quickCreateBranch(sha: string) {
+    const id = props.repoId;
+    if (!id) return;
+    const name = await promptText({
+      title: 'Create branch', message: `New branch at ${sha.slice(0, 7)}`, label: 'Branch name',
+      placeholder: 'feature/my-branch', confirmLabel: 'Create branch',
+      validate: v => /\s/.test(v) ? 'Branch names cannot contain spaces' : null,
+    });
+    if (!name) return;
+    await runRepoAction(() => invoke('cmd_create_branch', { repoId: id, name, fromSha: sha }), `Branch "${name}" created`, 'Create branch failed');
   }
+
+  async function onDropOnCommit(targetSha: string, action: string, sourceSha: string) {
+    const id = props.repoId;
+    if (!id) return;
+    if (action === 'cherry-pick') {
+      await runRepoAction(() => invoke('cmd_cherry_pick', { repoId: id, commitSha: sourceSha }), `Cherry-picked ${sourceSha.slice(0, 7)}`, 'Cherry-pick failed');
+    } else if (action === 'reset') {
+      const ok = await confirm({
+        title: 'Mixed reset', message: 'Move the current branch to this commit? Later changes stay in the working tree.',
+        detail: targetSha.slice(0, 7), confirmLabel: 'Reset (mixed)',
+      });
+      if (ok) await runRepoAction(() => invoke('cmd_reset', { repoId: id, toSha: targetSha, mode: 'mixed' }), `Reset to ${targetSha.slice(0, 7)}`, 'Reset failed');
+    } else {
+      showToast('Not supported yet', 'info', `Drag action "${action}"`);
+    }
+  }
+
+  const wipSummary = () => {
+    const repo = openRepos().find(r => r.id === props.repoId);
+    if (!repo) return '';
+    const parts: string[] = [];
+    if (repo.staged_count) parts.push(`${repo.staged_count} staged`);
+    if (repo.unstaged_count) parts.push(`${repo.unstaged_count} changed`);
+    return parts.join(' · ');
+  };
 
   return (
-    <div class="graph-wrap-outer">
-      {/* Sticky column header */}
-      <div class="graph-header-row" classList={{ filtered: isFiltered() }} style={`--graph-w: ${graphW()}px`}>
-        <div class="graph-col-refs">REFS</div>
-        <Show when={!isFiltered()}><div class="graph-col-graph"></div></Show>
-        <div class="graph-col-msg">COMMIT</div>
-        <div class="graph-col-author">AUTHOR</div>
-        <div class="graph-col-sha">SHA</div>
-        <div class="graph-col-time">TIME</div>
+    <div class="graph-wrap-outer gr" style={`--graph-w:${graphW()}px;--refs-w:${REFS_W}px;--gr-row-h:${geo().rowH}px`}>
+      <div class="gr-header">
+        <div>Branch / Tag</div>
+        <div>Graph</div>
+        <div>Commit message</div>
+        <div>Author</div>
+        <div>SHA</div>
+        <div class="gr-h-time">Date</div>
       </div>
 
-      {/* Scrollable commit list */}
       <div
-        class="graph-container"
+        class="graph-container gr-scroll"
         ref={el => (scrollEl = el)}
-        style={`--graph-w: ${graphW()}px`}
         tabIndex={0}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown')  { e.preventDefault(); navigateBy(1); }
-          if (e.key === 'ArrowUp')    { e.preventDefault(); navigateBy(-1); }
-          if (e.key === 'Enter')      { const s = selectedCommitSha(); if (s && s !== 'WIP') openModal('commit-details', s); }
-          if (e.key === 'Escape')     { setSelectedCommitSha(null); }
-        }}
+        onKeyDown={onKeyDown}
       >
-        <div style={`height: ${virtualizer.getTotalSize()}px; position: relative`}>
-          <For each={virtualizer.getVirtualItems()}>
-            {(vrow) => {
-              const commit     = () => displayCommits()[vrow.index];
-              const laid       = () => laidOutMap().get(commit()?.sha ?? '');
-              const isSelected = () => selectedCommitSha() === commit()?.sha;
-              const isWip      = () => commit()?.sha === 'WIP';
-              const isStash    = () => stashShas().has(commit()?.sha ?? '');
-              const isSpecial  = () => isWip() || isStash();
-              const isHead     = () => !isSpecial() && (commit()?.refs ?? []).some(r => r.is_head);
+        <Show when={loadErr() && !rows().length}>
+          <div class="gr-empty">
+            <div class="gr-empty-title">Could not load history</div>
+            <div class="gr-empty-sub">{loadErr()}</div>
+            <button class="btn-secondary" onClick={() => notifyRepoChanged()}>Retry</button>
+          </div>
+        </Show>
+        <Show when={!loadErr() && !loading() && loadedId() && !allRows().length}>
+          <div class="gr-empty">
+            <div class="gr-empty-title">No commits yet</div>
+            <div class="gr-empty-sub">Stage some files and create the first commit.</div>
+          </div>
+        </Show>
+        <Show when={loading() && !allRows().length}>
+          <div class="gr-empty"><div class="gr-empty-sub">Loading history…</div></div>
+        </Show>
 
-              const sha = () => commit()?.sha ?? '';
-              const dnd = useDraggable({ kind: isSpecial() ? 'wip' : 'commit', id: sha(), payload: commit(), ghost: () => null as any });
+        <div class="gr-body" style={`height:${virtualizer.getTotalSize()}px`}>
+          <Index each={items()}>
+            {(item) => {
+              const idx = () => item().index;
+              const row = () => rows()[idx()] as GraphRow | undefined;
+              const lay = () => layout().rows[idx()];
+              const sha = () => row()?.sha ?? '';
+              const kind = () => row()?.kind ?? 'commit';
+              const isCommit = () => kind() === 'commit';
+              const isSelected = () => selectedCommitSha() === sha() && !!sha();
+              const isHead = () => !!sha() && sha() === headSha();
+              const groups = createMemo(() => groupRefs(row()?.commit.refs ?? []));
+              const dimmed = () => { const m = matchSet(); return !!m && !m.has(idx()); };
+              const isMatch = () => { const m = matchSet(); return !!m && m.has(idx()); };
               let rowEl!: HTMLDivElement;
 
               createEffect(() => {
-                if (!rowEl || isSpecial()) return;
-                const repoId = props.repoId;
-                const clean = registerDropTarget(
-                  rowEl,
-                  { kind: 'commit', id: sha() },
-                  ['commit', 'branch'],
-                  async (info) => {
-                    if (!repoId) return;
-                    try {
-                      if (info.action === 'cherry-pick') {
-                        await invoke('cmd_cherry_pick', { repoId, commitSha: info.sourceId });
-                        showToast(`Cherry-picked ${info.sourceId.slice(0, 7)}`, 'success');
-                        refreshGraph();
-                      } else if (info.action === 'reset') {
-                        await invoke('cmd_reset', { repoId, toSha: sha(), mode: 'mixed' });
-                        showToast(`Reset to ${sha().slice(0, 7)}`, 'success');
-                        refreshGraph();
-                      }
-                    } catch (e: any) { showToast(e?.message ?? 'Operation failed', 'error'); }
-                  }
-                );
+                const s = sha();
+                if (!rowEl || !s || !isCommit()) return;
+                const clean = registerDropTarget(rowEl, { kind: 'commit', id: s }, ['commit'], (info) => {
+                  void onDropOnCommit(s, info.action, info.sourceId);
+                });
                 onCleanup(clean);
               });
 
+              const onMouseDown = (e: MouseEvent) => {
+                const r = row();
+                if (!r || r.kind !== 'commit') return;
+                useDraggable({ kind: 'commit', id: r.sha, payload: r.commit, ghost: () => null as any }).onMouseDown(e);
+              };
+
+              const onContextMenu = (e: MouseEvent) => {
+                e.preventDefault();
+                const r = row();
+                if (!r) return;
+                setSelectedCommitSha(r.sha);
+                if (r.kind === 'commit') {
+                  setCommitMenu({ target: { sha: r.sha, message_short: r.commit.message_short, author: r.commit.author, date: r.commit.date }, isHead: isHead(), x: e.clientX, y: e.clientY });
+                } else if (r.kind === 'stash' && groups().length) {
+                  setRefMenu({ sha: r.sha, groups: groups(), group: groups()[0], x: e.clientX, y: e.clientY });
+                }
+              };
+
+              const subject = () => {
+                const c = row()?.commit;
+                if (!c) return { type: null as CommitType, scope: '', text: '' };
+                const m = /^(\w+)(?:\(([^)]*)\))?!?:\s*(.*)$/.exec(c.message_short);
+                const type = m ? commitType(m[1]) : null;
+                return type && m ? { type, scope: m[2] ?? '', text: m[3] } : { type: null as CommitType, scope: '', text: c.message_short };
+              };
+
               return (
                 <div
-                  ref={el => rowEl = el}
-                  class="commit-row"
-                  classList={{ selected: isSelected(), wip: isWip(), stash: isStash(), head: isHead(), filtered: isFiltered() }}
-                  style={`position:absolute;top:${vrow.start}px;width:100%;height:${rowH()}px;${!isSpecial() ? 'cursor:pointer' : ''}`}
-                  onMouseDown={isSpecial() ? undefined : dnd.onMouseDown}
-                  onClick={() => setSelectedCommitSha(p => p === sha() ? null : sha())}
-                  onDblClick={() => !isSpecial() && openModal('commit-details', sha())}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    if (isSpecial()) return;
-                    const c = commit();
-                    if (c) setCtxMenu({ sha: c.sha, message: c.message_short, author: c.author, date: c.date, x: e.clientX, y: e.clientY });
+                  ref={el => (rowEl = el)}
+                  class="gr-row"
+                  classList={{
+                    selected: isSelected(), wip: kind() === 'wip', stash: kind() === 'stash',
+                    head: isHead(), dimmed: dimmed(), match: isMatch(),
                   }}
+                  style={`top:${item().start}px;height:${geo().rowH}px;--lc:${laneVar(lay()?.lane ?? 0)}`}
+                  onMouseDown={onMouseDown}
+                  onClick={() => sha() && setSelectedCommitSha(sha())}
+                  onDblClick={() => openDetails(row())}
+                  onContextMenu={onContextMenu}
                 >
-                  {/* Column 1 — branch/tag labels */}
-                  <div class="commit-refs-col">
-                    <Show when={(commit()?.refs ?? []).length > 0}>
+                  <div class="gr-refs">
+                    <Show when={groups().length}>
                       <RefPills
-                        refs={commit()!.refs}
-                        laneColor={laid()?.color}
-                        onRefContextMenu={(name, kind, x, y) => setRefCtx({ name, kind, x, y })}
+                        groups={groups()}
+                        lane={lay()?.lane ?? 0}
+                        onMenu={(g, x, y) => { setSelectedCommitSha(sha()); setRefMenu({ sha: sha(), groups: groups(), group: g, x, y }); }}
+                        onOverflow={(x, y) => setRefMenu({ sha: sha(), groups: groups(), group: null, x, y })}
+                        onActivate={(g) => { if (props.repoId && g.kind !== 'stash') void checkoutRef(props.repoId, g); }}
                       />
                     </Show>
                   </div>
-
-                  {/* Column 2 — graph rail (hidden in filter mode) */}
-                  <Show when={!isFiltered()}>
-                    <div class="commit-graph-rail">
-                      <GraphRail
-                        rowLayout={laid()}
-                        rowH={rowH()}
-                        totalLanes={totalLanes()}
-                        isWip={isWip()}
-                        isStash={isStash()}
-                        isSelected={isSelected()}
-                      />
-                    </div>
-                  </Show>
-
-                  {/* Column 3 — commit message */}
-                  <div class="commit-main">
-                    <Show when={commit()}>
-                      <Show when={isStash()}>
-                        <span class="stash-icon">⚑</span>
-                      </Show>
-                      <Show when={!isSpecial()}>
-                        <TypeBadge type={getCommitType(commit()!.message_short ?? '')} />
-                      </Show>
-                      <span class="commit-subject" classList={{ 'wip-subject': isWip(), 'stash-subject': isStash() }}>
-                        {commit()!.message_short}
-                      </span>
+                  <div class="gr-graph" />
+                  <div class="gr-msg">
+                    <Show when={kind() === 'wip'}>
+                      <span class="gr-wip-label">// WIP</span>
+                      <span class="gr-subject gr-subject-muted">{wipSummary() || 'Uncommitted changes'}</span>
+                    </Show>
+                    <Show when={kind() === 'stash'}>
+                      <span class="gr-subject gr-subject-stash">{row()?.commit.message_short}</span>
+                    </Show>
+                    <Show when={isCommit()}>
+                      {/* TypeBadge only checks for null once at creation; rows are reused while scrolling. */}
+                      <Show when={subject().type}>{(t) => <TypeBadge type={t()} />}</Show>
+                      <Show when={subject().scope}><span class="gr-scope">{subject().scope}</span></Show>
+                      <span class="gr-subject" title={row()?.commit.message}>{subject().text}</span>
                     </Show>
                   </div>
-
-                  {/* Columns 4-6 — author / hash / time */}
-                  <div class="commit-author">
-                    <Show when={!isSpecial()}>
-                      <AuthorAvatar name={commit()?.author ?? ''} />
-                      <span class="commit-author-name">{commit()?.author ?? ''}</span>
-                    </Show>
+                  <div class="gr-author" title={row()?.commit.author_email}>{isCommit() ? row()?.commit.author : ''}</div>
+                  <div class="gr-sha">{isCommit() ? sha().slice(0, 7) : ''}</div>
+                  <div class="gr-time" title={isCommit() ? formatAbsTime(row()?.commit.date ?? 0) : ''}>
+                    {isCommit() ? formatRelTime(row()?.commit.date ?? 0) : ''}
                   </div>
-                  <span class="commit-hash">
-                    <Show when={!isSpecial()}>{sha().slice(0, 7)}</Show>
-                    <Show when={isWip()}><span style="color:var(--fix);font-style:italic;opacity:0.8">working tree</span></Show>
-                    <Show when={isStash()}><span style="color:var(--accent);font-style:italic;opacity:0.7">stash</span></Show>
-                  </span>
-                  <span class="commit-time">
-                    <Show when={!isSpecial()}>{formatRelTime(commit()?.date ?? 0)}</Show>
-                  </span>
 
-                  {/* Inline hover action buttons */}
-                  <Show when={!isSpecial()}>
-                    <div class="commit-actions">
-                      <button
-                        class="commit-action-btn"
-                        title="Cherry-pick"
-                        onClick={(e) => { e.stopPropagation(); quickCherryPick(sha()); }}
-                      >
-                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                          <circle cx="8" cy="4" r="2"/><path d="M8 6v6M5 10c0 2 6 2 6 0"/>
-                        </svg>
-                        Pick
-                      </button>
-                      <button
-                        class="commit-action-btn"
-                        title="Create branch here"
-                        onClick={(e) => { e.stopPropagation(); quickCreateBranch(sha()); }}
-                      >
-                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                          <circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="3.5" r="1.5"/>
-                          <path d="M4 5v6M4 9c0-3 8-2 8-4"/>
+                  <Show when={isCommit()}>
+                    <div class="gr-actions" onMouseDown={e => e.stopPropagation()}>
+                      <Show when={!isHead()}>
+                        <button class="gr-action" title="Cherry-pick onto the current branch" onClick={(e) => { e.stopPropagation(); void quickCherryPick(sha()); }}>
+                          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                            <circle cx="5" cy="11.5" r="2.5" /><circle cx="11.5" cy="12" r="2.5" /><path d="M5 9c0-4 3-6.5 6-7M11.5 9.5C11 6 9.5 3.5 11 2" />
+                          </svg>
+                          Pick
+                        </button>
+                      </Show>
+                      <button class="gr-action" title="Create a branch at this commit" onClick={(e) => { e.stopPropagation(); void quickCreateBranch(sha()); }}>
+                        <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                          <circle cx="4" cy="3.5" r="1.5" /><circle cx="4" cy="12.5" r="1.5" /><circle cx="12" cy="3.5" r="1.5" />
+                          <path d="M4 5v6M4 9c0-3 8-2 8-4" />
                         </svg>
                         Branch
                       </button>
@@ -393,346 +390,82 @@ export function Graph(props: GraphProps) {
                 </div>
               );
             }}
-          </For>
+          </Index>
+
+          <Show when={range().end >= range().start}>
+            <GraphCanvas
+              rows={rows()}
+              layout={layout().rows}
+              start={range().start}
+              end={range().end}
+              geo={geo()}
+              width={graphW()}
+              selected={selectedIndex()}
+              matches={matchSet()}
+              headSha={headSha()}
+              refRows={refRows()}
+              dangling={layout().danglingLanes.length > 0}
+            />
+          </Show>
         </div>
       </div>
 
-      {/* Commit right-click context menu */}
-      <Show when={ctxMenu()}>
-        <CommitContextMenu
-          commit={{ sha: ctxMenu()!.sha, message_short: ctxMenu()!.message, author: ctxMenu()!.author, date: ctxMenu()!.date }}
-          repoId={props.repoId ?? ''}
-          x={ctxMenu()!.x}
-          y={ctxMenu()!.y}
-          onClose={() => setCtxMenu(null)}
-          onRefresh={refreshGraph}
-        />
-      </Show>
-
-      {/* Ref pill right-click context menu */}
-      <Show when={refCtx()}>
-        <RefContextMenu
-          name={refCtx()!.name}
-          kind={refCtx()!.kind}
-          x={refCtx()!.x}
-          y={refCtx()!.y}
-          repoId={props.repoId ?? ''}
-          onClose={() => setRefCtx(null)}
-          onRefresh={refreshGraph}
-        />
-      </Show>
-    </div>
-  );
-}
-
-// ── GraphRail SVG ─────────────────────────────────────────────────────────────
-
-const LANE_W = 18;
-const DOT_R  = 4;
-
-interface GraphRailProps {
-  rowLayout:  RowLayout | undefined;
-  rowH:       number;
-  totalLanes: number;
-  isWip:      boolean;
-  isStash:    boolean;
-  isSelected: boolean;
-}
-
-function GraphRail(props: GraphRailProps) {
-  const w    = () => Math.max(56, props.totalLanes * LANE_W + 8);
-  const lane = () => props.rowLayout?.lane ?? 0;
-  const cx   = () => lane() * LANE_W + 12;
-  const mid  = () => props.rowH / 2;
-  const clr  = () => props.rowLayout?.color ?? LANE_COLORS[0];
-
-  return (
-    <svg width={w()} height={props.rowH} style="overflow:visible;display:block">
-      {/* Pass-through lanes — full-height verticals */}
-      <For each={props.rowLayout?.activeLanes ?? []}>
-        {(al) => (
-          <line
-            x1={al.lane * LANE_W + 12} y1={0}
-            x2={al.lane * LANE_W + 12} y2={props.rowH}
-            stroke={al.color} stroke-width="2" stroke-linecap="round"
+      <Show when={commitMenu()}>
+        {(m) => (
+          <CommitContextMenu
+            commit={m().target}
+            isHead={m().isHead}
+            repoId={props.repoId ?? ''}
+            x={m().x}
+            y={m().y}
+            onClose={() => setCommitMenu(null)}
           />
         )}
-      </For>
-
-      {/* Own lane vertical: tips start at the dot; ends stop at the dot */}
-      <Show when={props.rowLayout}>
-        {(() => {
-          const y1 = () => (props.rowLayout!.isTip ? mid() : 0);
-          const y2 = () => (props.rowLayout!.hasContinuation ? props.rowH : mid());
-          return (
-            <Show when={y1() < y2()}>
-              <line
-                x1={cx()} y1={y1()} x2={cx()} y2={y2()}
-                stroke={clr()} stroke-width="2" stroke-linecap="round"
-              />
-            </Show>
-          );
-        })()}
       </Show>
 
-      {/* Join edges — branches ending here curve from the row top INTO the dot */}
-      <For each={props.rowLayout?.joinEdges ?? []}>
-        {(edge) => {
-          const x1 = edge.fromLane * LANE_W + 12;
-          const x2 = cx();
-          return (
-            <path
-              d={`M ${x1} 0 C ${x1} ${mid()} ${x2} 0 ${x2} ${mid()}`}
-              fill="none"
-              stroke={edge.color}
-              stroke-width="2" stroke-linecap="round"
-            />
-          );
-        }}
-      </For>
-
-      {/* Parent edges — merge parents curve from the dot DOWN into their lane */}
-      <For each={props.rowLayout?.parentEdges ?? []}>
-        {(edge) => {
-          const x1 = cx();
-          const x2 = edge.toLane * LANE_W + 12;
-          return (
-            <path
-              d={`M ${x1} ${mid()} C ${x1} ${props.rowH} ${x2} ${mid()} ${x2} ${props.rowH}`}
-              fill="none"
-              stroke={edge.color}
-              stroke-width="2" stroke-linecap="round"
-            />
-          );
-        }}
-      </For>
-
-      {/* Commit dot */}
-      <Show when={!props.isWip && !props.isStash}>
-        <Show when={props.isSelected}>
-          <circle cx={cx()} cy={mid()} r={DOT_R + 4} fill="none" stroke={clr()} stroke-width="1.5" opacity="0.35" />
-        </Show>
-        <circle
-          cx={cx()} cy={mid()}
-          r={props.rowLayout?.isMerge ? DOT_R + 1.5 : DOT_R}
-          fill={clr()}
-        />
-        <Show when={props.rowLayout?.isMerge}>
-          <circle cx={cx()} cy={mid()} r={DOT_R + 3} fill="none" stroke={clr()} stroke-width="1" opacity="0.3" />
-        </Show>
-      </Show>
-      {/* WIP dot — spinning dashed ring */}
-      <Show when={props.isWip}>
-        <circle cx={cx()} cy={mid()} r={DOT_R + 4} fill="none" stroke={clr()} stroke-width="1.5" stroke-dasharray="4 3" style={`transform-origin: ${cx()}px ${mid()}px; animation: gitsu-spin 12s linear infinite`} />
-        <circle cx={cx()} cy={mid()} r={DOT_R} fill={clr()} />
-      </Show>
-      {/* Stash dot — diamond shape via rotated square */}
-      <Show when={props.isStash}>
-        <Show when={props.isSelected}>
-          <circle cx={cx()} cy={mid()} r={DOT_R + 4} fill="none" stroke={clr()} stroke-width="1.5" opacity="0.35" />
-        </Show>
-        <rect
-          x={cx() - DOT_R} y={mid() - DOT_R}
-          width={DOT_R * 2} height={DOT_R * 2}
-          fill={clr()} rx="1"
-          style={`transform-origin: ${cx()}px ${mid()}px; transform: rotate(45deg)`}
-        />
-      </Show>
-    </svg>
-  );
-}
-
-// ── RefPills ──────────────────────────────────────────────────────────────────
-
-const MAX_PILLS = 3;
-
-function RefPills(props: {
-  refs:               RefLabel[];
-  laneColor?:         string;
-  onRefContextMenu:   (name: string, kind: string, x: number, y: number) => void;
-}) {
-  const visible  = () => props.refs.slice(0, MAX_PILLS);
-  const overflow = () => Math.max(0, props.refs.length - MAX_PILLS);
-
-  return (
-    <div class="commit-refs">
-      <For each={visible()}>
-        {(ref) => (
-          <span
-            class="commit-ref-pill"
-            classList={{
-              'ref-branch': ref.kind === 'branch',
-              'ref-remote': ref.kind === 'remote',
-              'ref-tag':    ref.kind === 'tag',
-              'ref-head':   ref.is_head,
-            }}
-            style={ref.is_head ? `background:${props.laneColor ?? 'var(--accent)'};color:#fff` : ''}
-            title={ref.name}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              props.onRefContextMenu(ref.name, ref.kind, e.clientX, e.clientY);
-            }}
-          >
-            <Show when={ref.kind === 'branch' || ref.kind === 'remote'}>
-              <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0">
-                <circle cx="4" cy="3.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><circle cx="12" cy="3.5" r="1.5"/>
-                <path d="M4 5v6M4 9c0-3 8-2 8-4"/>
-              </svg>
-            </Show>
-            <Show when={ref.kind === 'tag'}>
-              <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0">
-                <path d="M2 8.5V3a1 1 0 0 1 1-1h5.5L14 7.5l-5.5 5.5L2 8.5Z"/>
-              </svg>
-            </Show>
-            <span class="ref-pill-name">{shortenRefName(ref.name)}</span>
-          </span>
+      <Show when={refMenu()}>
+        {(m) => (
+          <RefContextMenu
+            repoId={props.repoId ?? ''}
+            sha={m().sha}
+            groups={m().groups}
+            group={m().group}
+            x={m().x}
+            y={m().y}
+            onPick={(g) => setRefMenu({ ...m(), group: g })}
+            onClose={() => setRefMenu(null)}
+          />
         )}
-      </For>
-      <Show when={overflow() > 0}>
-        <span class="commit-ref-overflow">+{overflow()}</span>
       </Show>
     </div>
   );
-}
-
-function shortenRefName(name: string): string {
-  const short = name.replace(/^refs\/(heads|remotes|tags)\//, '').replace(/^origin\//, '');
-  return short.length > 14 ? short.slice(0, 13) + '…' : short;
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function getCommitType(msg: string): import('../types').CommitType {
-  if (msg.startsWith('feat'))     return 'feat';
-  if (msg.startsWith('fix'))      return 'fix';
-  if (msg.startsWith('chore'))    return 'chore';
-  if (msg.startsWith('docs'))     return 'docs';
-  if (msg.startsWith('refactor')) return 'refactor';
-  if (msg.startsWith('test'))     return 'test';
-  if (msg.startsWith('style'))    return 'style';
-  if (msg.startsWith('perf'))     return 'perf';
-  if (msg.startsWith('ci'))       return 'ci';
-  if (msg.startsWith('build'))    return 'build';
-  if (msg.startsWith('revert'))   return 'revert';
-  if (msg === 'WIP')              return 'WIP';
-  return null;
-}
+const COMMIT_TYPES = new Set(['feat', 'fix', 'chore', 'docs', 'refactor', 'test', 'style', 'perf', 'ci', 'build', 'revert']);
 
-function AuthorAvatar(props: { name: string }) {
-  const hue      = () => [...props.name].reduce((h, c) => h + c.charCodeAt(0), 0) % 360;
-  const initials = () => props.name.split(' ').map(w => w[0]).join('').slice(0, 2).toUpperCase();
-  return (
-    <div class="author-avatar" style={`background: hsl(${hue()}, 55%, 45%)`}>
-      {initials()}
-    </div>
-  );
+function commitType(prefix: string): CommitType {
+  const p = prefix.toLowerCase();
+  return COMMIT_TYPES.has(p) ? (p as CommitType) : null;
 }
 
 function formatRelTime(unix: number): string {
   if (!unix) return '';
   const diff = Math.floor(Date.now() / 1000 - unix);
-  if (diff < 60)    return `${diff}s`;
-  if (diff < 3600)  return `${Math.floor(diff / 60)}m`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h`;
-  return `${Math.floor(diff / 86400)}d`;
+  if (diff < 0) return formatAbsTime(unix).split(' ')[0];
+  if (diff < 60) return 'now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)}d ago`;
+  if (diff < 86400 * 365) return `${Math.floor(diff / (86400 * 30))}mo ago`;
+  return `${Math.floor(diff / (86400 * 365))}y ago`;
 }
 
-// ── RefContextMenu ────────────────────────────────────────────────────────────
-
-interface RefContextMenuProps {
-  name:      string;
-  kind:      string;
-  x:         number;
-  y:         number;
-  repoId:    string;
-  onClose:   () => void;
-  onRefresh: () => void;
+function formatAbsTime(unix: number): string {
+  if (!unix) return '';
+  const d = new Date(unix * 1000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-function RefContextMenu(props: RefContextMenuProps) {
-  const [loading, setLoading] = createSignal(false);
-  const shortName = () => props.name.replace(/^refs\/(heads|remotes|tags)\//, '').replace(/^origin\//, '');
-  const isLocal   = () => props.kind === 'branch';
-  const isRemote  = () => props.kind === 'remote';
-
-  const ax = () => Math.min(props.x, window.innerWidth  - 220);
-  const ay = () => Math.min(props.y, window.innerHeight - 220);
-
-  const run = async (fn: () => Promise<void>) => {
-    setLoading(true);
-    try { await fn(); props.onRefresh(); props.onClose(); }
-    catch (e: any) { showToast(e?.message ?? String(e), 'error'); setLoading(false); }
-  };
-
-  const checkout   = () => run(() => invoke('cmd_checkout',      { repoId: props.repoId, refName: shortName() }));
-  const deleteBranch = () => {
-    if (!confirm(`Delete branch "${shortName()}"?`)) return;
-    run(() => invoke('cmd_delete_branch', { repoId: props.repoId, name: shortName(), force: false }));
-  };
-  const forceDelete = () => {
-    if (!confirm(`Force-delete branch "${shortName()}"? (unmerged commits will be lost)`)) return;
-    run(() => invoke('cmd_delete_branch', { repoId: props.repoId, name: shortName(), force: true }));
-  };
-  const pushBranch = () => run(() => invoke('cmd_push', { repoId: props.repoId, remote: 'origin', branch: shortName(), force: false }));
-
-  const menuStyle = {
-    position: 'fixed' as const,
-    left: `${ax()}px`, top: `${ay()}px`,
-    'z-index': '200',
-    background: 'var(--bg-1, #111827)',
-    border: '1px solid var(--border, #1f2937)',
-    'border-radius': '6px',
-    'box-shadow': '0 8px 24px rgba(0,0,0,0.5)',
-    'min-width': '200px',
-    padding: '4px 0',
-  };
-
-  return (
-    <>
-      <div style={{ position: 'fixed', inset: '0', 'z-index': '199' }} onClick={props.onClose} onContextMenu={(e) => { e.preventDefault(); props.onClose(); }} />
-      <div style={menuStyle}>
-        <div style={{ padding: '6px 12px 4px', 'border-bottom': '1px solid var(--border,#1f2937)', 'margin-bottom': '4px' }}>
-          <div style={{ 'font-size': '10px', color: 'var(--fg-3)', 'text-transform': 'uppercase', 'letter-spacing': '0.05em' }}>{props.kind}</div>
-          <div style={{ 'font-size': '12px', color: 'var(--fg-1)', 'font-family': 'var(--font-mono)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', 'max-width': '180px' }}>{shortName()}</div>
-        </div>
-
-        <Show when={isLocal()}>
-          <RCtxItem label="Checkout" onClick={checkout} disabled={loading()} />
-          <RCtxItem label="Push to origin" onClick={pushBranch} disabled={loading()} />
-          <div style={{ height: '1px', background: 'var(--border,#1f2937)', margin: '4px 0' }} />
-          <RCtxItem label="Delete branch" onClick={deleteBranch} disabled={loading()} danger />
-          <RCtxItem label="Force delete" onClick={forceDelete} disabled={loading()} danger />
-        </Show>
-        <Show when={isRemote()}>
-          <RCtxItem label="Checkout (track)" onClick={checkout} disabled={loading()} />
-        </Show>
-        <Show when={props.kind === 'tag'}>
-          <RCtxItem label="Checkout tag" onClick={checkout} disabled={loading()} />
-        </Show>
-      </div>
-    </>
-  );
-}
-
-function RCtxItem(props: { label: string; onClick: () => void; disabled?: boolean; danger?: boolean }) {
-  return (
-    <button
-      onClick={props.onClick}
-      disabled={props.disabled}
-      style={{
-        display: 'flex', 'align-items': 'center',
-        width: '100%', padding: '6px 12px',
-        background: 'none', border: 'none',
-        cursor: props.disabled ? 'not-allowed' : 'pointer',
-        color: props.danger ? '#f87171' : 'var(--fg-1,#e2e8f0)',
-        'font-size': '12px', 'text-align': 'left',
-        opacity: props.disabled ? '0.5' : '1',
-      }}
-      onMouseEnter={(e) => { (e.currentTarget as HTMLElement).style.background = props.danger ? 'rgba(239,68,68,0.1)' : 'var(--bg-2,#1f2937)'; }}
-      onMouseLeave={(e) => { (e.currentTarget as HTMLElement).style.background = 'none'; }}
-    >
-      {props.label}
-    </button>
-  );
-}
