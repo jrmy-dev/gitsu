@@ -17,7 +17,7 @@ let page;
 let repoId;
 
 const toolbar = (name) => page.locator(`.toolbar button[aria-label^="${name}"]`).first();
-const modal = () => page.locator('[role=dialog]').last();
+const modal = () => page.locator('[role=dialog], [role=alertdialog]').last();
 
 async function waitForGit(check, label, timeout = 15_000) {
   const start = Date.now();
@@ -44,7 +44,7 @@ before(async () => {
 // A failed scenario must not leave a dialog that blocks the next one.
 beforeEach(async () => {
   if (!page) return;
-  for (let i = 0; i < 3 && await page.locator('[role=dialog]').count(); i++) {
+  for (let i = 0; i < 3 && await page.locator('[role=dialog], [role=alertdialog]').count(); i++) {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
   }
@@ -171,6 +171,121 @@ test('theme setting persists across reload', async () => {
   await page.getByRole('button', { name: /dark/i }).first().click();
   await page.waitForTimeout(600);
   await page.keyboard.press('Escape');
+});
+
+const commitRow = (subject) => page.locator('.gr-row', { hasText: subject }).first();
+const dialogButton = (name) => page.locator('[role=dialog], [role=alertdialog]').last().getByRole('button', { name, exact: true });
+
+async function commitMenu(subject, item) {
+  await commitRow(subject).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: item }).click();
+}
+
+test('cherry-pick a commit from the graph context menu', async () => {
+  const before = git(fx.demo, ['rev-parse', 'HEAD']);
+  await commitMenu('typo', 'Cherry-pick commit');
+  await waitForGit(() => git(fx.demo, ['rev-parse', 'HEAD']) !== before, 'cherry-pick created a commit');
+  assert.equal(git(fx.demo, ['log', '-1', '--format=%s']), 'fix: typo');
+});
+
+test('revert a commit with confirmation', async () => {
+  await commitMenu('app v3', 'Revert commit…');
+  await dialogButton('Revert').click();
+  await waitForGit(() => git(fx.demo, ['log', '-1', '--format=%s']).startsWith('Revert'), 'revert commit created');
+});
+
+test('soft reset then undo restores HEAD', async () => {
+  const head = git(fx.demo, ['rev-parse', 'HEAD']);
+  // The graph renders the conventional type as a badge, separate from the subject text.
+  const parentSubject = git(fx.demo, ['log', '-1', '--format=%s', 'HEAD~1']).replace(/^\w+(\([^)]*\))?!?: /, '');
+  await commitMenu(parentSubject, 'Reset current branch here (soft)…');
+  await dialogButton('Reset (soft)').click();
+  await waitForGit(() => git(fx.demo, ['rev-parse', 'HEAD']) !== head, 'HEAD moved back');
+  assert.notEqual(git(fx.demo, ['diff', '--cached', '--name-only']), '', 'changes stay staged');
+
+  await toolbar('Undo').click();
+  await dialogButton('Undo').click();
+  await waitForGit(() => git(fx.demo, ['rev-parse', 'HEAD']) === head, 'undo restored HEAD');
+});
+
+test('discard changes to a file', async () => {
+  fs.appendFileSync(path.join(fx.demo, 'app.js'), 'throwaway\n');
+  await page.waitForTimeout(300);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  const row = page.locator('.file-row', { hasText: 'app.js' }).first();
+  await row.waitFor();
+  await row.hover();
+  await row.locator('button[title="Discard changes"]').click();
+  await dialogButton('Discard').click();
+  await waitForGit(() => git(fx.demo, ['status', '--porcelain', 'app.js']) === '', 'app.js restored');
+});
+
+test('stage a single hunk from the diff view', async () => {
+  const file = path.join(fx.demo, 'hunks.txt');
+  const lines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  git(fx.demo, ['add', 'hunks.txt']);
+  git(fx.demo, ['commit', '-qm', 'test: hunks fixture']);
+  lines[1] = 'line 2 changed';
+  lines[27] = 'line 28 changed';
+  fs.writeFileSync(file, lines.join('\n') + '\n');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+  await page.locator('.file-row', { hasText: 'hunks.txt' }).first().click();
+  await page.getByRole('button', { name: 'Stage hunk' }).first().click();
+  await waitForGit(() => git(fx.demo, ['diff', '--cached', '--', 'hunks.txt']).includes('line 2 changed'), 'first hunk staged');
+  const staged = git(fx.demo, ['diff', '--cached', '--', 'hunks.txt']);
+  assert.ok(!staged.includes('line 28 changed'), 'second hunk must stay unstaged');
+  git(fx.demo, ['reset', '-q', '--hard']);
+  await page.keyboard.press('Escape');
+});
+
+test('double-click a remote-only branch creates a tracking branch', async () => {
+  git(fx.demo, ['branch', 'remote-only', 'HEAD~2']);
+  git(fx.demo, ['push', '-q', 'origin', 'remote-only']);
+  git(fx.demo, ['branch', '-D', 'remote-only']);
+  git(fx.demo, ['fetch', '-q', 'origin']);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+  await page.locator('.sidebar-remote-row', { hasText: 'remote-only' }).first().dblclick();
+  await waitForGit(() => git(fx.demo, ['branch', '--show-current']) === 'remote-only', 'tracking branch checked out');
+  assert.equal(git(fx.demo, ['rev-parse', '--abbrev-ref', 'remote-only@{upstream}']), 'origin/remote-only');
+  git(fx.demo, ['checkout', '-q', 'main']);
+});
+
+test('bisect finds the commit that introduced api.js', async () => {
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await toolbar('Bisect').click();
+  await modal().getByPlaceholder('abc1234').fill('v0.1.0');
+  await modal().getByPlaceholder('HEAD').fill('main');
+  await dialogButton('Start bisect').click();
+  await page.getByRole('button', { name: 'Good', exact: true }).waitFor({ timeout: 15_000 });
+
+  for (let step = 0; step < 10; step++) {
+    const banner = page.getByRole('button', { name: 'Good', exact: true });
+    if (!(await banner.isVisible().catch(() => false))) break;
+    const bad = fs.existsSync(path.join(fx.demo, 'api.js'));
+    const current = git(fx.demo, ['rev-parse', 'HEAD']);
+    await page.getByRole('button', { name: bad ? 'Bad' : 'Good', exact: true }).click();
+    await waitForGit(() => git(fx.demo, ['rev-parse', 'HEAD']) !== current, 'bisect moved', 10_000).catch(() => {});
+  }
+  await waitForGit(() => git(fx.demo, ['branch', '--show-current']) === 'main', 'original branch restored');
+  assert.match(await page.locator('body').innerText(), /api client/);
+});
+
+test('terminal runs git in the repository', async () => {
+  await toolbar('Terminal').click();
+  const term = page.locator('.xterm');
+  await term.waitFor();
+  await term.click();
+  // Keys typed while the shell is still starting are swallowed by its line editor.
+  await page.locator('.xterm-rows', { hasText: /[>$#]\s*$/m }).waitFor({ timeout: 20_000 });
+  await page.keyboard.type('git rev-parse --abbrev-ref HEAD');
+  await page.keyboard.press('Enter');
+  await page.locator('.xterm-rows', { hasText: /^main$/m }).waitFor({ timeout: 20_000 }).catch(async () => {
+    assert.match(await page.locator('.xterm-rows').innerText(), /main/);
+  });
+  await toolbar('Terminal').click();
 });
 
 test('no uncaught errors in the page', () => {
