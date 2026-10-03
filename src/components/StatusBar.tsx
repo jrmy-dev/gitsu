@@ -5,6 +5,7 @@ import { getActiveRepo, bisect, repoVersion } from '../stores/repoStore';
 import { recentAction, terminalOpen, setTerminalOpen } from '../stores/appStore';
 import { formatRelativeSecs, repoStateLabel } from '../utils/shellUtils';
 import { shortcutHint } from '../shortcuts';
+import { busyOp, runPull, runPush } from '../gitActions';
 
 export function StatusBar(): JSX.Element {
   const repo   = () => getActiveRepo();
@@ -34,6 +35,7 @@ export function StatusBar(): JSX.Element {
     return bisect().active ? 'bisecting' : null;
   };
 
+  // Uncommitted changes are a normal state (neutral colour); only conflicts are alarming.
   const changes = () => {
     const r = repo();
     if (!r) return '';
@@ -41,9 +43,10 @@ export function StatusBar(): JSX.Element {
     if (r.staged_count > 0) parts.push(`${r.staged_count} staged`);
     if (r.unstaged_count > 0) parts.push(`${r.unstaged_count} modified`);
     if ((r.untracked_count ?? 0) > 0) parts.push(`${r.untracked_count} untracked`);
-    if ((r.conflicted_count ?? 0) > 0) parts.push(`${r.conflicted_count} conflicted`);
     return parts.join(', ');
   };
+  const conflicted = () => repo()?.conflicted_count ?? 0;
+  const syncBusy = () => busyOp() !== null;
 
   return (
     <div class="statusbar">
@@ -55,11 +58,29 @@ export function StatusBar(): JSX.Element {
             <span class="sb-dot" classList={{ dirty: r().is_dirty }} title={r().is_dirty ? 'Uncommitted changes' : 'Working tree clean'} />
             <span class="sb-mono sb-branch" title="Current branch">{r().branch || '(detached)'}</span>
             <span class="sb-sep">·</span>
-            <span class="sb-mono" classList={{ 'sb-ahead': ahead() > 0, 'sb-muted': ahead() === 0 }} title="Commits to push">↑{ahead()}</span>
-            <span class="sb-mono" classList={{ 'sb-behind': behind() > 0, 'sb-muted': behind() === 0 }} title="Commits to pull">↓{behind()}</span>
+            <button
+              class="sb-mono sb-sync-btn"
+              classList={{ 'sb-ahead': ahead() > 0, 'sb-muted': ahead() === 0 }}
+              title={ahead() > 0 ? `Push ${ahead()} commit${ahead() === 1 ? '' : 's'}` : 'Nothing to push'}
+              aria-label={ahead() > 0 ? `Push ${ahead()} commit${ahead() === 1 ? '' : 's'}` : 'Nothing to push'}
+              disabled={ahead() === 0 || syncBusy()}
+              onClick={() => { void runPush(); }}
+            >↑{ahead()}</button>
+            <button
+              class="sb-mono sb-sync-btn"
+              classList={{ 'sb-behind': behind() > 0, 'sb-muted': behind() === 0 }}
+              title={behind() > 0 ? `Pull ${behind()} commit${behind() === 1 ? '' : 's'}` : 'Nothing to pull'}
+              aria-label={behind() > 0 ? `Pull ${behind()} commit${behind() === 1 ? '' : 's'}` : 'Nothing to pull'}
+              disabled={behind() === 0 || syncBusy()}
+              onClick={() => { void runPull(); }}
+            >↓{behind()}</button>
             <Show when={changes()}>
               <span class="sb-sep">·</span>
               <span class="sb-mono sb-changes">{changes()}</span>
+            </Show>
+            <Show when={conflicted() > 0}>
+              <span class="sb-sep">·</span>
+              <span class="sb-mono sb-conflicted">{conflicted()} conflicted</span>
             </Show>
             <Show when={stateLabel()}>
               {(label) => (
@@ -104,7 +125,7 @@ export function StatusBar(): JSX.Element {
           <rect x="2" y="3" width="12" height="10" rx="1" stroke="currentColor"/>
           <path d="m5 7 2 1.5L5 10M9 10.5h2.5"/>
         </svg>
-        terminal
+        Terminal
       </button>
     </div>
   );

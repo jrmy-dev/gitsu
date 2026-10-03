@@ -99,7 +99,7 @@ export function NewTag() {
 
   return (
     <ModalFrame
-      title="New Tag"
+      title="New tag"
       width={460}
       busy={loading()}
       onSubmit={create}

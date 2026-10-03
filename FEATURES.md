@@ -68,16 +68,16 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [ ] 🚧 **Pull with rebase** — Backend only (`cmd_pull` with `rebase: true`); the UI always merges.
 - [ ] 🚧 **Force push** — Backend only, with lease (refuses when the remote has unfetched commits).
 - [ ] 🚧 **Cancel fetch / pull / push** — Backend only (`cmd_cancel_operation`).
-- [x] ✅ **Delete remote branch** — Remote branch context menu, with confirmation. — uncommitted, 2026-10-03
+- [x] ✅ **Delete remote branch** — Remote branch context menu, with confirmation. — 6bd33ae, 2026-10-03
 - [ ] 📋 **Manage remotes** — Add / rename / remove remotes, edit URLs.
 - [x] ✅ **Tags** — Lightweight and annotated, from any revision, push all tags, delete local tag, checkout detached, branch from tag. — 0c3a416 / 407e83c
-- [x] ✅ **Push single tag / delete remote tag** — Tag context menu (default remote). — uncommitted, 2026-10-03
+- [x] ✅ **Push single tag / delete remote tag** — Tag context menu (default remote). — 6bd33ae, 2026-10-03
 
 ## Merge, rebase and history rewriting
 
 - [x] ✅ **Merge** — Local or remote branch, fast-forward when possible, custom message, conflicts open the resolver. — 0c3a416
 - [x] ✅ **Rebase onto a branch** — Context menu or drag; conflicts → continue / abort; commits re-signed when `commit.gpgsign` is set. — d088390 / 407e83c
-- [x] ✅ **Skip commit** — Banner button for a paused rebase, cherry-pick or revert. — uncommitted, 2026-10-03
+- [x] ✅ **Skip commit** — Banner button for a paused rebase, cherry-pick or revert. — 6bd33ae, 2026-10-03
 - [ ] 🚧 **Interactive rebase** — Pick, reword, squash, fixup, drop, reorder (drag, buttons, Alt+↑/↓), keyboard actions, preview. Limitations: no `edit` action; a conflicting step cancels the whole rebase (repository left unchanged); merge commits are linearized. — 0c3a416
 - [x] ✅ **Cherry-pick** — Toolbar (SHA/ref), context menu, quick action, drag; original author kept; conflicts resolvable. — 0c3a416
 - [x] ✅ **Revert** — Conflicts resolvable. — 0c3a416
@@ -171,7 +171,7 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 
 **CI and release (bbde24d)** — CI checks, semantic-release from `v0.0.0`, version sync, installers on release.
 
-**Second audit pass — 2026-10-03 (uncommitted when this file was written; add the hash on commit)**
+**Second audit pass — 2026-10-03 (80be2b1, cfb5697, 6bd33ae, ccd0d20, e2e: cf156b7..0d61a5e)**
 - ✅ Keyring native backends enabled (Windows Credential Manager, macOS Keychain, Linux Secret Service/keyutils); before, keyring fell back to an in-memory mock and tokens/keys were lost on restart
 - ✅ Content Security Policy enabled (was `null`); IPC-only `connect-src`
 - ✅ Per-repository write lock in the backend; one mutating UI operation per repository ("Another operation is in progress")
@@ -181,7 +181,18 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - ✅ "Sign commits with GPG" setting passed to commits; Conventional Commits breaking-change (`!`) toggle; lossless amend of unedited messages; per-repository commit drafts
 - ✅ Undo confirmation shows the backend undo plan and the reason when nothing can be undone
 - ✅ Global shortcuts ignored while a dialog is open (except the terminal toggle)
-- ✅ E2E suite added (`pnpm e2e`)
+- ✅ E2E suite added (`pnpm e2e`): 20 scenarios against the real app, all passing
+- ✅ Renames detected in commit details, working tree and full diffs (was add + delete)
+
+**UX/UI pass — 2026-10-03**
+- ✅ Welcome screen (open, clone, recent repositories, drop zone) replaces the emoji onboarding tour
+- ✅ Resizable sidebar, right panel, graph/diff split and terminal (mouse and keyboard, persisted)
+- ✅ Filterable branch switcher on the toolbar branch pill; toolbar labels on wide windows; distinct icons
+- ✅ WCAG AA contrast in dark and light themes; neutral focus ring; consistent sentence-case labels
+- ✅ Dialogs trap and restore focus; keyboard-operable sidebar and context menus (Shift+F10, arrows)
+- ✅ Layout holds from 1024 px (window minimum 1024×640); tabs shrink with overflow menu
+- ✅ "Search history" names the keyword search honestly (no AI involved)
+- ✅ Merge dialog previews commits to bring in and fast-forward vs merge commit
 
 ### Earlier stabilization — 2026-05 to 2026-07 (condensed)
 

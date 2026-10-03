@@ -3,6 +3,7 @@ import { commitFilter, setCommitFilter, commitScope, setCommitScope } from '../s
 import { openModal } from '../stores/appStore';
 import type { CommitScope } from '../stores/repoStore';
 import { shortcutHint } from '../shortcuts';
+import { Icon } from '../icons';
 import { matchInfo, jumpToMatch } from './graph/graphStore';
 
 interface CommitFilterProps { count: number }
@@ -64,12 +65,11 @@ export function CommitFilter(props: CommitFilterProps) {
         <button
           class="filter-ai-pill"
           onClick={() => openModal('search')}
-          title={`Semantic search (${shortcutHint('search')})`}
+          title={`Search history: rank commits by keywords (${shortcutHint('search')})`}
+          aria-label="Search history"
         >
-          <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M8 2 9.4 6 13 7.4 9.4 8.8 8 13 6.6 8.8 3 7.4 6.6 6 Z"/>
-          </svg>
-          Ask AI
+          {Icon.search(11)}
+          <span class="filter-ai-pill-text">Search history</span>
         </button>
       </div>
 

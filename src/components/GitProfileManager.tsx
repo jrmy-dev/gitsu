@@ -86,7 +86,7 @@ export function GitProfileManager(props: Props) {
   return (
     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px', padding: '12px' }}>
       <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-        <span style={{ 'font-size': '12px', 'font-weight': 600, color: 'var(--fg-2)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em' }}>Git Profiles</span>
+        <span style={{ 'font-size': '12px', 'font-weight': 600, color: 'var(--fg-2)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em' }}>Git profiles</span>
         <button class="btn-primary provider-btn" onClick={() => setEditing(newProfile())}>+ New</button>
       </div>
 

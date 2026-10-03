@@ -122,7 +122,7 @@ export function BranchSwitcher() {
       >
         <span class="branch-dot" />
         {Icon.branch(15)}
-        <span class="branch-name">{repo()?.branch || '(detached)'}</span>
+        <span class="branch-name">{repo() ? (repo()!.branch || '(detached)') : 'No repository'}</span>
         {Icon.chev(12)}
       </button>
       <Show when={open()}>

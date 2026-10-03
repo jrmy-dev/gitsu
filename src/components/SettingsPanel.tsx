@@ -232,7 +232,7 @@ export function SettingsPanel() {
           <Show when={activeTab() === 'ai'}>
             <div class="settings-section" style="padding-top:8px">
               <p class="settings-hint">
-                Provider, model and API key used for AI commit messages, pull request descriptions, tag release notes and semantic search.
+                Provider, model and API key used for AI commit messages, pull request descriptions and tag release notes.
                 Keys are stored in the OS keychain.
               </p>
               <div>

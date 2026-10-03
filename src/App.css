@@ -354,9 +354,6 @@
 .ai-test-msg.fail { color: var(--removed); }
 
 /* === UX polish === */
-@media (max-width: 1279px) {
-  .app-main { grid-template-columns: var(--sidebar-w, 220px) minmax(0, 1fr) var(--right-w, 300px); }
-}
 .app-right { min-width: 0; }
 
 /* Sidebar tree rows: one template (icon + name + meta), consistent indentation */
@@ -388,3 +385,140 @@
 .sidebar-ab { font-size: var(--fs-xs); }
 .sidebar-badge { font-size: var(--fs-xs); }
 .head-pill { font-size: var(--fs-xs); font-weight: 600; }
+
+/* === UX polish 2: repo tabs shrink with ellipsis, overflow menu === */
+.titlebar-tabs { flex: 0 1 auto; min-width: 0; }
+.titlebar-right { margin-left: auto; }
+.repo-tab { flex: 0 1 200px; min-width: 88px; max-width: 220px; }
+.repo-tab-name { flex: 0 1 auto; min-width: 24px; white-space: nowrap; }
+.repo-tab-hint { flex: 0 1 auto; min-width: 0; }
+.repo-tab-branch { flex: 0 1 auto; min-width: 0; margin-left: auto; }
+.repo-tab-close { margin-left: 2px; }
+.repo-tab:hover .repo-tab-close,
+.repo-tab:focus-within .repo-tab-close,
+.repo-tab.active .repo-tab-close { opacity: 1; }
+.repo-tab:not(.active) .repo-tab-close { color: var(--fg-3); }
+.repo-tab-overflow { flex-shrink: 0; margin-left: 2px; }
+.repo-tab-new { margin: 0 4px; }
+
+/* === UX polish 2: status bar === */
+.sb-changes { color: var(--fg-3); }
+.sb-conflicted { color: var(--removed); font-weight: 600; }
+.sb-sync-btn {
+  border: none; background: transparent; padding: 1px 4px; margin: 0 -2px; border-radius: var(--radius-sm);
+  cursor: pointer; line-height: 1.4;
+}
+.sb-sync-btn:hover:not(:disabled) { background: var(--bg-3); }
+.sb-sync-btn:disabled { cursor: default; }
+
+/* === UX polish 2: welcome screen (no repository open) === */
+.welcome {
+  grid-column: 2 / -1; min-width: 0; min-height: 0; overflow-y: auto;
+  display: flex; justify-content: center; align-items: flex-start;
+  padding: clamp(24px, 8vh, 96px) 32px 32px; border-left: 1px solid var(--border);
+}
+.welcome-inner { width: 100%; max-width: 640px; display: flex; flex-direction: column; gap: 24px; }
+.welcome-title { margin: 0; font-size: 22px; font-weight: 600; color: var(--fg); letter-spacing: -0.01em; }
+.welcome-sub { margin: 6px 0 0; font-size: var(--fs-md); color: var(--fg-3); line-height: 1.5; }
+.welcome-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.welcome-action {
+  display: flex; align-items: center; gap: 12px; padding: 14px 16px; text-align: left;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-2);
+  color: var(--fg); cursor: pointer; font-family: var(--font-ui); transition: background 120ms, border-color 120ms;
+}
+.welcome-action:hover { background: var(--bg-3); border-color: color-mix(in oklch, var(--accent) 45%, var(--border-strong)); }
+.welcome-action-icon {
+  width: 36px; height: 36px; flex-shrink: 0; border-radius: var(--radius-md);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent-soft); color: var(--accent-2);
+}
+.welcome-action-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.welcome-action-title { font-size: var(--fs-md); font-weight: 600; }
+.welcome-action-sub { font-size: var(--fs-xs); color: var(--fg-3); }
+.welcome-section-title {
+  margin: 0 0 6px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--fg-3);
+}
+.welcome-recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.welcome-recent-row {
+  width: 100%; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 8px;
+  border: none; border-radius: var(--radius-md); background: transparent; color: var(--fg);
+  cursor: pointer; text-align: left; font-family: var(--font-ui);
+}
+.welcome-recent-row:hover { background: var(--bg-2); }
+.welcome-recent-row.busy { opacity: 0.6; }
+.welcome-recent-tile {
+  width: 22px; height: 22px; flex-shrink: 0; border-radius: var(--radius-sm);
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--bg-3); color: var(--fg-2); font-size: var(--fs-xs); font-weight: 600;
+}
+.welcome-recent-name { font-size: var(--fs-md); font-weight: 500; flex-shrink: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-recent-path {
+  flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-4);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.welcome-drop {
+  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 18px;
+  border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg);
+  color: var(--fg-3); font-size: var(--fs-sm);
+}
+.welcome-tips summary { cursor: pointer; font-size: var(--fs-sm); color: var(--fg-3); width: fit-content; border-radius: var(--radius-sm); }
+.welcome-tips summary:hover { color: var(--fg); }
+.welcome-tips-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 10px 0 0; font-size: var(--fs-sm); }
+.welcome-tips-list dt, .welcome-tips-list dd { margin: 0; }
+.welcome-tips-list dd { color: var(--fg-2); }
+.welcome-tips-list kbd {
+  font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-2);
+  padding: 1px 6px; border-radius: var(--radius-sm); background: var(--bg-2); border: 1px solid var(--border-strong);
+}
+
+/* === UX polish 2: pull request panel === */
+.pr-header-icon { display: inline-flex; color: var(--accent-2); }
+.pr-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 20px 16px; }
+.pr-empty-icon { color: var(--fg-3); }
+.pr-empty-title { margin: 0; font-size: var(--fs-md); font-weight: 600; color: var(--fg); }
+.pr-empty-text { margin: 0; font-size: var(--fs-sm); line-height: 1.55; color: var(--fg-3); }
+.pr-empty-text code { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-2); }
+.pr-empty-actions { display: flex; gap: 8px; margin-top: 4px; }
+
+/* === UX polish 2: resizable panels === */
+/* Effective widths: the user's size (or the responsive default), capped so the center
+   column always keeps at least ~38% of the window. */
+.app-main {
+  --sb-eff: min(var(--sidebar-w, 252px), 28vw);
+  --rt-eff: min(var(--right-w, 340px), 34vw);
+  grid-template-columns: var(--sb-eff) minmax(0, 1fr) var(--rt-eff);
+}
+@media (max-width: 1279px) {
+  .app-main {
+    --sb-eff: min(var(--sidebar-w, 220px), 28vw);
+    --rt-eff: min(var(--right-w, 300px), 34vw);
+    grid-template-columns: var(--sb-eff) minmax(0, 1fr) var(--rt-eff);
+  }
+}
+.app-right { position: relative; }
+.splitter { z-index: 20; background: transparent; transition: background 120ms 80ms; touch-action: none; }
+.splitter:hover, .splitter.dragging { background: color-mix(in oklch, var(--focus-ring) 55%, transparent); }
+.splitter:focus-visible { outline: none; background: var(--focus-ring); }
+.splitter-x { width: 4px; cursor: col-resize; }
+.splitter-y { height: 4px; cursor: row-resize; }
+.split-sidebar { position: absolute; top: 0; bottom: 0; left: calc(var(--sb-eff) - 2px); }
+.split-right { position: absolute; top: 0; bottom: 0; left: -2px; }
+.split-graph, .split-terminal { position: relative; flex-shrink: 0; margin: -2px 0; }
+.app-center-body.has-diff > .gr { flex: 0 0 calc(var(--graph-split, 0.58) * 100%); min-height: 120px; }
+.app-center-body.has-diff > .diff-viewer { flex: 1 1 0; min-height: 120px; }
+.terminal-panel { height: var(--terminal-h, 280px); max-height: 70vh; }
+
+/* === UX polish 2: filter bar fits narrow centers; tab names keep priority === */
+.filter-search { min-width: 0; }
+.filter-input { min-width: 0; }
+.filter-ai-pill { flex-shrink: 0; white-space: nowrap; }
+@media (max-width: 1279px) { .filter-ai-pill-text { display: none; } }
+.repo-tab { overflow: hidden; }
+.repo-tab-name { flex: 0 0 auto; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.repo-tab-hint, .repo-tab-branch { flex-shrink: 40; }
+/* Narrow tabs drop the branch, then the disambiguation hint, rather than showing one letter of each */
+.repo-tab { container: rtab / inline-size; width: 200px; }
+@container rtab (max-width: 160px) { .repo-tab-branch { display: none; } }
+@container rtab (max-width: 70px) { .repo-tab-hint { display: none; } }
+.repo-tab-hint { min-width: 26px; }

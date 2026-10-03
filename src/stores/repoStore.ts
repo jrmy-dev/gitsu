@@ -1,6 +1,7 @@
 import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { errorMessage } from '../utils/errorHandler';
+import { dedupeByPath, pathKey } from '../utils/shellUtils';
 
 export interface ManagedRepo {
   id:               string;
@@ -109,13 +110,18 @@ export function toggleSidebarSection(key: keyof SidebarSections) {
 export function loadRecentRepos(): Array<{ path: string; name: string }> {
   try {
     const stored = localStorage.getItem(RECENT_KEY);
-    return stored ? JSON.parse(stored) : [];
+    const list: Array<{ path: string; name: string }> = stored ? JSON.parse(stored) : [];
+    if (!Array.isArray(list)) return [];
+    // Older versions stored the same folder with different separators (C:/ vs C:\).
+    const unique = dedupeByPath(list.filter(r => r && typeof r.path === 'string'));
+    if (unique.length !== list.length) localStorage.setItem(RECENT_KEY, JSON.stringify(unique));
+    return unique;
   } catch { return []; }
 }
 
 function saveRecentRepo(repo: ManagedRepo) {
   try {
-    const filtered = loadRecentRepos().filter(r => r.path !== repo.path);
+    const filtered = loadRecentRepos().filter(r => pathKey(r.path) !== pathKey(repo.path));
     localStorage.setItem(RECENT_KEY, JSON.stringify(
       [{ path: repo.path, name: repo.name }, ...filtered].slice(0, MAX_RECENT)
     ));
@@ -144,7 +150,7 @@ function loadSession(): { paths: string[]; active: string | null } {
 
 export function removeRecentRepo(path: string) {
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(loadRecentRepos().filter(r => r.path !== path)));
+    localStorage.setItem(RECENT_KEY, JSON.stringify(loadRecentRepos().filter(r => pathKey(r.path) !== pathKey(path))));
   } catch {}
 }
 

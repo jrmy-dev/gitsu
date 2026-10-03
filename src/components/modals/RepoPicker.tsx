@@ -10,7 +10,7 @@ import {
 import type { ManagedRepo } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { errorMessage } from '../../utils/errorHandler';
-import { joinPath, looksLikeCloneUrl, matchesFilter, repoNameFromUrl } from '../../utils/shellUtils';
+import { joinPath, looksLikeCloneUrl, matchesFilter, middleTruncatePath, pathKey, repoNameFromUrl } from '../../utils/shellUtils';
 
 type Tab = 'open' | 'clone';
 
@@ -32,8 +32,8 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
   const cloneTarget = () =>
     cloneParent() && effectiveCloneName() ? joinPath(cloneParent(), effectiveCloneName()) : '';
 
-  const openPaths = createMemo(() => new Set(openRepos().map(r => r.path.replace(/\\/g, '/').toLowerCase())));
-  const isOpen = (path: string) => openPaths().has(path.replace(/\\/g, '/').toLowerCase());
+  const openPaths = createMemo(() => new Set(openRepos().map(r => pathKey(r.path))));
+  const isOpen = (path: string) => openPaths().has(pathKey(path));
 
   const filtered = () => recent().filter(r => matchesFilter(`${r.name} ${r.path}`, filter()));
 
@@ -108,7 +108,7 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
   }
 
   function activate(path: string) {
-    const existing = openRepos().find(r => r.path.replace(/\\/g, '/').toLowerCase() === path.replace(/\\/g, '/').toLowerCase());
+    const existing = openRepos().find(r => pathKey(r.path) === pathKey(path));
     if (existing) { switchRepo(existing.id); closeModal(); return; }
     void openPath(path);
   }
@@ -124,7 +124,7 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
 
   return (
     <ModalFrame
-      title="Open Repository"
+      title="Open repository"
       subtitle="Open a local repository or clone a remote one"
       width={640}
       onClose={props.onClose}
@@ -168,7 +168,7 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
             {(err) => (
               <div class="repo-picker-error" role="alert">
                 <span>{err().message}</span>
-                <Show when={err().path && recent().some(r => r.path === err().path)}>
+                <Show when={err().path && recent().some(r => pathKey(r.path) === pathKey(err().path!))}>
                   <button class="btn-secondary repo-picker-error-btn" onClick={() => forget(err().path!)}>Remove from recents</button>
                 </Show>
               </div>
@@ -199,7 +199,7 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
                       {repo.name}
                       <Show when={isOpen(repo.path)}><span class="recent-repo-open">open</span></Show>
                     </div>
-                    <div class="recent-repo-path">{repo.path}</div>
+                    <div class="recent-repo-path" title={repo.path}>{middleTruncatePath(repo.path)}</div>
                   </div>
                   <button
                     class="recent-repo-remove"

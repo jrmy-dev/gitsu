@@ -139,3 +139,45 @@ export function matchesFilter(text: string, filter: string): boolean {
   const f = filter.trim().toLowerCase();
   return !f || text.toLowerCase().includes(f);
 }
+
+/**
+ * Comparison key for a local path: separators unified, trailing slash dropped and, for
+ * Windows-style paths (drive letter or UNC), case folded. `C:\a\b` and `c:/a/b/` are the same repo.
+ */
+export function pathKey(path: string): string {
+  const p = path.trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  return /^([a-z]:|\/\/)/i.test(p) ? p.toLowerCase() : p;
+}
+
+/** Keeps the first entry for each path (by pathKey), preserving order. */
+export function dedupeByPath<T extends { path: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter(it => {
+    const k = pathKey(it.path);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+/**
+ * Shortens a path from the middle so the folder name (last segment) always stays visible:
+ * `C:/Users/me/…/projects/gitsu`.
+ */
+export function middleTruncatePath(path: string, max = 56): string {
+  // Drive-letter paths are Windows paths: show them with native separators even
+  // when they were stored with forward slashes.
+  if (/^[A-Za-z]:[\\/]/.test(path)) path = path.replace(/\//g, '\\');
+  if (path.length <= max) return path;
+  const sep = path.includes('\\') && !path.includes('/') ? '\\' : '/';
+  const parts = path.split(/[\\/]/);
+  const last = parts.pop() ?? '';
+  if (last.length + 2 >= max) return `…${sep}${last}`;
+  let head = '';
+  for (const part of parts) {
+    const next = head ? `${head}${sep}${part}` : part;
+    if (next.length + last.length + 3 > max) break;
+    head = next;
+  }
+  return `${head}${sep}…${sep}${last}`;
+}

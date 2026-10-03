@@ -40,7 +40,7 @@ export function BisectModal() {
 
   return (
     <ModalFrame
-      title="Git Bisect"
+      title="Git bisect"
       subtitle="Binary search your history for a regression"
       width={520}
       busy={loading()}

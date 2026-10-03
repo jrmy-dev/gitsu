@@ -638,10 +638,6 @@ input, textarea, select { font-family: inherit; color: inherit; }
   min-height: 0;
   background: var(--bg);
 }
-.center > .splitter {
-  background: var(--border-strong);
-  cursor: row-resize;
-}
 
 /* ============= Graph ============= */
 .graph-wrap {
@@ -3975,3 +3971,120 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .pr-generate-btn, .newtag-notes-btn { height: 24px; padding: 0 8px; font-size: 11.5px; }
 .newtag-annotated-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; }
 .settings-reset-btn { margin-right: auto; }
+
+/* ── UX polish 2 (toolbar, titlebar, status bar, welcome, panels) ─────────── */
+
+/* Toolbar: captions under the main actions on wide windows, conflict badge */
+.toolbar-btn { position: relative; }
+.toolbar-btn-caption { display: none; }
+@media (min-width: 1280px) {
+  .toolbar-btn.has-caption {
+    width: auto; min-width: 40px; height: 44px; padding: 0 6px;
+    flex-direction: column; gap: 3px;
+  }
+  .toolbar-btn.has-caption .toolbar-btn-caption {
+    display: block; font-size: var(--fs-xs); line-height: 1; font-weight: 500; color: inherit;
+  }
+}
+.toolbar-btn-badge {
+  position: absolute; top: 0; right: -2px; min-width: 15px; height: 15px; padding: 0 4px;
+  border-radius: 999px; background: var(--removed); color: var(--on-semantic);
+  font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; box-sizing: border-box;
+}
+.toolbar-tooltip.align-right { left: auto; right: 0; transform: none; }
+.toolbar-tooltip .tooltip-kbd { color: inherit; opacity: 0.7; }
+.toolbar-btn:disabled { cursor: default; }
+
+/* Branch switcher (toolbar pill dropdown) */
+.branch-pill[aria-expanded="true"] { background: var(--bg-3); border-color: var(--border-strong); }
+.branch-pill .branch-name { max-width: 180px; }
+.bsw-backdrop { position: fixed; inset: 0; z-index: 1199; }
+.bsw-pop {
+  position: fixed; z-index: 1200; width: 340px; max-height: min(460px, calc(100vh - 120px));
+  display: flex; flex-direction: column;
+  background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  box-shadow: var(--shadow-pop); animation: gitsu-fadein 120ms ease-out both; overflow: hidden;
+}
+.bsw-search {
+  display: flex; align-items: center; gap: 8px; padding: 0 10px; height: 36px; flex-shrink: 0;
+  border-bottom: 1px solid var(--border); color: var(--fg-4);
+}
+.bsw-input {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+  color: var(--fg); font-size: var(--fs-md); font-family: var(--font-ui);
+}
+.bsw-input::placeholder { color: var(--fg-4); }
+.bsw-list { overflow-y: auto; padding: 4px; min-height: 0; }
+.bsw-group {
+  padding: 8px 8px 4px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.06em;
+  text-transform: uppercase; color: var(--fg-4);
+}
+.bsw-item {
+  display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px;
+  border-radius: var(--radius-sm); color: var(--fg-2); font-size: var(--fs-md); cursor: pointer;
+}
+.bsw-item.active { background: var(--bg-3); color: var(--fg); box-shadow: inset 2px 0 0 var(--focus-ring); }
+.bsw-item.current .bsw-name { color: var(--fg); font-weight: 600; }
+.bsw-item.bsw-new { color: var(--fg); }
+.bsw-ico { width: 14px; display: inline-flex; justify-content: center; color: var(--fg-3); flex-shrink: 0; }
+.bsw-item.current .bsw-ico { color: var(--accent-2); }
+.bsw-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bsw-name.mono { font-family: var(--font-mono); font-size: var(--fs-sm); }
+.bsw-meta { font-size: var(--fs-xs); color: var(--fg-4); flex-shrink: 0; }
+.bsw-empty { padding: 10px 8px; font-size: var(--fs-sm); color: var(--fg-4); }
+
+/* History search modal */
+.search-modal { display: flex; flex-direction: column; gap: 10px; }
+.search-modal-row { display: flex; gap: 6px; }
+.search-modal-field { flex: 1; }
+.search-modal-field .filter-search-icon { display: inline-flex; color: var(--fg-4); }
+.search-suggestions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.search-suggestions-label { font-size: var(--fs-xs); color: var(--fg-4); margin-right: 2px; }
+.search-results { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow-y: auto; }
+.search-result-card { animation: none; }
+.search-result-card:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* Merge modal: the target is static information, not a field */
+.merge-into { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
+.merge-into-label { margin: 0; }
+.merge-into-chip {
+  display: inline-flex; align-items: center; height: 22px; padding: 0 8px; max-width: 60%;
+  border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--fg);
+  font-family: var(--font-mono); font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.merge-into-note { font-size: var(--fs-xs); color: var(--fg-4); }
+.merge-preview {
+  margin: 10px 0 0; padding: 7px 10px; border-radius: var(--radius-md);
+  background: var(--bg-3); color: var(--fg-2); font-size: var(--fs-sm);
+}
+.merge-preview.is-noop { color: var(--fg-3); }
+
+/* Typography: ref names use the mono face everywhere (sidebar, graph pills, toolbar) */
+.ref-pill-label { font-family: var(--font-mono); font-size: var(--fs-xs); }
+
+/* Composer template switch: segments size to their label instead of clipping it */
+.composer-seg { min-width: 0; }
+.composer-tab { flex: 1 1 auto; padding: 3px 8px; white-space: nowrap; font-size: var(--fs-xs); }
+.composer-provider-chip { min-width: 0; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Contrast fixes (measured in the live app, WCAG AA ≥ 4.5:1 for small text) */
+:root[data-theme="light"] {
+  --fg-4: oklch(0.48 0.005 60);
+  --feat: oklch(0.44 0.12 150);
+  --feat-soft: oklch(0.44 0.12 150 / 0.12);
+  --added: oklch(0.44 0.12 150);
+}
+:root:not([data-theme="light"]) .filter-ai-pill { color: var(--accent); }
+:root[data-theme="light"] .sb-ahead { color: var(--accent-2); }
+
+/* Narrow center column: slimmer file list, the diff toolbar wraps instead of hiding the path */
+.dv { container-type: inline-size; container-name: dv; }
+@container dv (max-width: 760px) {
+  .dv-main:not(.is-workdir) { grid-template-columns: minmax(130px, 28%) minmax(0, 1fr); }
+  .dv-toolbar { flex-wrap: wrap; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }
+  .dv-toolbar .dv-file-path { flex: 1 1 140px; }
+}
+
+/* Composer header: the provider chip moves to its own line rather than clipping the template switch */
+.composer-tabs { flex-wrap: wrap; row-gap: 6px; }
+.composer-seg { flex: 1 1 auto; }

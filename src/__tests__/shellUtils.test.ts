@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parseRemoteUrl, repoNameFromUrl, joinPath, looksLikeCloneUrl,
   repoStatusChanged, repoStateLabel, formatRelativeSecs, splitRemoteBranch, matchesFilter,
-  disambiguateRepoNames,
+  disambiguateRepoNames, dedupeByPath, middleTruncatePath, pathKey,
 } from '../utils/shellUtils';
 
 describe('parseRemoteUrl', () => {
@@ -108,5 +108,27 @@ describe('misc', () => {
     expect(matchesFilter('feature/Login', 'login')).toBe(true);
     expect(matchesFilter('main', '  ')).toBe(true);
     expect(matchesFilter('main', 'dev')).toBe(false);
+  });
+});
+
+describe('recent repository paths', () => {
+  it('treats separator and case variants of a Windows path as the same repo', () => {
+    expect(pathKey('C:\\Users\\me\\repo\\')).toBe(pathKey('c:/Users/me/repo'));
+    expect(pathKey('/home/Me/repo/')).toBe('/home/Me/repo');
+  });
+
+  it('dedupes keeping the first (most recent) entry', () => {
+    const list = [{ path: 'C:/a/repo', name: 'repo' }, { path: 'C:\\a\\repo', name: 'repo' }, { path: 'C:/b', name: 'b' }];
+    expect(dedupeByPath(list).map(r => r.path)).toEqual(['C:/a/repo', 'C:/b']);
+  });
+
+  it('middle-truncates long paths but keeps the folder name', () => {
+    const p = 'C:/Users/someone/Documents/Github/very/deep/nested/folder/structure/my-project';
+    const out = middleTruncatePath(p, 40);
+    expect(out.length).toBeLessThanOrEqual(40);
+    expect(out.endsWith('\\my-project')).toBe(true);
+    expect(out.startsWith('C:\\Users')).toBe(true);
+    expect(middleTruncatePath('C:/short', 40)).toBe('C:\\short');
+    expect(middleTruncatePath('/home/me/a/b/c/d/e/f/g/h/i/j/k/l/project', 24).endsWith('/project')).toBe(true);
   });
 });

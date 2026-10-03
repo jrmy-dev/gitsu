@@ -79,8 +79,8 @@ export const SHORTCUTS: ShortcutDef[] = [
   { id: 'newBranch', label: 'New branch',      spec: 'Mod+B',       inInput: false, needsRepo: true,  run: () => openModal('new-branch') },
   { id: 'undo',      label: 'Undo',            spec: 'Mod+Z',       inInput: false, needsRepo: true,  run: () => { void runUndo(); } },
   { id: 'terminal',  label: 'Toggle terminal', spec: 'Mod+`',       inInput: true,  needsRepo: false, run: () => setTerminalOpen(v => !v) },
-  { id: 'openRepo',  label: 'Open repo',       spec: 'Mod+O',       inInput: true,  needsRepo: false, run: () => openModal('repo-picker') },
-  { id: 'search',    label: 'Search / Ask AI', spec: 'Mod+P',       inInput: true,  needsRepo: true,  run: () => openModal('search') },
+  { id: 'openRepo',  label: 'Open repository', spec: 'Mod+O',       inInput: true,  needsRepo: false, run: () => openModal('repo-picker') },
+  { id: 'search',    label: 'Search history',  spec: 'Mod+P',       inInput: true,  needsRepo: true,  run: () => openModal('search') },
   { id: 'settings',  label: 'Settings',        spec: 'Mod+,',       inInput: true,  needsRepo: false, run: () => openModal('settings') },
 ];
 

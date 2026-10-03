@@ -3,10 +3,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
 import { activeModal, closeModal, openModal } from '../../stores/appStore';
-import { getActiveRepo } from '../../stores/repoStore';
+import { getActiveRepo, selectedCommitSha } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
-import type { BranchInfo, MergeResult } from '../../types';
+import { mergePreview } from '../../utils/mergePreview';
+import type { BranchInfo, CommitInfo, MergeResult } from '../../types';
+
+// Enough history for a preview in most repositories; beyond it the preview is simply omitted.
+const PREVIEW_COMMITS = 3000;
 
 export interface ConflictModalProps {
   /** Branch / ref being merged in, used for the default merge commit message. */
@@ -28,13 +32,36 @@ export function MergeModal() {
       const usable = all.filter(b => b.name !== current && !b.name.endsWith('/HEAD'));
       const local = usable.filter(b => b.is_local);
       const remote = usable.filter(b => !b.is_local);
-      if (!fromBranch()) setFromBranch(preset() ?? local[0]?.name ?? remote[0]?.name ?? '');
-      return { local, remote };
+      // Default source: explicit preset, else the branch at the selected commit (graph or
+      // sidebar selection), else the first other local branch.
+      const sel = selectedCommitSha();
+      const atSelection = sel ? (local.find(b => b.target_sha === sel) ?? remote.find(b => b.target_sha === sel)) : undefined;
+      if (!fromBranch()) setFromBranch(preset() ?? atSelection?.name ?? local[0]?.name ?? remote[0]?.name ?? '');
+      const head = all.find(b => b.is_local && b.is_head);
+      return { local, remote, headSha: head?.target_sha ?? '' };
     } catch (e) {
       toastError(e, 'Could not load branches');
-      return { local: [], remote: [] };
+      return { local: [], remote: [], headSha: '' };
     }
   });
+
+  const [history] = createResource(() => repo()?.id, (repoId) =>
+    invoke<CommitInfo[]>('cmd_list_commits', { repoId, maxCount: PREVIEW_COMMITS }).catch(() => [] as CommitInfo[]));
+
+  const preview = () => {
+    const b = branches();
+    const commits = history();
+    const from = [...(b?.local ?? []), ...(b?.remote ?? [])].find(x => x.name === fromBranch());
+    if (!b?.headSha || !from || !commits?.length) return null;
+    return mergePreview(commits, b.headSha, from.target_sha);
+  };
+  const previewText = () => {
+    const p = preview();
+    if (!p) return null;
+    if (p.incoming === 0) return `${fromBranch()} is already merged — nothing to do.`;
+    const n = `${p.incoming} commit${p.incoming === 1 ? '' : 's'}`;
+    return p.fastForward ? `${n} to bring in · fast-forward (no merge commit)` : `${n} to bring in · creates a merge commit`;
+  };
 
   async function merge() {
     const r = repo();
@@ -68,7 +95,7 @@ export function MergeModal() {
 
   return (
     <ModalFrame
-      title="Merge Branch"
+      title="Merge branch"
       width={460}
       busy={loading()}
       onSubmit={merge}
@@ -104,16 +131,23 @@ export function MergeModal() {
         <Show when={!branches.loading && !branches()?.local.length && !branches()?.remote.length}>
           <p class="modal-hint">No other branches to merge.</p>
         </Show>
-        <label class="form-label" style="margin-top:12px">Into (current branch)</label>
-        <input class="form-input mono" value={repo()?.branch ?? ''} readonly tabindex={-1} />
+        <div class="merge-into">
+          <span class="form-label merge-into-label">Into</span>
+          <span class="merge-into-chip" title="Current branch">{repo()?.branch || '(detached HEAD)'}</span>
+          <span class="merge-into-note">current branch</span>
+        </div>
+        <Show when={previewText()} fallback={<p class="modal-hint">Fast-forwards when possible; otherwise creates a merge commit.</p>}>
+          {(t) => <p class="merge-preview" classList={{ 'is-noop': preview()?.incoming === 0 }} role="status">{t()}</p>}
+        </Show>
         <label class="form-label" style="margin-top:12px">Commit message (optional)</label>
         <input
           class="form-input"
           placeholder={fromBranch() ? `Merge branch '${fromBranch()}'` : 'Merge branch…'}
           value={message()}
+          disabled={preview()?.fastForward}
+          title={preview()?.fastForward ? 'A fast-forward creates no merge commit' : undefined}
           onInput={e => setMessage(e.currentTarget.value)}
         />
-        <p class="modal-hint">Fast-forwards when possible; otherwise creates a merge commit.</p>
       </div>
     </ModalFrame>
   );

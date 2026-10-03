@@ -13,7 +13,7 @@ import { RadialMenu } from './components/RadialMenu';
 import { CommitFilter } from './components/CommitFilter';
 import { IntegratedTerminal } from './components/IntegratedTerminal';
 import { ConfirmProvider } from './components/ConfirmDialog';
-import { OnboardingModal } from './components/OnboardingModal';
+import { WelcomeScreen } from './components/WelcomeScreen';
 import { BisectBanner } from './components/BisectBanner';
 
 // Modals
@@ -36,6 +36,8 @@ import { StashActions } from './components/modals/StashActions';
 import { FileAtCommit, type FileAtCommitProps } from './components/modals/FileAtCommit';
 import { CompareRefs, type CompareRefsProps } from './components/modals/CompareRefs';
 import { MissingRepoPanel } from './components/MissingRepo';
+import { Splitter } from './components/Splitter';
+import { panelSizes, setPanelSize, savePanelSizes, resetPanelSize } from './stores/layoutStore';
 
 import {
   terminalOpen,
@@ -60,7 +62,6 @@ import {
   notifyRepoChanged,
   type ManagedRepo,
 } from './stores/repoStore';
-import { initOnboarding } from './stores/onboardingStore';
 import { registerGlobalShortcuts } from './shortcuts';
 import { exclusive } from './gitActions';
 import { errorMessage, toastError } from './utils/errorHandler';
@@ -170,8 +171,6 @@ export default function App() {
   onMount(async () => {
     await loadAppSettings();
     await initRepos();
-    // First-run tour only makes sense before the user has any repository open.
-    if (openRepos().length === 0) initOnboarding();
 
     try {
       const unlisten = await getCurrentWebviewWindow().onDragDropEvent((event) => {
@@ -191,37 +190,64 @@ export default function App() {
 
   const activeRepo = () => openRepos().find(r => r.id === activeRepoId()) ?? null;
 
+  // ── Resizable panels (sizes persisted by layoutStore) ─────────────────────
+  let mainEl!: HTMLDivElement;
+  let centerBodyEl: HTMLDivElement | undefined;
+  const px = (v: number | null) => (v == null ? undefined : `${v}px`);
+  const rectOf = (sel: string, root: ParentNode | undefined = mainEl) => root?.querySelector(sel)?.getBoundingClientRect();
+  const showDiff = () => !!(selectedCommitSha() || selectedFilePath());
+
   return (
     <ErrorBoundary fallback={(err, reset) => <CrashScreen error={err} reset={reset} />}>
     <ConfirmProvider>
-      <div class="app-shell">
+      <div class="app-shell" style={{ '--terminal-h': px(panelSizes().terminal) }}>
         <Titlebar />
         <ActionToolbar />
         {/* Operation banners (bisect / merge / rebase in progress) mount here, above the main area. */}
         <BisectBanner />
-        <div class="app-main" style="position:relative;overflow:hidden">
+        <div
+          class="app-main"
+          ref={mainEl}
+          style={{ position: 'relative', overflow: 'hidden', '--sidebar-w': px(panelSizes().sidebar), '--right-w': px(panelSizes().right) }}
+        >
           <Sidebar />
+          <Splitter
+            axis="x"
+            class="split-sidebar"
+            label="Resize sidebar"
+            measure={() => rectOf(':scope > .sidebar')?.width ?? 252}
+            min={180}
+            max={() => Math.min(480, window.innerWidth * 0.28)}
+            onResize={(v) => setPanelSize('sidebar', v)}
+            onCommit={savePanelSizes}
+            onReset={() => resetPanelSize('sidebar')}
+          />
           <Show
             when={activeRepoId()}
-            fallback={
-              <div class="app-empty-state">
-                <svg width="48" height="48" viewBox="0 0 32 32" fill="none" style="opacity:0.35">
-                  <path d="M16 3c5 0 9 3.6 9 8.5v6c0 1.4-.9 2.5-2.2 2.5H9.2C7.9 20 7 18.9 7 17.5v-6C7 6.6 11 3 16 3z" fill="var(--fg-3)"/>
-                  <circle cx="16" cy="11" r="2.4" fill="var(--bg)"/>
-                  <path d="M9.5 20v6.5c0 .8.4 1.5 1.2 1.5s1.3-.7 1.3-1.5V20M14 20v8c0 .8.4 1.5 1 1.5s1-.7 1-1.5v-8M18 20v8c0 .8.5 1.5 1 1.5s1-.7 1-1.5v-8M22.5 20v6.5c0 .8.5 1.5 1.3 1.5s1.2-.7 1.2-1.5V20" stroke="var(--fg-3)" stroke-width="1.6" stroke-linecap="round"/>
-                </svg>
-                <span class="app-empty-title">No repository open</span>
-                <span class="app-empty-sub">Open a folder or drop a Git repo here to get started</span>
-                <button class="app-empty-btn" onClick={() => openModal('repo-picker')}>Open Repository…</button>
-              </div>
-            }
+            fallback={<WelcomeScreen />}
           >
             <Show when={!activeRepo()?.missing} fallback={<MissingRepoPanel repo={activeRepo()!} />}>
             <div class="app-center">
               <CommitFilter count={commitCount()} />
-              <div class="app-center-body">
+              <div
+                class="app-center-body"
+                classList={{ 'has-diff': showDiff() }}
+                ref={centerBodyEl}
+                style={{ '--graph-split': panelSizes().graphSplit == null ? undefined : String(panelSizes().graphSplit) }}
+              >
                 <Graph repoId={activeRepoId()} />
-                <Show when={selectedCommitSha() || selectedFilePath()}>
+                <Show when={showDiff()}>
+                  <Splitter
+                    axis="y"
+                    class="split-graph"
+                    label="Resize graph and diff"
+                    measure={() => rectOf(':scope > .gr', centerBodyEl)?.height ?? 300}
+                    min={120}
+                    max={() => (centerBodyEl?.clientHeight ?? 600) - 140}
+                    onResize={(v) => setPanelSize('graphSplit', v / Math.max(1, centerBodyEl?.clientHeight ?? 1))}
+                    onCommit={savePanelSizes}
+                    onReset={() => resetPanelSize('graphSplit')}
+                  />
                   <Diff
                     repoId={activeRepoId()}
                     selectedSha={selectedCommitSha()}
@@ -230,6 +256,18 @@ export default function App() {
               </div>
             </div>
             <div class="app-right">
+              <Splitter
+                axis="x"
+                invert
+                class="split-right"
+                label="Resize changes panel"
+                measure={() => rectOf(':scope > .app-right')?.width ?? 340}
+                min={260}
+                max={() => Math.min(640, window.innerWidth * 0.34)}
+                onResize={(v) => setPanelSize('right', v)}
+                onCommit={savePanelSizes}
+                onReset={() => resetPanelSize('right')}
+              />
               <Staging repoId={activeRepoId() ?? ''} />
             </div>
             </Show>
@@ -239,6 +277,18 @@ export default function App() {
           </Show>
         </div>
         <Show when={terminalOpen()}>
+          <Splitter
+            axis="y"
+            invert
+            class="split-terminal"
+            label="Resize terminal"
+            measure={() => document.querySelector('.terminal-panel')?.getBoundingClientRect().height ?? 280}
+            min={120}
+            max={() => window.innerHeight * 0.7}
+            onResize={(v) => setPanelSize('terminal', v)}
+            onCommit={savePanelSizes}
+            onReset={() => resetPanelSize('terminal')}
+          />
           {/* Keyed on the repo so the shell always starts in the active repository. */}
           <Show when={activeRepoId() ?? 'none'} keyed>
             {(id) => <IntegratedTerminal repoId={id === 'none' ? null : id} />}
@@ -253,9 +303,8 @@ export default function App() {
         {/* Modals, overlays, toasts */}
         <ToastContainer />
         <RadialMenu />
-        <OnboardingModal />
         <Show when={activeModal()?.name === 'repo-picker'}>
-          <RepoPicker onClose={() => closeModal()} />
+          <RepoPicker onClose={() => closeModal()} initialTab={activeModal()?.props === 'clone' ? 'clone' : 'open'} />
         </Show>
         {/* Repo-bound modals mount only with an open repository (keyed: one instance per repo). */}
         <Show when={activeModal()?.name === 'commit-details' && activeRepoId()} keyed>

@@ -174,9 +174,9 @@ export function GraphCanvas(props: GraphCanvasProps) {
                 <circle
                   class="graph-node-avatar"
                   cx={n().x} cy={n().y} r={r()}
-                  style={`fill:hsl(${n().hue} 42% 46%);stroke:${color()}`}
+                  style={`fill:hsl(${n().hue} 42% 32%);stroke:${color()}`}
                 />
-                <text class="graph-node-initials" x={n().x} y={n().y} style={`font-size:${Math.round(r() * 0.9)}px`}>
+                <text class="graph-node-initials" x={n().x} y={n().y} style={`font-size:${Math.max(9, Math.round(r() * 0.95))}px`}>
                   {n().initials}
                 </text>
               </Show>

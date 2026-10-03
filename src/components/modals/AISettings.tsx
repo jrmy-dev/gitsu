@@ -145,7 +145,7 @@ export function AISettings(props: { onClose?: () => void }) {
 
   return (
     <ModalFrame
-      title="AI Settings"
+      title="AI settings"
       width={680}
       onClose={props.onClose}
       footer={

@@ -60,7 +60,7 @@ export function NewBranch() {
 
   return (
     <ModalFrame
-      title="New Branch"
+      title="New branch"
       width={460}
       busy={loading()}
       onSubmit={create}

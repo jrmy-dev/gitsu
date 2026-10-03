@@ -1,5 +1,14 @@
-import { createSignal, Show, createEffect, onCleanup } from 'solid-js';
+import { createSignal, Show, createEffect, createUniqueId, onCleanup, onMount } from 'solid-js';
 import type { ParentProps } from 'solid-js';
+import { setupDialogFocus } from '../utils/a11y';
+
+/** Focus trap + restore for the confirm / prompt cards (they don't use ModalFrame). */
+function useDialogFocus(getRoot: () => HTMLElement | undefined, initial: () => HTMLElement | null | undefined) {
+  onMount(() => {
+    const root = getRoot();
+    if (root) onCleanup(setupDialogFocus(root, initial));
+  });
+}
 
 export interface ConfirmOptions {
   title: string;
@@ -72,25 +81,32 @@ export function ConfirmProvider(props: ParentProps) {
       {props.children}
       <PromptHost />
       <Show when={pending()}>
-        {(p) => (
+        {(p) => {
+          let card: HTMLDivElement | undefined;
+          const ids = { title: createUniqueId(), message: createUniqueId() };
+          // Destructive dialogs focus Cancel, so a reflexive Enter never discards work.
+          useDialogFocus(() => card, () => card?.querySelector<HTMLElement>(p().dangerConfirm ? '.confirm-cancel' : '.confirm-ok'));
+          return (
           <div class="confirm-backdrop" onClick={() => settle(false)}>
-            <div class="confirm-dialog gitsu-fadein" role="alertdialog" aria-modal="true" onClick={(e) => e.stopPropagation()}>
-              <h3 class="confirm-title">{p().title}</h3>
-              <p class="confirm-message">{p().message}</p>
+            <div
+              ref={card}
+              class="confirm-dialog gitsu-fadein"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby={ids.title}
+              aria-describedby={ids.message}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h3 class="confirm-title" id={ids.title}>{p().title}</h3>
+              <p class="confirm-message" id={ids.message}>{p().message}</p>
               <Show when={p().detail}>
                 <pre class="confirm-detail">{p().detail}</pre>
               </Show>
               <div class="confirm-actions">
-                {/* Destructive dialogs focus Cancel, so a reflexive Enter never discards work. */}
+                <button class="btn-secondary confirm-cancel" onClick={() => settle(false)}>{p().cancelLabel ?? 'Cancel'}</button>
                 <button
-                  class="btn-secondary"
-                  ref={(el) => { if (p().dangerConfirm) queueMicrotask(() => el.focus()); }}
-                  onClick={() => settle(false)}
-                >{p().cancelLabel ?? 'Cancel'}</button>
-                <button
-                  class="btn-primary"
+                  class="btn-primary confirm-ok"
                   classList={{ 'confirm-danger': !!p().dangerConfirm }}
-                  ref={(el) => { if (!p().dangerConfirm) queueMicrotask(() => el.focus()); }}
                   onClick={() => settle(true)}
                 >
                   {p().confirmLabel ?? 'Confirm'}
@@ -98,7 +114,8 @@ export function ConfirmProvider(props: ParentProps) {
               </div>
             </div>
           </div>
-        )}
+          );
+        }}
       </Show>
     </>
   );
@@ -162,17 +179,24 @@ function PromptHost() {
 
   return (
     <Show when={pendingPrompt()}>
-      {(p) => (
+      {(p) => {
+        let card: HTMLDivElement | undefined;
+        let input: HTMLInputElement | undefined;
+        const titleId = createUniqueId();
+        useDialogFocus(() => card, () => input);
+        return (
         <div class="confirm-backdrop" onClick={() => close(null)}>
-          <div class="confirm-dialog gitsu-fadein" role="dialog" aria-modal="true" aria-label={p().title} onClick={(e) => e.stopPropagation()}>
-            <h3 class="confirm-title">{p().title}</h3>
+          <div ref={card} class="confirm-dialog gitsu-fadein" role="dialog" aria-modal="true" aria-labelledby={titleId} onClick={(e) => e.stopPropagation()}>
+            <h3 class="confirm-title" id={titleId}>{p().title}</h3>
             <Show when={p().message}><p class="confirm-message">{p().message}</p></Show>
-            <Show when={p().label}><label class="form-label">{p().label}</label></Show>
+            <Show when={p().label}><label class="form-label" for={`${titleId}-input`}>{p().label}</label></Show>
             <input
+              id={`${titleId}-input`}
               class="form-input mono prompt-input"
               value={value()}
               placeholder={p().placeholder ?? ''}
-              ref={(el) => queueMicrotask(() => { el.focus(); el.select(); })}
+              aria-label={p().label ? undefined : p().title}
+              ref={input}
               onInput={(e) => { setValue(e.currentTarget.value); setError(null); }}
               onKeyDown={(e) => {
                 // Stop here so an underlying modal / global shortcut doesn't also react.
@@ -187,7 +211,8 @@ function PromptHost() {
             </div>
           </div>
         </div>
-      )}
+        );
+      }}
     </Show>
   );
 }

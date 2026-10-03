@@ -134,7 +134,7 @@ test('stash and pop working changes', async () => {
 });
 
 test('create an annotated tag', async () => {
-  await toolbar('Tag').click();
+  await toolbar('New tag').click();
   await modal().getByPlaceholder('v1.0.0', { exact: true }).fill('v9.9.9');
   const message = modal().getByPlaceholder('Release v1.0.0');
   if (!(await message.isVisible())) await modal().locator('input[type=checkbox]').first().check();

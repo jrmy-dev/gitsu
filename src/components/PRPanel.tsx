@@ -1,4 +1,5 @@
-import { createEffect, createResource, createSignal, For, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { setupDialogFocus } from '../utils/a11y';
 import { invoke } from '@tauri-apps/api/core';
 import { setPrPanelOpen, openModal, appSettings } from '../stores/appStore';
 import { getActiveRepo } from '../stores/repoStore';
@@ -8,6 +9,7 @@ import type { RemoteRepoRef } from '../utils/shellUtils';
 import { errorMessage } from '../utils/errorHandler';
 import { openExternal } from '../utils/external';
 import { showToast } from './Toast';
+import { Icon } from '../icons';
 
 interface PRPanelProps { repoId: string | null }
 
@@ -199,19 +201,18 @@ export function PRPanel(props: PRPanelProps) {
     return r && r.kind !== 'no-remote' ? r.remote : null;
   };
 
+  // Focus moves into the panel and returns to the toolbar button on close.
+  let panelEl!: HTMLDivElement;
+  onMount(() => onCleanup(setupDialogFocus(panelEl)));
+
   return (
     <>
       <div class="pr-backdrop" onClick={() => setPrPanelOpen(false)} />
-      <div class="pr-slideover" role="dialog" aria-label="Pull requests">
+      <div class="pr-slideover" role="dialog" aria-modal="true" aria-label="Pull requests" ref={panelEl}>
         <div class="pr-header">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-            <circle cx="3" cy="3" r="1.5" stroke="var(--accent-2)" stroke-width="1.2"/>
-            <circle cx="3" cy="11" r="1.5" stroke="var(--accent-2)" stroke-width="1.2"/>
-            <circle cx="11" cy="3" r="1.5" stroke="var(--accent-2)" stroke-width="1.2"/>
-            <path d="M3 4.5V9.5M8.5 5.5C9.5 3.5 11 4.5 11 4.5" stroke="var(--accent-2)" stroke-width="1.2" stroke-linecap="round"/>
-          </svg>
+          <span class="pr-header-icon" aria-hidden="true">{Icon.pullRequest(14)}</span>
           <span class="pr-header-title">
-            Pull Requests
+            Pull requests
             <Show when={remote()}>{(r) => <span class="pr-header-repo">{r().owner}/{r().name}</span>}</Show>
           </span>
           <Show when={result()?.kind === 'ok' && !creating()}>
@@ -262,7 +263,19 @@ export function PRPanel(props: PRPanelProps) {
             </For>
           </Show>
           <Show when={result()?.kind === 'no-remote'}>
-            <p class="staging-empty-hint">No GitHub, GitLab or Bitbucket remote found for this repository.</p>
+            <div class="pr-empty">
+              <span class="pr-empty-icon" aria-hidden="true">{Icon.pullRequest(22)}</span>
+              <p class="pr-empty-title">No hosted remote</p>
+              <p class="pr-empty-text">
+                Pull requests come from GitHub, GitLab or Bitbucket. This repository has no remote on those
+                services — add one (for example <code>git remote add origin &lt;url&gt;</code> in the terminal), then
+                connect your account so Gitsu can list and create pull requests.
+              </p>
+              <div class="pr-empty-actions">
+                <button class="btn-primary" onClick={() => { setPrPanelOpen(false); openModal('settings', 'accounts'); }}>Connect account…</button>
+                <button class="btn-secondary" onClick={() => refetch()}>Check again</button>
+              </div>
+            </div>
           </Show>
           <Show when={result()?.kind === 'unauth'}>
             <p class="staging-empty-hint">
