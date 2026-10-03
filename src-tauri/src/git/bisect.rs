@@ -207,14 +207,16 @@ fn advance(repo: &Repository, mut state: BisectState) -> Result<BisectStatus, St
                     message.push_str(&format!(". Could not return to the original branch ({}); abort the bisect to retry.", e));
                 }
             }
+            // With only skipped commits left the culprit is ambiguous: no single result.
+            let isolated = cands.len() <= 1;
             Ok(BisectStatus {
                 current_sha: bad.to_string(),
                 remaining_count: cands.len().max(1),
                 remaining_steps: 0,
                 tested_count: state.tested,
                 is_complete: true,
-                result_sha: Some(bad.to_string()),
-                result_summary: Some(label),
+                result_sha: isolated.then(|| bad.to_string()),
+                result_summary: isolated.then_some(label),
                 message,
             })
         }
@@ -399,5 +401,23 @@ mod tests {
         let (dir, shas) = setup();
         let p = dir.path().to_str().unwrap();
         assert!(start_bisect(p, &shas[0], &shas[9]).is_err());
+    }
+
+    #[test]
+    fn bisect_with_only_skipped_candidates_has_no_single_result() {
+        let (dir, shas) = setup();
+        let p = dir.path().to_str().unwrap();
+        // Range of 3 candidates (c8, c9, c10 bad): skip everything testable.
+        let mut status = start_bisect(p, &shas[9], &shas[6]).unwrap();
+        let mut guard = 0;
+        while !status.is_complete {
+            guard += 1;
+            assert!(guard < 10);
+            status = bisect_skip(p).unwrap();
+        }
+        assert!(status.result_sha.is_none(), "ambiguous result must not name a culprit");
+        assert!(status.result_summary.is_none());
+        assert!(status.message.contains("Could not isolate"), "{}", status.message);
+        assert!(status.message.contains(&shas[7][..7]), "{}", status.message);
     }
 }

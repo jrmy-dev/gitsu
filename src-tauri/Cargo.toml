@@ -22,7 +22,10 @@ thiserror = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
 dirs = "5"
-keyring = { version = "3", features = [] }
+# Native OS credential stores; without these features keyring falls back to an in-memory mock.
+keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
+url = "2"
+percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }

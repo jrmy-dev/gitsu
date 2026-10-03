@@ -34,7 +34,10 @@ pub fn get(key: &str) -> Option<String> {
 }
 
 pub fn set(key: &str, value: String) {
-    crate::util::lock(store()).insert(hash(key), Entry { value, created: Instant::now() });
+    let mut guard = crate::util::lock(store());
+    // Expired entries are never read again: drop them so the cache cannot grow without bound.
+    guard.retain(|_, e| e.created.elapsed() < TTL);
+    guard.insert(hash(key), Entry { value, created: Instant::now() });
 }
 
 pub fn check_rate_limit() -> Result<(), String> {
@@ -58,6 +61,15 @@ mod tests {
     fn test_cache_roundtrip() {
         set("test_key", "hello".to_string());
         assert_eq!(get("test_key"), Some("hello".to_string()));
+    }
+
+    #[test]
+    fn test_set_evicts_expired_entries() {
+        let Some(old) = Instant::now().checked_sub(TTL + Duration::from_secs(1)) else { return };
+        crate::util::lock(store()).insert(hash("expired_entry_test"), Entry { value: "x".into(), created: old });
+        set("fresh_entry_test", "y".to_string());
+        assert!(!crate::util::lock(store()).contains_key(&hash("expired_entry_test")));
+        assert_eq!(get("fresh_entry_test"), Some("y".to_string()));
     }
 
     #[test]

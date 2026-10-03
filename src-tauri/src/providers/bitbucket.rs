@@ -22,6 +22,7 @@ pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
 }
 
 pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, String> {
+    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
     let url = format!(
         "https://api.bitbucket.org/2.0/repositories/{}/{}/pullrequests?state=OPEN",
         owner, repo
@@ -42,6 +43,7 @@ pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, S
 }
 
 pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData) -> Result<PR, String> {
+    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
     let url = format!(
         "https://api.bitbucket.org/2.0/repositories/{}/{}/pullrequests",
         owner, repo
@@ -68,6 +70,8 @@ pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData
 }
 
 pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
+    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
+    let sha = super::path_segment(sha)?;
     let url = format!(
         "https://api.bitbucket.org/2.0/repositories/{}/{}/commit/{}/statuses",
         owner, repo, sha

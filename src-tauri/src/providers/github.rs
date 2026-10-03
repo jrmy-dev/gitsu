@@ -24,6 +24,7 @@ pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
 }
 
 pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, String> {
+    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
     let client = super::http_client();
     let url = format!(
         "https://api.github.com/repos/{}/{}/pulls?state=open&per_page=50",
@@ -45,6 +46,7 @@ pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, S
 }
 
 pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData) -> Result<PR, String> {
+    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
     let client = super::http_client();
     let url = format!("https://api.github.com/repos/{}/{}/pulls", owner, repo);
     let body = serde_json::json!({
@@ -71,6 +73,8 @@ pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData
 }
 
 pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
+    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
+    let sha = super::path_segment(sha)?;
     let client = super::http_client();
     let url = format!(
         "https://api.github.com/repos/{}/{}/commits/{}/status",

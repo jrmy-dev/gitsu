@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use crate::git::types::{GitError, GitResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -16,28 +16,44 @@ fn profiles_path() -> GitResult<PathBuf> {
 }
 
 pub fn get_profiles() -> GitResult<Vec<GitProfile>> {
-    let path = profiles_path()?;
+    read_profiles(&profiles_path()?)
+}
+
+fn read_profiles(path: &Path) -> GitResult<Vec<GitProfile>> {
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let content = std::fs::read_to_string(&path).map_err(GitError::Io)?;
+    let content = std::fs::read_to_string(path).map_err(GitError::Io)?;
     serde_json::from_str(&content).map_err(|e| GitError::Git(e.to_string()))
 }
 
+/// Read-modify-write under the per-file lock so concurrent saves never drop a profile.
+fn update_profiles(f: impl FnOnce(&mut Vec<GitProfile>)) -> GitResult<()> {
+    update_profiles_at(&profiles_path()?, f)
+}
+
+fn update_profiles_at(path: &Path, f: impl FnOnce(&mut Vec<GitProfile>)) -> GitResult<()> {
+    let lock = crate::settings_manager::file_lock(path);
+    let _guard = crate::util::lock(&lock);
+    let mut profiles = read_profiles(path)?;
+    f(&mut profiles);
+    let content = serde_json::to_string_pretty(&profiles)
+        .map_err(|e| GitError::Git(e.to_string()))?;
+    crate::settings_manager::write_atomic_locked(path, &content).map_err(GitError::Git)
+}
+
 pub fn save_profile(profile: GitProfile) -> GitResult<()> {
-    let mut profiles = get_profiles()?;
-    if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
-        *existing = profile;
-    } else {
-        profiles.push(profile);
-    }
-    write_profiles(&profiles)
+    update_profiles(|profiles| {
+        if let Some(existing) = profiles.iter_mut().find(|p| p.id == profile.id) {
+            *existing = profile;
+        } else {
+            profiles.push(profile);
+        }
+    })
 }
 
 pub fn delete_profile(id: &str) -> GitResult<()> {
-    let mut profiles = get_profiles()?;
-    profiles.retain(|p| p.id != id);
-    write_profiles(&profiles)
+    update_profiles(|profiles| profiles.retain(|p| p.id != id))
 }
 
 pub fn apply_profile(repo_path: &str, profile_id: &str) -> GitResult<()> {
@@ -68,9 +84,34 @@ fn run_git_config(repo_path: &str, key: &str, value: &str) -> GitResult<()> {
         .map_err(GitError::Git)
 }
 
-fn write_profiles(profiles: &[GitProfile]) -> GitResult<()> {
-    let path = profiles_path()?;
-    let content = serde_json::to_string_pretty(profiles)
-        .map_err(|e| GitError::Git(e.to_string()))?;
-    crate::settings_manager::write_atomic(&path, &content).map_err(GitError::Git)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_saves_keep_every_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    update_profiles_at(&path, |profiles| {
+                        profiles.push(GitProfile {
+                            id: i.to_string(),
+                            name: format!("n{i}"),
+                            email: format!("{i}@x"),
+                            sign_with_gpg: false,
+                            gpg_key_id: None,
+                        })
+                    })
+                    .unwrap();
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(read_profiles(&path).unwrap().len(), 16);
+    }
 }

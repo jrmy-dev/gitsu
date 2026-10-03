@@ -1,5 +1,7 @@
 use crate::settings::Settings;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub struct SettingsManager;
 
@@ -18,14 +20,40 @@ pub fn config_file(name: &str) -> Result<PathBuf, String> {
     Ok(config_dir()?.join(name))
 }
 
+static FILE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+
+/// Process-wide lock for one config file. Hold it across a read-modify-write cycle and save
+/// with `write_atomic_locked`, so concurrent commands never drop each other's changes.
+pub fn file_lock(path: &Path) -> Arc<Mutex<()>> {
+    let locks = FILE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    crate::util::lock(locks).entry(path.to_path_buf()).or_default().clone()
+}
+
 /// Writes through a temp file + rename so a crash mid-write never leaves truncated JSON.
 pub fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
+    let lock = file_lock(path);
+    let _guard = crate::util::lock(&lock);
+    write_atomic_locked(path, content)
+}
+
+/// `write_atomic` for callers already holding `file_lock(path)` (std mutexes are not reentrant).
+pub fn write_atomic_locked(path: &Path, content: &str) -> Result<(), String> {
+    use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, content).map_err(|e| format!("Cannot write {}: {}", tmp.display(), e))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
+    // Unique name: two writers never share (and truncate) the same temp file.
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = path.with_file_name(format!("{}.{}.tmp", file_name, uuid::Uuid::new_v4().simple()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(content.as_bytes())?;
+        // Data must be on disk before the rename publishes it, or a power loss can leave an empty file.
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    result.map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Cannot write {}: {}", path.display(), e)
     })
@@ -129,5 +157,53 @@ mod tests {
         write_atomic(&p, "one").unwrap();
         write_atomic(&p, "two").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "two");
+        // No temp files left behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn concurrent_writers_never_corrupt_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("x.json");
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..20 {
+                        write_atomic(&p, &format!("{{\"writer\":{}}}", i)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        assert!(v["writer"].is_u64());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn file_lock_serializes_read_modify_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("counter.json");
+        write_atomic(&p, "0").unwrap();
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10 {
+                        let lock = file_lock(&p);
+                        let _g = crate::util::lock(&lock);
+                        let n: u32 = std::fs::read_to_string(&p).unwrap().parse().unwrap();
+                        write_atomic_locked(&p, &(n + 1).to_string()).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "80");
     }
 }

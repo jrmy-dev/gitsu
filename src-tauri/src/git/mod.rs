@@ -5,6 +5,7 @@ pub mod cache;
 pub mod conflicts;
 pub mod engine;
 pub mod layout;
+pub mod network;
 pub mod profiles;
 pub mod rebase;
 pub mod signing;

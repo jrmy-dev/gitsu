@@ -22,7 +22,8 @@ pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
 }
 
 pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, String> {
-    let encoded = format!("{}/{}", owner, repo).replace('/', "%2F");
+    // The project is addressed by its full path as a single escaped segment ("group%2Fsub%2Frepo").
+    let encoded = super::path_segment(&format!("{}/{}", owner, repo))?;
     let url = format!(
         "https://gitlab.com/api/v4/projects/{}/merge_requests?state=opened&per_page=50",
         encoded
@@ -42,7 +43,8 @@ pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, S
 }
 
 pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData) -> Result<PR, String> {
-    let encoded = format!("{}/{}", owner, repo).replace('/', "%2F");
+    // The project is addressed by its full path as a single escaped segment ("group%2Fsub%2Frepo").
+    let encoded = super::path_segment(&format!("{}/{}", owner, repo))?;
     let url = format!("https://gitlab.com/api/v4/projects/{}/merge_requests", encoded);
     let body = serde_json::json!({
         "title": data.title,
@@ -66,8 +68,13 @@ pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData
 }
 
 pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
-    let encoded = format!("{}/{}", owner, repo).replace('/', "%2F");
-    let url = format!("https://gitlab.com/api/v4/projects/{}/statuses/{}", encoded, sha);
+    // The project is addressed by its full path as a single escaped segment ("group%2Fsub%2Frepo").
+    let encoded = super::path_segment(&format!("{}/{}", owner, repo))?;
+    let url = format!(
+        "https://gitlab.com/api/v4/projects/{}/statuses/{}",
+        encoded,
+        super::path_segment(sha)?
+    );
     let client = super::http_client();
     let resp = client
         .get(&url)

@@ -66,11 +66,13 @@ pub fn changelog_prompt(commits: &[String]) -> (String, String) {
     let system = "You are a technical writer creating changelog entries. \
                   Reply with ONLY the markdown, no preamble.".to_string();
 
+    // Full messages of a long range can be huge: keep the prompt within a sane token budget.
+    let joined = commits.join("\n");
     let user = format!(
         "Generate a changelog entry from these commits.\n{}\n\n\
          Format with sections ### Features / ### Bug Fixes / ### Other — skip empty sections. \
          Past tense. Bullet points.",
-        commits.join("\n")
+        truncate_str(&joined, 8000)
     );
 
     (system, user)
@@ -105,6 +107,14 @@ mod tests {
         assert!(user.len() < 6100);
         let (_, user) = pr_summary_prompt(&["c".to_string()], &diff);
         assert!(user.len() < 4300);
+    }
+
+    #[test]
+    fn test_changelog_prompt_truncates_long_ranges() {
+        let commits: Vec<String> = (0..2000).map(|i| format!("feat: change number {i} with é")).collect();
+        let (_, user) = changelog_prompt(&commits);
+        assert!(user.len() < 8300, "{}", user.len());
+        assert!(user.contains("change number 0 "));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use crate::error::{clean_error_message, user_error};
 use crate::git::GitEngine;
-use crate::repo_manager::{compute_repo_status, ManagedRepo, RepoManager};
+use crate::repo_manager::{check_repo, ManagedRepo, PersistJob, RepoManager};
 use crate::util::lock;
 use crate::AppState;
 
@@ -17,6 +17,13 @@ where
         .map_err(|e| clean_error_message(&e))
 }
 
+/// Writes the open-repos list on the blocking pool, after the manager lock was released.
+async fn persist(job: Option<PersistJob>) {
+    if let Some(job) = job {
+        let _ = tauri::async_runtime::spawn_blocking(move || job.run()).await;
+    }
+}
+
 /// Looks up a repository path, holding the manager lock only for the lookup.
 pub fn repo_path_of(state: &tauri::State<'_, AppState>, repo_id: &str) -> Result<String, String> {
     lock(&state.repo_manager).repo_path(repo_id)
@@ -28,7 +35,9 @@ pub async fn cmd_register_repo(
     path: String,
 ) -> Result<ManagedRepo, String> {
     let probed = blocking(move || RepoManager::probe(&path)).await?;
-    Ok(lock(&state.repo_manager).insert(probed))
+    let (repo, job) = lock(&state.repo_manager).insert(probed);
+    persist(job).await;
+    Ok(repo)
 }
 
 #[tauri::command]
@@ -36,7 +45,9 @@ pub async fn cmd_close_repo(
     state: tauri::State<'_, AppState>,
     repo_id: String,
 ) -> Result<(), String> {
-    lock(&state.repo_manager).close_repo(&repo_id)
+    let job = lock(&state.repo_manager).close_repo(&repo_id)?;
+    persist(job).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -58,7 +69,9 @@ pub async fn cmd_set_active_repo(
     state: tauri::State<'_, AppState>,
     repo_id: String,
 ) -> Result<(), String> {
-    lock(&state.repo_manager).set_active_repo(&repo_id)
+    let job = lock(&state.repo_manager).set_active_repo(&repo_id)?;
+    persist(job).await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -67,8 +80,8 @@ pub async fn cmd_refresh_repo_status(
     repo_id: String,
 ) -> Result<ManagedRepo, String> {
     let path = repo_path_of(&state, &repo_id)?;
-    let status = blocking(move || Ok(compute_repo_status(&path))).await?;
-    lock(&state.repo_manager).apply_status(&repo_id, status)
+    let status = blocking(move || Ok(check_repo(&path))).await?;
+    lock(&state.repo_manager).apply_check(&repo_id, status)
 }
 
 #[tauri::command]
@@ -139,7 +152,9 @@ pub async fn cmd_clone(
         RepoManager::probe(&dest_str)
     })
     .await?;
-    Ok(lock(&state.repo_manager).insert(probed))
+    let (repo, job) = lock(&state.repo_manager).insert(probed);
+    persist(job).await;
+    Ok(repo)
 }
 
 #[cfg(test)]

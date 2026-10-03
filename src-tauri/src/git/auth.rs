@@ -103,7 +103,7 @@ fn auth_failed(url: &str) -> git2::Error {
     git2::Error::from_str(&format!(
         "Authentication failed for {}. Configure an SSH key or agent, a git credential helper, \
          or add a personal access token in Settings.",
-        url
+        crate::util::redact_url_credentials(url)
     ))
 }
 
@@ -117,23 +117,68 @@ fn ssh_key_paths(name: &str) -> Option<(PathBuf, Option<PathBuf>)> {
     Some((private, public.exists().then_some(public)))
 }
 
+/// Keyring service and token username for a URL on a hosted provider. Tokens are only ever
+/// offered over HTTPS to the exact provider host: substring matches would leak them to look-alike
+/// hosts (`git.attacker.io/github-tools/x.git`), and SSH / scp-style URLs never use tokens.
+fn provider_for_url(url: &str) -> Option<(&'static str, &'static str)> {
+    let parsed = url::Url::parse(url).ok()?;
+    if parsed.scheme() != "https" || parsed.port().is_some() {
+        return None;
+    }
+    match parsed.host_str()?.to_ascii_lowercase().as_str() {
+        "github.com" => Some(("gitsu-github", "x-access-token")),
+        "gitlab.com" => Some(("gitsu-gitlab", "oauth2")),
+        "bitbucket.org" => Some(("gitsu-bitbucket", "x-token-auth")),
+        _ => None,
+    }
+}
+
 /// Personal access token stored by the provider settings (see providers/mod.rs),
 /// with the username each host expects for token authentication.
 fn provider_token(url: &str, username: Option<&str>) -> Option<(String, String)> {
-    let host = url.to_ascii_lowercase();
-    let (service, default_user) = if host.contains("github") {
-        ("gitsu-github", "x-access-token")
-    } else if host.contains("gitlab") {
-        ("gitsu-gitlab", "oauth2")
-    } else if host.contains("bitbucket") {
-        ("gitsu-bitbucket", "x-token-auth")
-    } else {
-        return None;
-    };
+    let (service, default_user) = provider_for_url(url)?;
     let token = keyring::Entry::new(service, "pat").ok()?.get_password().ok()?;
     if token.is_empty() {
         return None;
     }
     let user = username.filter(|u| !u.is_empty()).unwrap_or(default_user);
     Some((user.to_string(), token))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokens_only_for_exact_https_provider_hosts() {
+        assert_eq!(provider_for_url("https://github.com/o/r.git").map(|p| p.0), Some("gitsu-github"));
+        assert_eq!(provider_for_url("https://GitHub.com/o/r").map(|p| p.0), Some("gitsu-github"));
+        assert_eq!(provider_for_url("https://user@gitlab.com/o/r.git").map(|p| p.0), Some("gitsu-gitlab"));
+        assert_eq!(provider_for_url("https://bitbucket.org/o/r.git").map(|p| p.0), Some("gitsu-bitbucket"));
+
+        for url in [
+            "https://git.attacker.io/github-tools/x.git",
+            "https://github.com.attacker.io/o/r.git",
+            "https://attacker.io/github.com/o/r.git",
+            "https://notgithub.com/o/r.git",
+            "https://api.github.com.evil/o/r",
+            "https://gitlab.example.com/o/r.git",
+            "https://github.com:8443/o/r.git",
+            "http://github.com/o/r.git",
+            "ssh://git@github.com/o/r.git",
+            "git@github.com:o/r.git",
+            "git://github.com/o/r.git",
+            "file:///github.com/o/r",
+            "not a url",
+        ] {
+            assert!(provider_for_url(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn auth_error_hides_credentials() {
+        let msg = auth_failed("https://user:secret@github.com/o/r.git").message().to_string();
+        assert!(!msg.contains("secret"), "{msg}");
+        assert!(msg.contains("https://github.com/o/r.git"), "{msg}");
+    }
 }

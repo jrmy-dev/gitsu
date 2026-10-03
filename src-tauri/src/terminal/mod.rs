@@ -3,22 +3,32 @@ use portable_pty::{native_pty_system, ChildKiller, CommandBuilder, MasterPty, Pt
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
+
+/// Open terminals are real processes: cap them so a buggy or hostile caller cannot fork-bomb.
+const MAX_SESSIONS: usize = 16;
+/// Pending input chunks per session. Bounded so a shell that stops reading cannot grow memory
+/// forever; IPC calls fail fast instead of blocking an async worker.
+const INPUT_QUEUE: usize = 1024;
 
 pub struct TerminalSession {
     #[allow(dead_code)] pub id: String,
     #[allow(dead_code)] pub cwd: String,
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// Feeds the session's writer thread: a PTY write can block (shell not reading).
+    input: SyncSender<Vec<u8>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
 }
 
 impl TerminalSession {
     pub fn write_input(&self, input: &str) -> Result<(), String> {
-        let mut w = lock(&self.writer);
-        w.write_all(input.as_bytes()).map_err(|e| e.to_string())?;
-        w.flush().map_err(|e| e.to_string())
+        match self.input.try_send(input.as_bytes().to_vec()) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err("Terminal is not accepting input".to_string()),
+            Err(TrySendError::Disconnected(_)) => Err("Terminal session has ended".to_string()),
+        }
     }
 
     pub fn resize(&self, rows: u16, cols: u16) -> Result<(), String> {
@@ -37,6 +47,7 @@ impl TerminalSession {
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<TerminalSession>>>>;
 
+#[derive(Clone)]
 pub struct TerminalManager {
     sessions: Sessions,
 }
@@ -76,6 +87,16 @@ fn default_shell() -> String {
     }
 }
 
+/// Session id proposed by the frontend (so it can subscribe to events before the shell starts):
+/// must be a hyphenated UUID, which also keeps it safe inside event names.
+fn validate_session_id(id: &str) -> Result<(), String> {
+    if id.len() == 36 && uuid::Uuid::parse_str(id).is_ok() {
+        Ok(())
+    } else {
+        Err("Invalid terminal session id".to_string())
+    }
+}
+
 /// Moves the longest valid UTF-8 prefix out of `pending` as a String. An incomplete sequence at
 /// the end is kept for the next read; genuinely invalid bytes become U+FFFD.
 pub fn drain_utf8(pending: &mut Vec<u8>) -> String {
@@ -110,15 +131,35 @@ impl TerminalManager {
         TerminalManager { sessions: Arc::new(Mutex::new(HashMap::new())) }
     }
 
-    /// Spawns a shell in `cwd`. Emits `terminal-data-{id}` (String chunks) and, when the shell
+    /// Fails when `id` is taken or too many terminals are open.
+    fn check_can_add(sessions: &HashMap<String, Arc<TerminalSession>>, id: &str) -> Result<(), String> {
+        if sessions.contains_key(id) {
+            return Err("Terminal session id already in use".to_string());
+        }
+        if sessions.len() >= MAX_SESSIONS {
+            return Err(format!("Too many open terminals (max {})", MAX_SESSIONS));
+        }
+        Ok(())
+    }
+
+    /// Spawns a shell in `cwd` and returns its session id: `proposed_id` when given (validated),
+    /// otherwise a new UUID. Emits `terminal-data-{id}` (String chunks) and, when the shell
     /// exits, `terminal-exit-{id}` (exit code as u32).
     pub fn create_session(
         &self,
-        id: String,
+        proposed_id: Option<String>,
         cwd: String,
         shell: Option<String>,
         app: tauri::AppHandle,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
+        let id = match proposed_id {
+            Some(id) => {
+                validate_session_id(&id)?;
+                id
+            }
+            None => uuid::Uuid::new_v4().to_string(),
+        };
+        Self::check_can_add(&lock(&self.sessions), &id)?;
         if !Path::new(&cwd).is_dir() {
             return Err(format!("Working directory does not exist: {}", cwd));
         }
@@ -139,18 +180,45 @@ impl TerminalManager {
         // Release our copy of the slave so the reader sees EOF once the shell exits.
         drop(pair.slave);
 
-        let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
-        let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
-        let killer = child.clone_killer();
+        let mut killer = child.clone_killer();
+        let pipes = pair
+            .master
+            .take_writer()
+            .and_then(|w| pair.master.try_clone_reader().map(|r| (w, r)));
+        let (mut writer, mut reader) = match pipes {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = killer.kill();
+                return Err(e.to_string());
+            }
+        };
 
+        let (input, input_rx) = sync_channel::<Vec<u8>>(INPUT_QUEUE);
         let session = Arc::new(TerminalSession {
             id: id.clone(),
             cwd,
-            writer: Mutex::new(writer),
+            input,
             master: Mutex::new(pair.master),
             killer: Mutex::new(killer),
         });
-        lock(&self.sessions).insert(id.clone(), session);
+        {
+            // Re-check: another session may have been added while the shell was starting.
+            let mut sessions = lock(&self.sessions);
+            if let Err(e) = Self::check_can_add(&sessions, &id) {
+                session.kill();
+                return Err(e);
+            }
+            sessions.insert(id.clone(), session);
+        }
+
+        // Ends when the session is dropped (sender gone) or the PTY is closed (write error).
+        std::thread::spawn(move || {
+            for chunk in input_rx {
+                if writer.write_all(&chunk).and_then(|_| writer.flush()).is_err() {
+                    break;
+                }
+            }
+        });
 
         let data_event = format!("terminal-data-{}", id);
         let app_reader = app.clone();
@@ -174,6 +242,7 @@ impl TerminalManager {
             }
         });
 
+        let id_out = id.clone();
         let sessions = self.sessions.clone();
         std::thread::spawn(move || {
             let code = child.wait().map(|s| s.exit_code()).unwrap_or(1);
@@ -182,7 +251,7 @@ impl TerminalManager {
             let _ = app.emit(&format!("terminal-exit-{}", id), code);
         });
 
-        Ok(())
+        Ok(id_out)
     }
 
     fn get(&self, id: &str) -> Result<Arc<TerminalSession>, String> {
@@ -207,11 +276,28 @@ impl TerminalManager {
         }
         Ok(())
     }
+
+    /// Kills every shell; called when the app exits so no orphaned processes survive it.
+    pub fn close_all(&self) {
+        let sessions: Vec<_> = lock(&self.sessions).drain().map(|(_, s)| s).collect();
+        for session in sessions {
+            session.kill();
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::drain_utf8;
+    use super::{drain_utf8, validate_session_id};
+
+    #[test]
+    fn session_ids_must_be_uuids() {
+        assert!(validate_session_id("1b4e28ba-2fa1-11d2-883f-0016d3cca427").is_ok());
+        assert!(validate_session_id(&uuid::Uuid::new_v4().to_string()).is_ok());
+        for bad in ["", "abc", "1b4e28ba2fa111d2883f0016d3cca427", "../../x", "1b4e28ba-2fa1-11d2-883f-0016d3cca42*"] {
+            assert!(validate_session_id(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn utf8_split_across_reads_is_reassembled() {

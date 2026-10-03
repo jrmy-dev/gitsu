@@ -24,7 +24,8 @@ pub struct AppState {
     pub terminal_manager: TerminalManager,
 }
 
-/// Restored tabs start without status; fill it in off the main thread so startup stays fast.
+/// Restored tabs start unchecked; validate them and fill in status off the main thread so
+/// startup never waits on a slow or unplugged drive. Unavailable folders are flagged `missing`.
 fn refresh_restored_repos(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
@@ -34,14 +35,25 @@ fn refresh_restored_repos(app: tauri::AppHandle) {
             .map(|r| (r.id, r.path))
             .collect();
         for (id, path) in repos {
-            let status = repo_manager::compute_repo_status(&path);
-            let _ = util::lock(&state.repo_manager).apply_status(&id, status);
+            let status = repo_manager::check_repo(&path);
+            let _ = util::lock(&state.repo_manager).apply_check(&id, status);
         }
     });
 }
 
+/// Bounded network waits: without them a dead server or stalled connection keeps a
+/// fetch / push (and the repository's write lock) busy forever.
+fn configure_git_timeouts() {
+    // SAFETY: called once at startup, before any libgit2 network operation runs.
+    unsafe {
+        let _ = git2::opts::set_server_connect_timeout_in_milliseconds(20_000);
+        let _ = git2::opts::set_server_timeout_in_milliseconds(120_000);
+    }
+}
+
 fn main() {
     settings_manager::migrate_legacy_config();
+    configure_git_timeouts();
 
     let app_state = AppState {
         repo_manager: Mutex::new(RepoManager::load_default()),
@@ -75,12 +87,16 @@ fn main() {
             cmd_discard_changes,
             cmd_stage_hunk,
             cmd_stage_lines,
+            cmd_unstage_hunk,
+            cmd_unstage_lines,
             // Pilier 2 — Commit
             cmd_create_commit,
             // Pilier 2 — Remotes
             cmd_fetch,
             cmd_pull,
             cmd_push,
+            cmd_delete_remote_branch,
+            cmd_cancel_operation,
             // Pilier 2 — Branches
             cmd_create_branch,
             cmd_delete_branch,
@@ -101,6 +117,8 @@ fn main() {
             cmd_create_tag,
             cmd_delete_tag,
             cmd_push_tags,
+            cmd_push_tag,
+            cmd_delete_remote_tag,
             // Pilier 2 — Diff & content
             cmd_get_commit_hunks,
             cmd_get_diff,
@@ -109,6 +127,7 @@ fn main() {
             // Pilier 2 — Reflog
             cmd_get_reflog,
             cmd_undo_last_operation,
+            cmd_describe_undo,
             // Pilier 3 — Conflicts
             cmd_get_conflicts,
             cmd_get_conflict_details,
@@ -118,6 +137,7 @@ fn main() {
             cmd_abort_merge,
             cmd_continue_rebase,
             cmd_abort_rebase,
+            cmd_skip_rebase_step,
             cmd_is_in_merge_state,
             cmd_get_merge_head,
             // Pilier 3 — Git Profiles
@@ -195,6 +215,12 @@ fn main() {
             cmd_get_blame,
             cmd_semantic_search,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Gitsu");
+        .build(tauri::generate_context!())
+        .expect("error while building Gitsu")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
+                // Shells must not outlive the app.
+                app.state::<AppState>().terminal_manager.close_all();
+            }
+        });
 }

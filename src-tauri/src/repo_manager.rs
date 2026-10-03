@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -10,21 +11,63 @@ pub struct ManagedRepo {
     pub branch: String,
     pub is_dirty: bool,
     pub staged_count: u32,
+    /// Tracked files with unstaged changes (conflicted files are counted separately).
     pub unstaged_count: u32,
+    /// Untracked files (not ignored), counted file by file like the staging panel lists them.
+    #[serde(default)]
+    pub untracked_count: u32,
+    /// Files with unresolved conflicts.
+    #[serde(default)]
+    pub conflicted_count: u32,
     pub ahead: u64,
     pub behind: u64,
     pub last_fetch: Option<u64>,
     pub opened_at: u64,
     pub last_accessed_at: u64,
+    /// The folder was unavailable (deleted, unmounted drive, no longer a repository) at the
+    /// last check. The tab is kept so it comes back once the folder does.
+    #[serde(default)]
+    pub missing: bool,
+    /// `path_key` of `path`, computed once off-lock so lookups never touch the disk.
+    #[serde(skip)]
+    key: String,
 }
 
 /// Open tabs, in display order. Wrapped in a `Mutex` by `AppState`: callers must only hold
-/// that lock for bookkeeping — anything touching git (`probe`, `compute_repo_status`) runs
-/// without it.
+/// that lock for bookkeeping. No method does disk I/O: git work (`probe`, `check_repo`) runs
+/// before taking the lock and persistence (`PersistJob::run`) after releasing it.
 pub struct RepoManager {
     repos: Vec<ManagedRepo>,
     active_repo_id: Option<String>,
-    store_path: Option<PathBuf>,
+    store: Option<Arc<Store>>,
+    revision: u64,
+}
+
+struct Store {
+    path: PathBuf,
+    /// Revision last written, so a slow older snapshot never overwrites a newer one.
+    written: Mutex<u64>,
+}
+
+/// Snapshot of the open-repos list to write once the manager lock is released.
+#[must_use = "run the job after releasing the RepoManager lock"]
+pub struct PersistJob {
+    store: Arc<Store>,
+    revision: u64,
+    json: String,
+}
+
+impl PersistJob {
+    pub fn run(self) {
+        let mut written = crate::util::lock(&self.store.written);
+        if self.revision <= *written {
+            return;
+        }
+        match crate::settings_manager::write_atomic(&self.store.path, &self.json) {
+            Ok(()) => *written = self.revision,
+            Err(e) => tracing::warn!("Failed to persist open repositories: {}", e),
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -49,6 +92,8 @@ pub struct RepoStatus {
     pub is_dirty: bool,
     pub staged_count: u32,
     pub unstaged_count: u32,
+    pub untracked_count: u32,
+    pub conflicted_count: u32,
     pub ahead: u64,
     pub behind: u64,
     pub last_fetch: Option<u64>,
@@ -94,11 +139,20 @@ pub fn normalize_path(p: &str) -> String {
 }
 
 /// Comparison key: two paths pointing at the same folder yield the same key
-/// (case-insensitive and separator-insensitive on Windows).
+/// (case-insensitive and separator-insensitive on Windows). Resolves the path on disk.
 pub fn path_key(p: &str) -> String {
-    let s = normalize_path(p);
+    lexical_key(&normalize_path(p))
+}
+
+/// `path_key` for an already normalized path, without touching the disk.
+fn lexical_key(p: &str) -> String {
+    let mut s = strip_verbatim_prefix(p.trim());
     if cfg!(windows) {
-        s.replace('/', "\\").to_lowercase()
+        s = s.replace('/', "\\");
+    }
+    let s = trim_trailing_separators(&s).to_string();
+    if cfg!(windows) {
+        s.to_lowercase()
     } else {
         s
     }
@@ -158,21 +212,35 @@ fn common_dir(repo: &git2::Repository) -> PathBuf {
     }
 }
 
-/// Opens the repository and computes the tab badge info. Potentially slow on big repos:
-/// never call it while holding the `RepoManager` lock.
-pub fn compute_repo_status(path: &str) -> RepoStatus {
-    let repo = match git2::Repository::open(path) {
-        Ok(r) => r,
-        Err(_) => return RepoStatus { branch: "HEAD".to_string(), ..Default::default() },
-    };
+/// Opens the repository and computes the tab badge info, or None when the folder is gone or
+/// no longer a repository. Potentially slow on big repos: never call it while holding the
+/// `RepoManager` lock.
+pub fn check_repo(path: &str) -> Option<RepoStatus> {
+    if !Path::new(path).is_dir() {
+        return None;
+    }
+    git2::Repository::open(path).ok().map(|repo| status_of(&repo))
+}
+
+fn status_of(repo: &git2::Repository) -> RepoStatus {
 
     let mut staged = 0u32;
     let mut unstaged = 0u32;
+    let mut untracked = 0u32;
+    let mut conflicted = 0u32;
+    // Same options as the staging panel (GitEngine::get_status) so the counts match it.
     let mut opts = git2::StatusOptions::new();
-    opts.include_untracked(false).include_ignored(false);
+    opts.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);
     if let Ok(statuses) = repo.statuses(Some(&mut opts)) {
         for entry in statuses.iter() {
             let s = entry.status();
+            if s.is_conflicted() {
+                conflicted += 1;
+                continue;
+            }
+            if s.is_wt_new() {
+                untracked += 1;
+            }
             if s.intersects(
                 git2::Status::INDEX_NEW
                     | git2::Status::INDEX_MODIFIED
@@ -186,28 +254,29 @@ pub fn compute_repo_status(path: &str) -> RepoStatus {
                 git2::Status::WT_MODIFIED
                     | git2::Status::WT_DELETED
                     | git2::Status::WT_RENAMED
-                    | git2::Status::WT_TYPECHANGE
-                    | git2::Status::CONFLICTED,
+                    | git2::Status::WT_TYPECHANGE,
             ) {
                 unstaged += 1;
             }
         }
     }
 
-    let (ahead, behind) = ahead_behind(&repo);
+    let (ahead, behind) = ahead_behind(repo);
 
     // FETCH_HEAD lives in the common dir, which differs from `.git` for linked worktrees.
-    let last_fetch = std::fs::metadata(common_dir(&repo).join("FETCH_HEAD"))
+    let last_fetch = std::fs::metadata(common_dir(repo).join("FETCH_HEAD"))
         .ok()
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs());
 
     RepoStatus {
-        branch: head_branch_name(&repo),
-        is_dirty: staged > 0 || unstaged > 0,
+        branch: head_branch_name(repo),
+        is_dirty: staged > 0 || unstaged > 0 || untracked > 0 || conflicted > 0,
         staged_count: staged,
         unstaged_count: unstaged,
+        untracked_count: untracked,
+        conflicted_count: conflicted,
         ahead,
         behind,
         last_fetch,
@@ -219,6 +288,8 @@ fn apply_status_to(repo: &mut ManagedRepo, status: RepoStatus) {
     repo.is_dirty = status.is_dirty;
     repo.staged_count = status.staged_count;
     repo.unstaged_count = status.unstaged_count;
+    repo.untracked_count = status.untracked_count;
+    repo.conflicted_count = status.conflicted_count;
     repo.ahead = status.ahead;
     repo.behind = status.behind;
     repo.last_fetch = status.last_fetch;
@@ -251,7 +322,7 @@ fn repo_name(path: &str) -> String {
 impl RepoManager {
     /// In-memory manager without persistence.
     pub fn new() -> Self {
-        RepoManager { repos: Vec::new(), active_repo_id: None, store_path: None }
+        RepoManager { repos: Vec::new(), active_repo_id: None, store: None, revision: 0 }
     }
 
     /// Manager persisted to `<app config dir>/open_repos.json`.
@@ -262,19 +333,28 @@ impl RepoManager {
         }
     }
 
-    /// Restores the open repositories saved at `store_path`, dropping ones that no longer
-    /// exist. Status fields are left empty; fill them with `compute_repo_status` off-lock.
+    /// Restores the open repositories saved at `store_path` without checking them: startup
+    /// must not wait on slow or unplugged drives. Run `check_repo` per entry off-lock and
+    /// hand the result to `apply_check`, which flags unavailable folders as `missing`.
     pub fn with_store(store_path: PathBuf) -> Self {
         let persisted: PersistedState = std::fs::read_to_string(&store_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
 
-        let mut manager = RepoManager { repos: Vec::new(), active_repo_id: None, store_path: Some(store_path) };
+        let mut manager = RepoManager {
+            repos: Vec::new(),
+            active_repo_id: None,
+            store: Some(Arc::new(Store { path: store_path, written: Mutex::new(0) })),
+            revision: 0,
+        };
         for entry in persisted.repos {
-            let Ok((repo, path)) = resolve_workdir(&entry.path) else { continue };
-            let key = path_key(&path);
-            if manager.repos.iter().any(|r| path_key(&r.path) == key) {
+            let path = entry.path.trim().to_string();
+            if path.is_empty() {
+                continue;
+            }
+            let key = lexical_key(&path);
+            if manager.repos.iter().any(|r| r.key == key) {
                 continue;
             }
             let id = if entry.id.is_empty() { Uuid::new_v4().to_string() } else { entry.id };
@@ -282,16 +362,20 @@ impl RepoManager {
             manager.repos.push(ManagedRepo {
                 id,
                 name: repo_name(&path),
-                branch: head_branch_name(&repo),
+                branch: String::new(),
                 path,
                 is_dirty: false,
                 staged_count: 0,
                 unstaged_count: 0,
+                untracked_count: 0,
+                conflicted_count: 0,
                 ahead: 0,
                 behind: 0,
                 last_fetch: None,
                 opened_at,
                 last_accessed_at: opened_at,
+                missing: false,
+                key,
             });
         }
         manager.active_repo_id = persisted
@@ -301,8 +385,10 @@ impl RepoManager {
         manager
     }
 
-    fn persist(&self) {
-        let Some(path) = &self.store_path else { return };
+    /// Records a change and returns the snapshot to write after releasing the lock.
+    fn changed(&mut self) -> Option<PersistJob> {
+        self.revision += 1;
+        let store = self.store.clone()?;
         let state = PersistedState {
             repos: self
                 .repos
@@ -311,41 +397,41 @@ impl RepoManager {
                 .collect(),
             active_id: self.active_repo_id.clone(),
         };
-        let result = serde_json::to_string_pretty(&state)
-            .map_err(|e| e.to_string())
-            .and_then(|json| crate::settings_manager::write_atomic(path, &json));
-        if let Err(e) = result {
-            tracing::warn!("Failed to persist open repositories: {}", e);
-        }
+        let json = serde_json::to_string_pretty(&state).ok()?;
+        Some(PersistJob { store, revision: self.revision, json })
     }
 
     /// Validates the repository and computes its status. Does git work: call it without
     /// holding the manager lock, then hand the result to `insert`.
     pub fn probe(path: &str) -> Result<ManagedRepo, String> {
-        let (_repo, workdir) = resolve_workdir(path)?;
+        let (repo, workdir) = resolve_workdir(path)?;
+        let status = status_of(&repo);
         let mut managed = ManagedRepo {
             id: Uuid::new_v4().to_string(),
             name: repo_name(&workdir),
-            path: workdir.clone(),
+            key: lexical_key(&workdir),
+            path: workdir,
             branch: String::new(),
             is_dirty: false,
             staged_count: 0,
             unstaged_count: 0,
+            untracked_count: 0,
+            conflicted_count: 0,
             ahead: 0,
             behind: 0,
             last_fetch: None,
             opened_at: now(),
             last_accessed_at: now(),
+            missing: false,
         };
-        apply_status_to(&mut managed, compute_repo_status(&workdir));
+        apply_status_to(&mut managed, status);
         Ok(managed)
     }
 
     /// Registers a probed repository (or refreshes the existing tab for the same folder)
     /// and makes it active.
-    pub fn insert(&mut self, probed: ManagedRepo) -> ManagedRepo {
-        let key = path_key(&probed.path);
-        let result = if let Some(existing) = self.repos.iter_mut().find(|r| path_key(&r.path) == key) {
+    pub fn insert(&mut self, probed: ManagedRepo) -> (ManagedRepo, Option<PersistJob>) {
+        let result = if let Some(existing) = self.repos.iter_mut().find(|r| r.key == probed.key) {
             let opened_at = existing.opened_at;
             let id = existing.id.clone();
             *existing = ManagedRepo { id, opened_at, ..probed };
@@ -355,18 +441,21 @@ impl RepoManager {
             probed
         };
         self.active_repo_id = Some(result.id.clone());
-        self.persist();
-        result
+        (result, self.changed())
     }
 
     /// Convenience for callers that do not hold an outer lock (tests).
     #[allow(dead_code)]
     pub fn open_repo(&mut self, path: String) -> Result<ManagedRepo, String> {
         let probed = Self::probe(&path)?;
-        Ok(self.insert(probed))
+        let (repo, job) = self.insert(probed);
+        if let Some(job) = job {
+            job.run();
+        }
+        Ok(repo)
     }
 
-    pub fn close_repo(&mut self, repo_id: &str) -> Result<(), String> {
+    pub fn close_repo(&mut self, repo_id: &str) -> Result<Option<PersistJob>, String> {
         let idx = self
             .repos
             .iter()
@@ -378,8 +467,7 @@ impl RepoManager {
             let next = idx.min(self.repos.len().saturating_sub(1));
             self.active_repo_id = self.repos.get(next).map(|r| r.id.clone());
         }
-        self.persist();
-        Ok(())
+        Ok(self.changed())
     }
 
     pub fn list_repos(&self) -> Vec<ManagedRepo> {
@@ -407,13 +495,13 @@ impl RepoManager {
         self.get_repo(&id)
     }
 
-    pub fn set_active_repo(&mut self, repo_id: &str) -> Result<(), String> {
+    pub fn set_active_repo(&mut self, repo_id: &str) -> Result<Option<PersistJob>, String> {
         self.get_repo(repo_id)?;
-        if self.active_repo_id.as_deref() != Some(repo_id) {
-            self.active_repo_id = Some(repo_id.to_string());
-            self.persist();
+        if self.active_repo_id.as_deref() == Some(repo_id) {
+            return Ok(None);
         }
-        Ok(())
+        self.active_repo_id = Some(repo_id.to_string());
+        Ok(self.changed())
     }
 
     #[allow(dead_code)]
@@ -421,13 +509,20 @@ impl RepoManager {
         self.active_repo_id.clone()
     }
 
-    pub fn apply_status(&mut self, repo_id: &str, status: RepoStatus) -> Result<ManagedRepo, String> {
+    /// Stores the result of `check_repo`: fresh status, or the `missing` flag when None.
+    pub fn apply_check(&mut self, repo_id: &str, status: Option<RepoStatus>) -> Result<ManagedRepo, String> {
         let repo = self
             .repos
             .iter_mut()
             .find(|r| r.id == repo_id)
             .ok_or_else(|| format!("Repository '{}' is not open", repo_id))?;
-        apply_status_to(repo, status);
+        match status {
+            Some(status) => {
+                repo.missing = false;
+                apply_status_to(repo, status);
+            }
+            None => repo.missing = true,
+        }
         repo.last_accessed_at = now();
         Ok(repo.clone())
     }
@@ -436,7 +531,7 @@ impl RepoManager {
     #[allow(dead_code)]
     pub fn refresh_repo_status(&mut self, repo_id: &str) -> Result<ManagedRepo, String> {
         let path = self.repo_path(repo_id)?;
-        self.apply_status(repo_id, compute_repo_status(&path))
+        self.apply_check(repo_id, check_repo(&path))
     }
 }
 
@@ -561,19 +656,91 @@ mod tests {
             let r1 = m.open_repo(p(&dir1)).unwrap();
             let r2 = m.open_repo(p(&dir2)).unwrap();
             let rg = m.open_repo(p(&gone)).unwrap();
-            m.set_active_repo(&r1.id).unwrap();
+            m.set_active_repo(&r1.id).unwrap().expect("active tab changed").run();
             (r1, r2, rg)
         };
         let gone_path = p(&gone);
         drop(gone);
         assert!(!Path::new(&gone_path).exists());
 
-        let restored = RepoManager::with_store(store.clone());
+        // Restoring does no I/O on the entries: the vanished repo is still listed.
+        let mut restored = RepoManager::with_store(store.clone());
         let ids: Vec<String> = restored.list_repos().into_iter().map(|r| r.id).collect();
-        assert_eq!(ids, vec![r1.id.clone(), r2.id.clone()]);
-        assert!(!ids.contains(&r_gone.id));
+        assert_eq!(ids, vec![r1.id.clone(), r2.id.clone(), r_gone.id.clone()]);
+        assert!(restored.list_repos().iter().all(|r| !r.missing));
         assert_eq!(restored.get_active_repo_id(), Some(r1.id.clone()));
         assert_eq!(restored.get_repo(&r2.id).unwrap().name, r2.name);
+
+        // Background validation flags it instead of dropping it.
+        for (id, path) in restored.list_repos().into_iter().map(|r| (r.id, r.path)) {
+            restored.apply_check(&id, check_repo(&path)).unwrap();
+        }
+        assert!(restored.get_repo(&r_gone.id).unwrap().missing);
+        assert!(!restored.get_repo(&r1.id).unwrap().missing);
+        assert!(!restored.get_repo(&r1.id).unwrap().branch.is_empty());
+
+        // And it survives the next save.
+        restored.set_active_repo(&r2.id).unwrap().expect("active tab changed").run();
+        let again = RepoManager::with_store(store);
+        assert_eq!(again.list_repos().len(), 3);
+        assert_eq!(again.get_active_repo_id(), Some(r2.id));
+    }
+
+    #[test]
+    fn test_missing_repo_recovers_when_folder_returns() {
+        let dir = make_git_repo();
+        let mut m = RepoManager::new();
+        let r = m.open_repo(p(&dir)).unwrap();
+        assert!(m.apply_check(&r.id, None).unwrap().missing);
+        assert!(!m.refresh_repo_status(&r.id).unwrap().missing);
+    }
+
+    #[test]
+    fn test_restore_dedupes_without_touching_disk() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = store_dir.path().join("open_repos.json");
+        let (a, b) = if cfg!(windows) {
+            (r"Z:\Not\Mounted\Repo", r"z:/not/mounted/repo/")
+        } else {
+            ("/not/mounted/repo", "/not/mounted/repo/")
+        };
+        let json = serde_json::json!({
+            "repos": [{ "id": "1", "path": a }, { "id": "2", "path": b }],
+            "active_id": "2"
+        });
+        std::fs::write(&store, json.to_string()).unwrap();
+        let m = RepoManager::with_store(store);
+        let repos = m.list_repos();
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].id, "1");
+        assert_eq!(repos[0].name.to_lowercase(), "repo");
+        assert_eq!(m.get_active_repo_id().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn test_stale_persist_job_never_overwrites_newer_one() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = store_dir.path().join("open_repos.json");
+        let d1 = make_git_repo();
+        let d2 = make_git_repo();
+        let mut m = RepoManager::with_store(store.clone());
+        let (r1, old_job) = m.insert(RepoManager::probe(&p(&d1)).unwrap());
+        let (_r2, new_job) = m.insert(RepoManager::probe(&p(&d2)).unwrap());
+        new_job.unwrap().run();
+        old_job.unwrap().run();
+        let restored = RepoManager::with_store(store);
+        assert_eq!(restored.list_repos().len(), 2);
+        assert_ne!(restored.get_active_repo_id(), Some(r1.id));
+    }
+
+    #[test]
+    fn test_missing_flag_serializes_for_frontend() {
+        let dir = make_git_repo();
+        let mut m = RepoManager::new();
+        let r = m.open_repo(p(&dir)).unwrap();
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["missing"], serde_json::json!(false));
+        assert!(v.get("key").is_none());
     }
 
     #[test]
@@ -610,9 +777,49 @@ mod tests {
         let mut idx = repo.index().unwrap();
         idx.add_path(Path::new("a.txt")).unwrap();
         idx.write().unwrap();
-        let st = compute_repo_status(&p(&dir));
+        let st = check_repo(&p(&dir)).unwrap();
         assert_eq!(st.staged_count, 1);
         assert!(st.is_dirty);
         assert!(!st.branch.is_empty() && st.branch != "HEAD");
+        assert!(check_repo(&dir.path().join("nope").to_string_lossy()).is_none());
+    }
+
+    #[test]
+    fn test_status_counts_untracked_and_conflicted_like_staging_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = p(&dir);
+        let git = |args: &[&str]| {
+            std::process::Command::new("git").args(args).current_dir(&p).output().unwrap();
+        };
+        git(&["init", "--initial-branch=main"]);
+        git(&["config", "user.email", "t@t.com"]);
+        git(&["config", "user.name", "T"]);
+        git(&["config", "core.autocrlf", "false"]);
+        std::fs::write(dir.path().join("c.txt"), "base\n").unwrap();
+        std::fs::write(dir.path().join("m.txt"), "m\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-m", "base"]);
+        git(&["checkout", "-b", "side"]);
+        std::fs::write(dir.path().join("c.txt"), "side\n").unwrap();
+        git(&["commit", "-am", "side"]);
+        git(&["checkout", "main"]);
+        std::fs::write(dir.path().join("c.txt"), "main\n").unwrap();
+        git(&["commit", "-am", "main"]);
+        git(&["merge", "side"]);
+        std::fs::write(dir.path().join("m.txt"), "changed\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("newdir")).unwrap();
+        std::fs::write(dir.path().join("newdir/a.txt"), "a").unwrap();
+        std::fs::write(dir.path().join("newdir/b.txt"), "b").unwrap();
+
+        let st = check_repo(&p).unwrap();
+        assert_eq!(st.conflicted_count, 1);
+        assert_eq!(st.unstaged_count, 1, "conflicted file is not counted as modified");
+        assert_eq!(st.untracked_count, 2, "untracked files are counted one by one");
+        assert!(st.is_dirty);
+
+        let status = crate::git::GitEngine::get_status(&p).unwrap();
+        assert_eq!(status.untracked.len() as u32, st.untracked_count);
+        assert_eq!(status.unstaged.len() as u32, st.unstaged_count);
+        assert_eq!(status.conflicted.len() as u32, st.conflicted_count);
     }
 }

@@ -77,8 +77,13 @@ pub fn clean_error_message(msg: &str) -> String {
     if s.is_empty() {
         "Unknown error".to_string()
     } else {
-        s.to_string()
+        redact_url_credentials(s)
     }
+}
+
+/// Kept here so error formatting and its callers share one implementation.
+pub fn redact_url_credentials(s: &str) -> String {
+    crate::util::redact_url_credentials(s)
 }
 
 #[cfg(test)]
@@ -97,6 +102,26 @@ mod tests {
         let msg = user_error(err);
         assert!(!msg.contains("class="), "{msg}");
         assert!(!msg.contains("code="), "{msg}");
+    }
+
+    #[test]
+    fn url_credentials_are_redacted() {
+        assert_eq!(
+            redact_url_credentials("failed to fetch 'https://user:ghp_secret@github.com/a/b.git': 401"),
+            "failed to fetch 'https://github.com/a/b.git': 401"
+        );
+        assert_eq!(redact_url_credentials("ssh://git@host:22/x"), "ssh://host:22/x");
+        assert_eq!(redact_url_credentials("no url here"), "no url here");
+        assert_eq!(
+            clean_error_message("Push to 'origin' failed: https://tok@gitlab.com/x; class=Net (12)"),
+            "Push to 'origin' failed: https://gitlab.com/x"
+        );
+    }
+
+    #[test]
+    fn credentials_in_urls_are_redacted() {
+        let raw = "failed to resolve address for https://me:tok@github.com/o/r.git; class=Net (12)";
+        assert_eq!(clean_error_message(raw), "failed to resolve address for https://github.com/o/r.git");
     }
 
     #[test]

@@ -56,21 +56,13 @@ impl SubmoduleEngine {
     }
 
     pub fn init_submodules(repo_path: &str, path: Option<&str>) -> Result<(), String> {
-        let mut args = vec!["submodule", "init"];
-        if let Some(p) = path { args.push(p); }
-
-        run_git(repo_path, &args)
+        run_git(repo_path, &init_args(path))
             .map(|_| ())
             .map_err(|e| format!("Failed to init submodules: {}", e))
     }
 
     pub fn update_submodules(repo_path: &str, path: Option<&str>, recursive: bool, init: bool) -> Result<(), String> {
-        let mut args = vec!["submodule", "update"];
-        if init { args.push("--init"); }
-        if recursive { args.push("--recursive"); }
-        if let Some(p) = path { args.push(p); }
-
-        run_git(repo_path, &args)
+        run_git(repo_path, &update_args(path, recursive, init))
             .map(|_| ())
             .map_err(|e| format!("Failed to update submodules: {}", e))
     }
@@ -82,5 +74,50 @@ impl SubmoduleEngine {
         run_git(repo_path, &args)
             .map(|_| ())
             .map_err(|e| format!("Failed to sync submodules: {}", e))
+    }
+}
+
+/// Paths always follow `--` so a path starting with `-` is never parsed as an option.
+fn init_args(path: Option<&str>) -> Vec<&str> {
+    let mut args = vec!["submodule", "init"];
+    if let Some(p) = path {
+        args.extend(["--", p]);
+    }
+    args
+}
+
+fn update_args(path: Option<&str>, recursive: bool, init: bool) -> Vec<&str> {
+    let mut args = vec!["submodule", "update"];
+    if init { args.push("--init"); }
+    if recursive { args.push("--recursive"); }
+    if let Some(p) = path {
+        args.extend(["--", p]);
+    }
+    args
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_follow_double_dash() {
+        assert_eq!(init_args(None), ["submodule", "init"]);
+        assert_eq!(init_args(Some("--evil")), ["submodule", "init", "--", "--evil"]);
+        assert_eq!(
+            update_args(Some("-x"), true, true),
+            ["submodule", "update", "--init", "--recursive", "--", "-x"]
+        );
+        assert_eq!(update_args(None, false, false), ["submodule", "update"]);
+    }
+
+    #[test]
+    fn option_like_path_is_not_an_option() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        git2::Repository::init(dir.path()).unwrap();
+        // Without "--", git would treat this as an (unknown) option; with it, it is a pathspec.
+        let err = SubmoduleEngine::init_submodules(cwd, Some("--recursive")).unwrap_err();
+        assert!(err.contains("pathspec"), "{err}");
     }
 }

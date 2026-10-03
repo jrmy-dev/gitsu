@@ -62,6 +62,16 @@ pub struct ConflictDetails {
     pub theirs: String,
     pub base: Option<String>,
     pub current: String,
+    /// Operation that produced the conflict: "merge", "rebase", "cherry-pick", "revert" or "stash".
+    #[serde(default)]
+    pub operation: String,
+    /// What the "ours" side is. During a rebase it is the branch being rebased onto
+    /// (plus the commits already replayed), not the user's branch.
+    #[serde(default)]
+    pub ours_label: String,
+    /// What the "theirs" side is (during a rebase: the commit being replayed).
+    #[serde(default)]
+    pub theirs_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,6 +119,12 @@ pub struct HunkJson {
     pub header: String,
     pub lines: Vec<LineJson>,
     pub staged: bool,
+    /// Binary file: no lines are returned.
+    #[serde(default)]
+    pub binary: bool,
+    /// The file diff exceeded the display limit; later lines (and hunks) are omitted.
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 #[allow(dead_code)]
@@ -119,6 +135,28 @@ pub struct HunkInfo {
     pub new_start: usize,
     pub new_count: usize,
     pub lines: Vec<String>,
+}
+
+/// Lines picked for partial staging / unstaging (1-based inclusive ranges).
+/// `added`: new-side line numbers of '+' lines; `removed`: old-side line numbers of '-' lines.
+#[derive(Debug, Clone, Default)]
+pub struct LineSelection {
+    pub added: Vec<(usize, usize)>,
+    pub removed: Vec<(usize, usize)>,
+}
+
+/// What `undo_last_operation` would do right now.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UndoPlan {
+    pub can_undo: bool,
+    /// "checkout", "reset-soft", "reset-mixed" or "none".
+    pub action: String,
+    /// Human-readable description of the undo, or why it is not possible.
+    pub description: String,
+    /// Reflog message of the operation being undone.
+    pub operation: String,
+    /// Commit HEAD will point to after the undo.
+    pub target_sha: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +184,15 @@ pub struct BranchInfo {
     pub is_local: bool,
     pub is_head: bool,
     pub target_sha: String,
+    /// Upstream of a local branch, e.g. "origin/main" (kept even when the remote branch is gone).
+    #[serde(default)]
+    pub upstream: Option<String>,
+    /// Commits on the branch not on its upstream (None without an existing upstream ref).
+    #[serde(default)]
+    pub ahead: Option<usize>,
+    /// Commits on the upstream not on the branch.
+    #[serde(default)]
+    pub behind: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -231,6 +278,12 @@ pub struct RebasePlan {
     pub onto_branch: String,
     pub commits: Vec<RebaseCommitPlan>,
     pub current_idx: Option<usize>,
+    /// HEAD commit when the plan was prepared; applying refuses if HEAD moved since.
+    #[serde(default)]
+    pub head_sha: Option<String>,
+    /// Branch checked out when the plan was prepared (None when detached).
+    #[serde(default)]
+    pub head_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

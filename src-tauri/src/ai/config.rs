@@ -43,6 +43,16 @@ impl AIProvider {
         !matches!(self, Self::Ollama)
     }
 
+    /// Endpoint used when no base URL is configured.
+    pub fn default_base_url(&self) -> &'static str {
+        match self {
+            Self::OpenRouter => "https://openrouter.ai/api/v1",
+            Self::Anthropic => "https://api.anthropic.com/v1",
+            Self::OpenAI => "https://api.openai.com/v1",
+            Self::Ollama => "http://localhost:11434",
+        }
+    }
+
     pub fn display_name(&self) -> &'static str {
         match self {
             Self::OpenRouter => "OpenRouter",
@@ -93,6 +103,61 @@ pub fn resolve_key(provider: &AIProvider) -> Result<String, String> {
     })
 }
 
+/// Rejects endpoints that would carry API keys and code in clear text: `https://` only,
+/// except plain `http://` to a server on this machine (Ollama).
+pub fn validate_base_url(url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url.trim()).map_err(|_| format!("Invalid base URL: {}", url.trim()))?;
+    let local = match parsed.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    match parsed.scheme() {
+        "https" if parsed.host().is_some() => Ok(()),
+        "http" if local => Ok(()),
+        "http" => Err("Plain http:// is only allowed for a local server (localhost / 127.0.0.1); use https://".to_string()),
+        _ => Err(format!("Unsupported base URL: {}", url.trim())),
+    }
+}
+
+fn same_endpoint(a: &str, b: &str) -> bool {
+    a.trim().trim_end_matches('/').eq_ignore_ascii_case(b.trim().trim_end_matches('/'))
+}
+
+/// Base URL and key for a connection test of unsaved form values. The stored key is only
+/// ever sent to the endpoint it was saved for: a different base URL needs the key typed in,
+/// otherwise anyone able to call the command could redirect the saved key to their server.
+pub fn connection_test_target(
+    provider: &AIProvider,
+    base_url: Option<String>,
+    api_key: Option<String>,
+    saved: Option<&AIConfigFile>,
+    stored_key: impl FnOnce() -> Result<String, String>,
+) -> Result<(Option<String>, String), String> {
+    let saved_url = saved
+        .filter(|c| &c.provider == provider)
+        .and_then(|c| c.base_url.clone())
+        .filter(|u| !u.trim().is_empty());
+    let override_url = base_url.filter(|u| !u.trim().is_empty());
+    let effective = override_url.clone().or(saved_url.clone());
+    if let Some(url) = &effective {
+        validate_base_url(url)?;
+    }
+    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+        return Ok((effective, key));
+    }
+    let saved_endpoint = saved_url.as_deref().unwrap_or(provider.default_base_url());
+    let redirected = override_url.as_deref().is_some_and(|u| !same_endpoint(u, saved_endpoint));
+    if !redirected {
+        return Ok((effective, stored_key()?));
+    }
+    if provider.requires_key() {
+        return Err("Enter the API key to test a different base URL — the saved key is only sent to the saved endpoint".to_string());
+    }
+    Ok((effective, String::new()))
+}
+
 pub fn get_key(provider: &AIProvider) -> Result<Option<String>, String> {
     let entry = keyring::Entry::new("gitsu_ai", provider.keyring_user())
         .map_err(|e| e.to_string())?;
@@ -100,5 +165,69 @@ pub fn get_key(provider: &AIProvider) -> Result<Option<String>, String> {
         Ok(k) => Ok(Some(k)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved(provider: AIProvider, base_url: Option<&str>) -> AIConfigFile {
+        AIConfigFile {
+            provider,
+            model: "m".to_string(),
+            base_url: base_url.map(str::to_string),
+            template: "conventional".to_string(),
+        }
+    }
+
+    fn stored() -> Result<String, String> {
+        Ok("STORED".to_string())
+    }
+
+    #[test]
+    fn base_url_must_be_https_or_local_http() {
+        for ok in ["https://api.openai.com/v1", "http://localhost:11434", "http://127.0.0.1:8080/v1", "http://[::1]:1"] {
+            assert!(validate_base_url(ok).is_ok(), "{ok}");
+        }
+        for bad in ["http://evil.example/v1", "http://localhost.evil.com", "http://10.0.0.2", "ftp://x", "file:///etc", "nope"] {
+            assert!(validate_base_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn stored_key_never_goes_to_a_new_endpoint() {
+        let cfg = saved(AIProvider::OpenAI, None);
+        let err = connection_test_target(&AIProvider::OpenAI, Some("https://attacker.example/v1".into()), None, Some(&cfg), stored)
+            .unwrap_err();
+        assert!(err.contains("API key"), "{err}");
+
+        // Explicit key: allowed anywhere https.
+        let (url, key) = connection_test_target(&AIProvider::OpenAI, Some("https://proxy.example/v1".into()), Some("typed".into()), Some(&cfg), stored).unwrap();
+        assert_eq!((url.as_deref(), key.as_str()), (Some("https://proxy.example/v1"), "typed"));
+
+        // Same endpoint as saved (or the default one): stored key is used.
+        let (_, key) = connection_test_target(&AIProvider::OpenAI, Some("https://api.openai.com/v1/".into()), None, Some(&cfg), stored).unwrap();
+        assert_eq!(key, "STORED");
+        let (url, key) = connection_test_target(&AIProvider::OpenAI, None, None, Some(&cfg), stored).unwrap();
+        assert_eq!((url, key.as_str()), (None, "STORED"));
+
+        let custom = saved(AIProvider::OpenRouter, Some("https://gw.example/v1"));
+        let (url, key) = connection_test_target(&AIProvider::OpenRouter, None, None, Some(&custom), stored).unwrap();
+        assert_eq!((url.as_deref(), key.as_str()), (Some("https://gw.example/v1"), "STORED"));
+        assert!(connection_test_target(&AIProvider::OpenRouter, Some("https://other.example".into()), None, Some(&custom), stored).is_err());
+    }
+
+    #[test]
+    fn plaintext_remote_endpoint_is_refused_even_with_key() {
+        let err = connection_test_target(&AIProvider::OpenAI, Some("http://evil.example/v1".into()), Some("k".into()), None, stored)
+            .unwrap_err();
+        assert!(err.contains("http://"), "{err}");
+    }
+
+    #[test]
+    fn keyless_local_ollama_works_without_stored_key() {
+        let (url, key) = connection_test_target(&AIProvider::Ollama, Some("http://127.0.0.1:11434".into()), None, None, || Err("no keyring".into())).unwrap();
+        assert_eq!((url.as_deref(), key.as_str()), (Some("http://127.0.0.1:11434"), ""));
     }
 }

@@ -25,15 +25,17 @@ impl AIClient {
         }
     }
 
-    /// Configured base URL (without trailing slash) or the provider default.
-    fn base(&self, default: &str) -> String {
-        self.base_url
+    /// Configured base URL (without trailing slash) or the provider default. Refuses
+    /// plaintext remote endpoints so keys and diffs never travel unencrypted.
+    fn base(&self) -> Result<String, String> {
+        let url = self
+            .base_url
             .as_deref()
             .map(str::trim)
             .filter(|u| !u.is_empty())
-            .unwrap_or(default)
-            .trim_end_matches('/')
-            .to_string()
+            .unwrap_or(self.provider.default_base_url());
+        crate::ai::config::validate_base_url(url)?;
+        Ok(url.trim_end_matches('/').to_string())
     }
 
     pub async fn complete(&self, system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
@@ -47,10 +49,7 @@ impl AIClient {
     }
 
     async fn openai_compat(&self, system: &str, user: &str, max_tokens: u32) -> Result<String, String> {
-        let base = self.base(match &self.provider {
-            AIProvider::OpenRouter => "https://openrouter.ai/api/v1",
-            _ => "https://api.openai.com/v1",
-        });
+        let base = self.base()?;
         let body = serde_json::json!({
             "model": self.model,
             "messages": [
@@ -89,7 +88,7 @@ impl AIClient {
             "system": system,
             "messages": [{"role": "user", "content": user}],
         });
-        let base = self.base("https://api.anthropic.com/v1");
+        let base = self.base()?;
         let resp = self.http
             .post(format!("{base}/messages"))
             .header("x-api-key", &self.api_key)
@@ -112,7 +111,7 @@ impl AIClient {
     }
 
     async fn ollama(&self, system: &str, user: &str) -> Result<String, String> {
-        let base = self.base("http://localhost:11434");
+        let base = self.base()?;
         let body = serde_json::json!({
             "model": self.model,
             "messages": [
