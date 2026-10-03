@@ -38,3 +38,42 @@ export function statusClass(status: WorkdirStatus | null | undefined): string {
   const code = statusCode(status);
   return code === '!' ? 'X' : code === '?' ? 'Q' : code;
 }
+
+export interface DiscardPrompt {
+  title: string;
+  message: string;
+  confirmLabel: string;
+}
+
+/**
+ * Wording for discarding one working-tree entry. Discarding the staged side restores
+ * HEAD, which for a file that HEAD doesn't have means deleting it — say so.
+ */
+export function discardPrompt(path: string, status: WorkdirStatus, staged: boolean): DiscardPrompt {
+  if (status === 'Untracked') {
+    return {
+      title: 'Delete untracked file?',
+      message: `${path} is not tracked by Git and will be deleted. This cannot be undone.`,
+      confirmLabel: 'Delete',
+    };
+  }
+  if (staged && statusCode(status) === 'A') {
+    return {
+      title: 'Delete new file?',
+      message: `${path} is not in the last commit, so discarding it removes it from the index and deletes it from disk. This cannot be undone.`,
+      confirmLabel: 'Delete',
+    };
+  }
+  if (staged) {
+    return {
+      title: 'Discard all changes?',
+      message: `Staged and unstaged changes to ${path} will be lost; the file goes back to its last committed state. This cannot be undone.`,
+      confirmLabel: 'Discard',
+    };
+  }
+  return {
+    title: 'Discard changes?',
+    message: `Unstaged changes to ${path} will be lost. This cannot be undone.`,
+    confirmLabel: 'Discard',
+  };
+}

@@ -16,7 +16,7 @@ import {
   parseUnifiedDiff, diffLineCount, toSplitRows, splitPath, fromHunkDTOs, hunkFlags, countChanges, lineKey, planLineStaging,
 } from '../utils/diffParser';
 import type { FileDiff, DiffHunk, DiffLine } from '../utils/diffParser';
-import { statusCode, statusClass, statusTitle } from '../utils/fileStatus';
+import { discardPrompt, statusCode, statusClass, statusTitle } from '../utils/fileStatus';
 import type { WorkdirStatus } from '../utils/fileStatus';
 import { normalizeBlame } from '../utils/blame';
 import { errorMessage, toastError } from '../utils/errorHandler';
@@ -282,16 +282,9 @@ export function Diff(props: DiffProps) {
   };
   const discardFile = async () => {
     const e = wdEntry(); if (!e || e.side === 'conflicted') return;
-    const untracked = e.status === 'Untracked';
     const includeStaged = e.side === 'staged';
     const ok = await confirm({
-      title: untracked ? 'Delete untracked file?' : includeStaged ? 'Discard all changes?' : 'Discard changes?',
-      message: untracked
-        ? `${e.path} is not tracked by Git and will be deleted. This cannot be undone.`
-        : includeStaged
-          ? `Staged and unstaged changes to ${e.path} will be lost; the file goes back to its last committed state. This cannot be undone.`
-          : `Unstaged changes to ${e.path} will be lost. This cannot be undone.`,
-      confirmLabel: untracked ? 'Delete' : 'Discard',
+      ...discardPrompt(e.path, e.status, includeStaged),
       dangerConfirm: true,
     });
     if (ok) await run(() => invoke('cmd_discard_changes', { repoId: props.repoId, path: e.path, includeStaged }), `Failed to discard ${e.path}`);

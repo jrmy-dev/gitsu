@@ -13,7 +13,7 @@ import {
 import type { WorkdirEntry, WorkdirSnapshot } from '../stores/workdirStore';
 import type { FileDiff } from '../utils/diffParser';
 import { splitPath } from '../utils/diffParser';
-import { statusCode, statusClass, statusTitle } from '../utils/fileStatus';
+import { discardPrompt, statusCode, statusClass, statusTitle } from '../utils/fileStatus';
 import { toastError, errorMessage } from '../utils/errorHandler';
 import { useConfirm } from './ConfirmDialog';
 import { Composer } from './Composer';
@@ -83,17 +83,10 @@ export function Staging(props: StagingProps) {
 
   async function discardFile(entry: WorkdirEntry) {
     if (entry.side === 'conflicted') return;
-    const untracked = entry.status === 'Untracked';
     // Staged side: restore the file to HEAD in both the index and the working tree.
     const includeStaged = entry.side === 'staged';
     const ok = await confirm({
-      title: untracked ? 'Delete untracked file?' : includeStaged ? 'Discard all changes?' : 'Discard changes?',
-      message: untracked
-        ? `${entry.path} is not tracked by Git and will be deleted. This cannot be undone.`
-        : includeStaged
-          ? `Staged and unstaged changes to ${entry.path} will be lost; the file goes back to its last committed state. This cannot be undone.`
-          : `Unstaged changes to ${entry.path} will be lost. This cannot be undone.`,
-      confirmLabel: untracked ? 'Delete' : 'Discard',
+      ...discardPrompt(entry.path, entry.status, includeStaged),
       dangerConfirm: true,
     });
     if (!ok) return;

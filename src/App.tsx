@@ -63,7 +63,7 @@ import {
   type ManagedRepo,
 } from './stores/repoStore';
 import { registerGlobalShortcuts } from './shortcuts';
-import { exclusive } from './gitActions';
+import { isRepoBusy } from './gitActions';
 import { errorMessage, toastError } from './utils/errorHandler';
 import { repoStatusChanged } from './utils/shellUtils';
 import { showToast } from './components/Toast';
@@ -124,19 +124,22 @@ export default function App() {
     if (!id || !secs || secs <= 0) return;
     const timer = setInterval(() => {
       if (activeRepoId() !== id) return;
-      // Under the repository lock, quietly skipped while any other operation runs.
-      void exclusive(id, 'auto-fetch', async () => {
-        try {
-          await invoke('cmd_fetch', { repoId: id, remote: null });
+      // Skipped while the user runs an operation, but deliberately not under the UI lock:
+      // a background fetch must never make the user's own commit or checkout refuse to
+      // start. The backend's per-repository lock already serializes the two.
+      if (isRepoBusy(id)) return;
+      invoke('cmd_fetch', { repoId: id, remote: null })
+        .then(() => {
           fetchFailedFor.delete(id);
-        } catch (e) {
+          notifyRepoChanged();
+        })
+        .catch((e) => {
           // Report once per repo so an offline laptop doesn't get a toast every interval.
           if (!fetchFailedFor.has(id)) {
             fetchFailedFor.add(id);
             toastError(e, 'Auto-fetch failed');
           }
-        }
-      }, { quiet: true });
+        });
     }, Math.max(30, secs) * 1000);
     onCleanup(() => clearInterval(timer));
   });
