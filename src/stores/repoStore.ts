@@ -128,26 +128,6 @@ function saveRecentRepo(repo: ManagedRepo) {
   } catch {}
 }
 
-const SESSION_KEY = 'gitsu_session_repos';
-
-/** Remembers which repos are open (and which is active) so a restart can restore them. */
-function saveSession() {
-  try {
-    const active = getActiveRepo()?.path ?? null;
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ paths: openRepos().map(r => r.path), active }));
-  } catch {}
-}
-
-function loadSession(): { paths: string[]; active: string | null } {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SESSION_KEY) ?? '{}');
-    return {
-      paths: Array.isArray(raw.paths) ? raw.paths.filter((p: unknown) => typeof p === 'string') : [],
-      active: typeof raw.active === 'string' ? raw.active : null,
-    };
-  } catch { return { paths: [], active: null }; }
-}
-
 export function removeRecentRepo(path: string) {
   try {
     localStorage.setItem(RECENT_KEY, JSON.stringify(loadRecentRepos().filter(r => pathKey(r.path) !== pathKey(path))));
@@ -160,24 +140,12 @@ export async function initRepos(): Promise<void> {
     setSidebarSections(prev => ({ ...prev, ...saved }));
   } catch {}
 
-  // The backend restores the repos that were open last session; if it doesn't (older
-  // backend, or its state file was lost) fall back to the paths remembered locally.
+  // The backend persists open tabs (open_repos.json) and restores them at startup;
+  // it is the single source of truth, so closed tabs never come back.
   let repos: ManagedRepo[] = [];
   try {
     repos = await invoke<ManagedRepo[]>('cmd_list_open_repos');
   } catch {}
-
-  const session = loadSession();
-  if (repos.length === 0 && session.paths.length > 0) {
-    for (const path of session.paths) {
-      try {
-        const repo = await invoke<ManagedRepo>('cmd_register_repo', { path });
-        if (!repos.some(r => r.id === repo.id)) repos.push(repo);
-      } catch {
-        // Moved or deleted since last session — skip silently.
-      }
-    }
-  }
   setOpenRepos(repos);
   if (repos.length === 0) return;
 
@@ -186,11 +154,9 @@ export async function initRepos(): Promise<void> {
     const active = await invoke<ManagedRepo>('cmd_get_active_repo');
     if (repos.some(r => r.id === active.id)) activeId = active.id;
   } catch {}
-  if (!activeId && session.active) activeId = repos.find(r => r.path === session.active)?.id ?? null;
   activeId ??= repos[0].id;
   setActiveRepoId(activeId);
   invoke('cmd_set_active_repo', { repoId: activeId }).catch(() => {});
-  saveSession();
 }
 
 export async function openRepo(path: string): Promise<ManagedRepo> {
@@ -208,7 +174,6 @@ export async function openRepo(path: string): Promise<ManagedRepo> {
   setSelectedCommitSha(null);
   setSelectedFilePath(null);
   saveRecentRepo(repo);
-  saveSession();
   return repo;
 }
 
@@ -223,7 +188,6 @@ export async function closeRepo(repoId: string): Promise<void> {
     if (next) invoke('cmd_set_active_repo', { repoId: next }).catch(() => {});
   }
   setOpenRepos(remaining);
-  saveSession();
 }
 
 export function switchRepo(repoId: string): void {
@@ -232,7 +196,6 @@ export function switchRepo(repoId: string): void {
   setSelectedFilePath(null);
   setCommitFilter('');
   invoke('cmd_set_active_repo', { repoId }).catch(() => {});
-  saveSession();
 }
 
 export async function refreshRepoStatus(repoId: string): Promise<void> {
