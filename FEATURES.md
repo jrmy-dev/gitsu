@@ -138,7 +138,7 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 
 ## Landing Page (web/)
 
-- [x] ✅ **Marketing landing page** — Separate single-page site in French (`web/`, `lang="fr"`). Vite + React + TypeScript, Geist fonts via @fontsource. Sections: Nav, Hero with animated commit graph, logos strip, features, AI section with composer animation, showcase, stats, comparison, FAQ, final CTA, footer. Not part of the app build. — c008299, 2026-05-13
+- [x] ✅ **Marketing landing page** — Rebuilt 2026-10-03 in English (`web/`, Vite + React). Editorial "repository ledger" design: Fraunces / Geist / Geist Mono, warm paper and ink with the logo's persimmon as the only accent, real app screenshots (annotated graph close-up, conflict resolver), git-command ledger, AI data-sent table, honest limits section, installers read live from the latest GitHub release (loading and error states). No fabricated stats or testimonials; WCAG AA contrast; reduced-motion aware. Not part of the app build.
 
 ## Removed
 
