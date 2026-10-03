@@ -1,0 +1,80 @@
+// Drives the real Tauri app through the WebView2 DevTools protocol.
+// WebView2 exposes CDP when WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS carries
+// --remote-debugging-port, which lets Playwright attach to the live window
+// (backend included) instead of a mocked browser build. Windows only.
+import { spawn } from 'node:child_process';
+import { chromium } from 'playwright-core';
+
+export const CDP_PORT = Number(process.env.GITSU_CDP_PORT ?? 9222);
+const CDP_URL = `http://127.0.0.1:${CDP_PORT}`;
+
+async function cdpReady() {
+  try {
+    const res = await fetch(`${CDP_URL}/json/version`);
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function waitFor(check, timeoutMs, label) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await check()) return;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+/** Reuses an app already started with CDP, otherwise launches `pnpm tauri dev`. */
+export async function launchApp() {
+  let child = null;
+  if (!(await cdpReady())) {
+    if (process.platform !== 'win32') {
+      throw new Error('E2E harness needs WebView2 (Windows). Start the app manually with CDP enabled.');
+    }
+    child = spawn('pnpm', ['tauri', 'dev'], {
+      shell: true,
+      stdio: process.env.E2E_VERBOSE ? 'inherit' : 'ignore',
+      env: {
+        ...process.env,
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+      },
+    });
+    // First launch compiles the Rust crate — allow plenty of time.
+    await waitFor(cdpReady, 15 * 60_000, 'Tauri app with CDP');
+  }
+
+  const browser = await chromium.connectOverCDP(CDP_URL);
+  let page;
+  await waitFor(async () => {
+    page = browser.contexts()[0]?.pages().find(p => p.url().includes('localhost:1420'));
+    return !!page;
+  }, 60_000, 'app window');
+  await page.waitForLoadState('domcontentloaded');
+
+  const consoleErrors = [];
+  page.on('pageerror', e => consoleErrors.push(e.message));
+
+  const invoke = (cmd, args = {}) =>
+    page.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [cmd, args]);
+
+  async function close() {
+    await browser.close().catch(() => {});
+    if (child) {
+      // pnpm spawns cargo which spawns the app: kill the whole tree.
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    }
+  }
+
+  return { browser, page, invoke, consoleErrors, close };
+}
+
+/** Registers a repo with the backend and reloads so the UI picks it up. */
+export async function openRepoInApp(app, repoPath) {
+  const repo = await app.invoke('cmd_register_repo', { path: repoPath.replace(/\\/g, '/') });
+  await app.invoke('cmd_set_active_repo', { repoId: repo.id }).catch(() => {});
+  await app.page.reload();
+  await app.page.waitForSelector('.gr-row', { timeout: 20_000 });
+  return repo;
+}

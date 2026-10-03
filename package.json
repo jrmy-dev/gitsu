@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "e2e": "node --test --test-concurrency=1 --test-timeout=120000 e2e/app.e2e.mjs"
   },
   "license": "MIT",
   "devDependencies": {
