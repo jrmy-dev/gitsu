@@ -3,7 +3,7 @@
 // which is the ground truth a user would trust.
 //
 // Run: pnpm e2e   (Windows; reuses an app started with CDP or launches one)
-import { test, before, after } from 'node:test';
+import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -14,9 +14,10 @@ import { buildFixture, git } from './fixture.mjs';
 let app;
 let fx;
 let page;
+let repoId;
 
 const toolbar = (name) => page.locator(`.toolbar button[aria-label^="${name}"]`).first();
-const modal = () => page.locator('.modal').last();
+const modal = () => page.locator('[role=dialog]').last();
 
 async function waitForGit(check, label, timeout = 15_000) {
   const start = Date.now();
@@ -37,10 +38,20 @@ before(async () => {
   fx = buildFixture(root);
   app = await launchApp();
   page = app.page;
-  await openRepoInApp(app, fx.demo);
+  ({ id: repoId } = await openRepoInApp(app, fx.demo));
 }, { timeout: 20 * 60_000 }); // first launch compiles the Rust crate
 
+// A failed scenario must not leave a dialog that blocks the next one.
+beforeEach(async () => {
+  if (!page) return;
+  for (let i = 0; i < 3 && await page.locator('[role=dialog]').count(); i++) {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(150);
+  }
+});
+
 after(async () => {
+  if (repoId) await app.invoke('cmd_close_repo', { repoId }).catch(() => {});
   await app?.close();
 });
 
@@ -101,8 +112,8 @@ test('merge with conflict, resolve with theirs and commit', async () => {
   assert.ok(fs.existsSync(path.join(fx.demo, '.git', 'MERGE_HEAD')), 'repo should be merging');
 
   await page.locator('.conflict-chip', { hasText: 'Theirs' }).click();
-  await page.locator('.conflict-resolve-btn').click();
-  const commitBtn = page.locator('.modal button.btn-primary', { hasText: /commit/i }).last();
+  await page.getByRole('button', { name: 'Mark resolved', exact: true }).click();
+  const commitBtn = page.locator('[role=dialog] button.btn-primary', { hasText: /commit/i }).last();
   await commitBtn.waitFor();
   await commitBtn.click();
 
@@ -124,11 +135,13 @@ test('stash and pop working changes', async () => {
 
 test('create an annotated tag', async () => {
   await toolbar('Tag').click();
-  const inputs = modal().locator('input');
-  await inputs.nth(0).fill('v9.9.9');
-  await inputs.last().fill('e2e release');
-  await inputs.nth(0).press('Enter');
+  await modal().getByPlaceholder('v1.0.0', { exact: true }).fill('v9.9.9');
+  const message = modal().getByPlaceholder('Release v1.0.0');
+  if (!(await message.isVisible())) await modal().locator('input[type=checkbox]').first().check();
+  await message.fill('e2e release');
+  await modal().getByPlaceholder('v1.0.0', { exact: true }).press('Enter');
   await waitForGit(() => git(fx.demo, ['tag', '--list', 'v9.9.9']) === 'v9.9.9', 'tag created');
+  assert.equal(git(fx.demo, ['cat-file', '-t', 'v9.9.9']), 'tag', 'tag should be annotated');
 });
 
 test('push main to the bare remote', async () => {
