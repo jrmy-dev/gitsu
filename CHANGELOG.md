@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/jrmy-dev/gitsu/compare/v0.1.0...v0.1.1) (2026-10-03)
+
+### Bug Fixes
+
+* add the macOS icon the bundler requires ([3f00432](https://github.com/jrmy-dev/gitsu/commit/3f00432fcadba937edde381223b1fac2ed7dc494))
+* vendor OpenSSL so the macOS universal installer builds ([4c1c1a7](https://github.com/jrmy-dev/gitsu/commit/4c1c1a70c7fa8190ae525b1f3c79ee8d8d64238b))
+
 ## [0.1.0](https://github.com/jrmy-dev/gitsu/compare/v0.0.0...v0.1.0) (2026-10-03)
 
 ### Features
