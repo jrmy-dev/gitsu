@@ -1,0 +1,231 @@
+// A whole file at the working tree or a commit: highlighted code, Markdown preview, encoding
+// choice, image preview, and the editor for working-tree files.
+import { createEffect, createSignal, For, lazy, on, Show, Suspense } from 'solid-js';
+import type { JSX } from 'solid-js';
+import { invoke } from '@tauri-apps/api/core';
+import { repoVersion } from '../../stores/repoStore';
+import { diffWrap } from '../../stores/diffPrefs';
+import { showFileViewTab, WORKTREE } from '../../stores/fileViewStore';
+import { errorMessage, toastError } from '../../utils/errorHandler';
+import { detectEol, formatBytes, isImagePath, isMarkdownPath } from '../../utils/textFile';
+import { externalHref, renderMarkdown } from '../../utils/markdown';
+import { openExternal } from '../../utils/external';
+import { copyHostingLink, headCommitSha, openHostingLink, selectedRows, type LinkTarget } from '../../utils/refActions';
+import type { FileContentDTO } from '../../types';
+import { showToast } from '../Toast';
+import { CodeText, createTextHighlighter } from './shared';
+import { ImageDiff } from './ImageDiff';
+
+const FileEditor = lazy(() => import('./FileEditor'));
+
+/** Encodings offered in the selector (WHATWG labels understood by the backend). */
+export const ENCODINGS: { label: string; value: string }[] = [
+  { label: 'UTF-8', value: 'utf-8' },
+  { label: 'UTF-16 LE', value: 'utf-16le' },
+  { label: 'UTF-16 BE', value: 'utf-16be' },
+  { label: 'Windows-1252 (Western)', value: 'windows-1252' },
+  { label: 'ISO-8859-15 (Western, €)', value: 'iso-8859-15' },
+  { label: 'Windows-1251 (Cyrillic)', value: 'windows-1251' },
+  { label: 'KOI8-R (Cyrillic)', value: 'koi8-r' },
+  { label: 'Windows-1250 (Central European)', value: 'windows-1250' },
+  { label: 'Shift_JIS (Japanese)', value: 'shift_jis' },
+  { label: 'EUC-JP (Japanese)', value: 'euc-jp' },
+  { label: 'GBK (Simplified Chinese)', value: 'gbk' },
+  { label: 'Big5 (Traditional Chinese)', value: 'big5' },
+  { label: 'EUC-KR (Korean)', value: 'euc-kr' },
+];
+
+/** Max size the editor accepts (the backend refuses larger writes too). */
+const MAX_EDIT_BYTES = 2 * 1024 * 1024;
+const LARGE_FILE_LINES = 5000;
+
+// Encoding picked per file for this session.
+const chosenEncoding = new Map<string, string>();
+
+export function FileContentView(props: { repoId: string; path: string; rev: string; edit: boolean }): JSX.Element {
+  const key = () => `${props.repoId}:${props.path}`;
+  const [encoding, setEncoding] = createSignal<string | null>(chosenEncoding.get(key()) ?? null);
+  const [file, setFile] = createSignal<FileContentDTO | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+  const [preview, setPreview] = createSignal(isMarkdownPath(props.path));
+  const [editing, setEditing] = createSignal(props.edit);
+  const [showAll, setShowAll] = createSignal(false);
+  const [reloadTick, setReloadTick] = createSignal(0);
+  let req = 0;
+
+  createEffect(on(() => props.edit, e => setEditing(e), { defer: true }));
+  createEffect(on(key, k => setEncoding(chosenEncoding.get(k) ?? null), { defer: true }));
+
+  createEffect(on([() => props.repoId, () => props.path, () => props.rev, encoding, repoVersion, reloadTick], () => {
+    // The editor keeps its own copy; reloading under it would be confusing.
+    if (inEditor()) return;
+    const { repoId, path, rev } = props;
+    const id = ++req;
+    setError(null);
+    invoke<FileContentDTO>('cmd_read_file', { repoId, rev, path, encoding: encoding() }).then(
+      f => { if (id === req) setFile(f); },
+      e => { if (id === req) { setFile(null); setError(errorMessage(e, 'Could not read the file')); } },
+    );
+  }));
+
+  const text = () => file()?.text ?? null;
+  const lines = () => (text() ?? '').split('\n').map(l => l.replace(/\r$/, ''));
+  const tokens = createTextHighlighter(() => {
+    const t = text();
+    return t !== null && !preview() ? { path: props.path, text: t } : null;
+  });
+
+  const editable = (): true | string => {
+    const f = file();
+    if (props.rev !== WORKTREE) return 'Only working-tree files can be edited';
+    if (!f) return 'Loading…';
+    if (f.binary) return 'Binary files cannot be edited';
+    if (f.lfs_pointer) return 'Git LFS pointers cannot be edited';
+    if (f.too_large || f.size > MAX_EDIT_BYTES) return `Files over ${formatBytes(MAX_EDIT_BYTES)} cannot be edited`;
+    if (f.lossy) return `This file is not valid ${f.encoding} text: pick its encoding first`;
+    return true;
+  };
+  const inEditor = () => editing() && !!file() && editable() === true;
+
+  // "Edit file" on a file the editor refuses: say why and stay in the viewer.
+  createEffect(() => {
+    if (!editing() || !file()) return;
+    const why = editable();
+    if (why === true) return;
+    showToast('This file cannot be edited', 'info', why);
+    setEditing(false);
+  });
+
+  function pickEncoding(value: string) {
+    const v = value || null;
+    if (v) chosenEncoding.set(key(), v); else chosenEncoding.delete(key());
+    setEncoding(v);
+  }
+
+  const copy = () => {
+    navigator.clipboard.writeText(text() ?? '').then(
+      () => showToast('File content copied', 'success'),
+      e => toastError(e, 'Copy failed'),
+    );
+  };
+
+  let codeEl: HTMLDivElement | undefined;
+  /** Link to the file at this revision, with the selected lines when some are selected. */
+  const linkTo = (share: typeof copyHostingLink) => async () => {
+    const { repoId, path } = props;
+    const lines = preview() ? null : selectedRows(codeEl, '.fv-code-row');
+    const rev = props.rev === 'HEAD' ? await headCommitSha(repoId) : props.rev;
+    if (!rev) return;
+    const target: LinkTarget = { kind: 'file', rev, path, start: lines?.start ?? null, end: lines?.end ?? null };
+    await share(repoId, target);
+  };
+
+  function onPreviewClick(e: MouseEvent) {
+    const a = (e.target as HTMLElement | null)?.closest?.('a');
+    if (!a) return;
+    const href = a.getAttribute('href');
+    if (href?.startsWith('#')) return;
+    e.preventDefault();
+    const url = externalHref(href);
+    if (url) void openExternal(url);
+  }
+
+  return (
+    <div class="dv-content fv-file">
+      <div class="dv-toolbar">
+        <Show when={file()}>
+          {(f) => (
+            <span class="fv-file-meta">
+              {formatBytes(f().size)}
+              <Show when={f().text !== null}> · {detectEol(f().text!, 'lf').toUpperCase()} · {f().encoding}{f().bom ? ' (BOM)' : ''}</Show>
+              <Show when={f().lfs_pointer}> · Git LFS pointer</Show>
+            </span>
+          )}
+        </Show>
+        <div class="diff-toolbar-right">
+          <Show when={!inEditor()}>
+            <label class="fv-encoding" title="Text encoding used to read this file">
+              <span>Encoding</span>
+              <select class="form-input" value={encoding() ?? ''} onChange={e => pickEncoding(e.currentTarget.value)}>
+                <option value="">Auto (UTF-8 / BOM)</option>
+                <For each={ENCODINGS}>{(enc) => <option value={enc.value}>{enc.label}</option>}</For>
+              </select>
+            </label>
+            <Show when={isMarkdownPath(props.path)}>
+              <div class="diff-seg" role="group" aria-label="Markdown display">
+                <button class="diff-seg-btn" classList={{ active: !preview() }} aria-pressed={!preview()} onClick={() => setPreview(false)}>Code</button>
+                <button class="diff-seg-btn" classList={{ active: preview() }} aria-pressed={preview()} onClick={() => setPreview(true)}>Preview</button>
+              </div>
+            </Show>
+            <button class="diff-tool-btn" disabled={text() === null} onClick={copy}>Copy</button>
+            <button class="diff-tool-btn" onClick={() => void showFileViewTab('blame')}>Blame</button>
+            <Show when={props.rev !== WORKTREE}>
+              <button class="diff-tool-btn" title="Select lines first to link to them" onClick={() => void linkTo(copyHostingLink)()}>Copy link</button>
+              <button class="diff-tool-btn" title="Select lines first to link to them" onClick={() => void linkTo(openHostingLink)()}>Open on the web</button>
+            </Show>
+            <Show when={props.rev === WORKTREE}>
+              <button class="diff-tool-btn accent" disabled={editable() !== true} title={editable() === true ? 'Edit this file' : String(editable())}
+                onClick={() => setEditing(true)}>Edit</button>
+            </Show>
+          </Show>
+        </div>
+      </div>
+
+      <Show when={!error()} fallback={<div class="dv-empty dv-error">{error()}</div>}>
+        <Show when={file()} fallback={<div class="dv-empty">Loading…</div>}>
+          {(f) => (
+            <Show when={inEditor()} fallback={
+              <div class="dv-body">
+                <Show when={f().lfs_pointer}>
+                  <div class="dv-notice">Stored with Git LFS: this is the pointer file, not the content.</div>
+                </Show>
+                <Show when={f().lossy && !f().binary}>
+                  <div class="dv-notice">Some bytes are not valid {f().encoding} and are shown as �. Pick the file's encoding above.</div>
+                </Show>
+                <Show when={!isImagePath(props.path) || f().lfs_pointer} fallback={
+                  <ImageDiff repoId={props.repoId} old={null} new={{ rev: props.rev, path: props.path }} />
+                }>
+                  <Show when={!f().binary} fallback={<div class="dv-empty">Binary file — no text to show.</div>}>
+                    <Show when={!f().too_large} fallback={<div class="dv-empty">This file is too large to display ({formatBytes(f().size)}).</div>}>
+                      <Show when={!preview()} fallback={
+                        // innerHTML is safe here: renderMarkdown sanitizes with DOMPurify.
+                        <div class="md-preview" onClick={onPreviewClick} innerHTML={renderMarkdown(text() ?? '')} />
+                      }>
+                        <div ref={codeEl} class="dv-lines fv-code" classList={{ wrap: diffWrap() }}>
+                          <For each={showAll() ? lines() : lines().slice(0, LARGE_FILE_LINES)}>
+                            {(line, i) => (
+                              <div class="fv-code-row">
+                                <span class="dv-ln">{i() + 1}</span>
+                                <span class="dv-code"><CodeText text={line} segs={tokens()?.[i()]} /></span>
+                              </div>
+                            )}
+                          </For>
+                        </div>
+                        <Show when={!showAll() && lines().length > LARGE_FILE_LINES}>
+                          <div class="dv-empty">
+                            Showing the first {LARGE_FILE_LINES.toLocaleString('en')} of {lines().length.toLocaleString('en')} lines.
+                            <button class="diff-tool-btn" onClick={() => setShowAll(true)}>Show all</button>
+                          </div>
+                        </Show>
+                      </Show>
+                    </Show>
+                  </Show>
+                </Show>
+              </div>
+            }>
+              <Suspense fallback={<div class="dv-empty">Loading editor…</div>}>
+                <FileEditor
+                  repoId={props.repoId}
+                  path={props.path}
+                  file={f()}
+                  encoding={encoding()}
+                  onClose={() => { setEditing(false); setReloadTick(t => t + 1); }}
+                />
+              </Suspense>
+            </Show>
+          )}
+        </Show>
+      </Show>
+    </div>
+  );
+}

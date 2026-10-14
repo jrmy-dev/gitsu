@@ -1,3 +1,4 @@
+import { createResource, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { runRepoAction } from '../gitActions';
 import { openModal } from '../stores/appStore';
@@ -5,6 +6,12 @@ import { confirm, promptText } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { MenuShell, MenuHeader, MenuItem, MenuSep } from './graph/GraphMenu';
+import { REWRITE_LABEL, type RewriteKind } from './graph/rewrite';
+import { exportCommits } from '../patches';
+import { createWorktreeFrom } from '../repoTools/worktrees';
+import { explainCommits, recomposeCommits } from '../actions/aiActions';
+import { copyHostingLink, openHostingLink } from '../utils/refActions';
+import { linkUnavailableReason, type RemoteInfo } from '../utils/remotes';
 
 export interface CommitMenuTarget {
   sha:           string;
@@ -17,6 +24,9 @@ interface CommitContextMenuProps {
   commit:  CommitMenuTarget;
   repoId:  string;
   isHead?: boolean;
+  /** Whether each history rewrite applies to this commit (true, or why not). */
+  rewrite?: (kind: RewriteKind) => true | string;
+  onRewrite?: (kind: RewriteKind) => void;
   x:       number;
   y:       number;
   onClose: () => void;
@@ -32,6 +42,16 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
   // props would hit a disposed <Show> ("Stale read") in the parent.
   const commit = { ...props.commit };
   const repoId = props.repoId;
+  const { rewrite, onRewrite } = props;
+  const [remotes] = createResource(() => repoId, id => invoke<RemoteInfo[] | null>('cmd_get_remotes', { repoId: id }).catch(() => null));
+  const linkReason = () => { const r = remotes(); return (r ? linkUnavailableReason(r, null) : null) ?? undefined; };
+  const rewriteItem = (kind: RewriteKind, hint?: string) => {
+    const can = rewrite?.(kind) ?? 'Not available here';
+    return (
+      <MenuItem label={REWRITE_LABEL[kind]} hint={hint} disabled={can !== true} title={can === true ? undefined : can}
+        danger={kind === 'drop'} onClick={act(() => onRewrite?.(kind))} />
+    );
+  };
   const sha = () => commit.sha;
 
   // Close first so prompts/confirm dialogs are not stacked under the menu.
@@ -124,12 +144,28 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
       <MenuItem label="View details" hint="Enter" onClick={act(() => openModal('commit-details', sha()))} />
       <MenuItem label="Copy SHA" onClick={copy(sha(), 'SHA')} />
       <MenuItem label="Copy message" onClick={copy(commit.message_short, 'Message')} />
+      <MenuItem label="Copy link to commit" disabled={!!linkReason()} title={linkReason()} onClick={act(() => copyHostingLink(repoId, { kind: 'commit', sha: sha() }))} />
+      <MenuItem label="Open commit on the web" disabled={!!linkReason()} title={linkReason()} onClick={act(() => openHostingLink(repoId, { kind: 'commit', sha: sha() }))} />
+      <MenuItem label="Export as patch…" onClick={act(() => exportCommits(repoId, [sha()], [commit.message_short], 'file'))} />
       <MenuSep />
       <MenuItem label="Create branch here…" onClick={createBranch} />
       <MenuItem label="Create tag here…" onClick={createTag} />
+      <MenuItem label="Create worktree here…" onClick={act(() => createWorktreeFrom(sha()))} />
       <MenuSep />
       <MenuItem label="Cherry-pick commit" onClick={cherryPick} disabled={props.isHead} />
       <MenuItem label="Revert commit…" onClick={revert} />
+      <MenuSep />
+      <MenuItem label="Explain with AI" onClick={act(() => explainCommits([sha()]))} />
+      <MenuItem label="Recompose later commits with AI…" hint="unpushed" onClick={act(() => recomposeCommits(sha()))} />
+      <Show when={rewrite}>
+        <MenuSep />
+        {rewriteItem('reword')}
+        {rewriteItem('edit')}
+        {rewriteItem('move-up', 'Alt+↑')}
+        {rewriteItem('move-down', 'Alt+↓')}
+        {rewriteItem('fixup')}
+        {rewriteItem('drop')}
+      </Show>
       <MenuSep />
       <MenuItem label="Reset current branch here (soft)…" onClick={reset('soft')} disabled={props.isHead} />
       <MenuItem label="Reset current branch here (mixed)…" onClick={reset('mixed')} disabled={props.isHead} />

@@ -1,0 +1,70 @@
+/* Working tree extras: partial discard, file list views, mode changes, tools. */
+.diff-stage-hunk.wt-danger:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--removed) 18%, transparent);
+  color: var(--removed);
+}
+.dv-hunk-header .diff-stage-hunk + .diff-stage-hunk { margin-left: 4px; }
+.mode-badge {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 0 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  color: var(--fg-3);
+  flex-shrink: 0;
+}
+.wt-filemode-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 11px;
+  color: var(--fg-2);
+  background: var(--fix-soft);
+  border-bottom: 1px solid var(--border);
+}
+.wt-filemode-banner > span { flex: 1; }
+.wt-filemode-banner code { font-family: var(--font-mono); }
+.restore-files-hint { font-size: 12px; color: var(--fg-3); margin: 0 0 8px; }
+.restore-files-hint code { font-family: var(--font-mono); }
+.restore-files-actions { display: flex; gap: 6px; margin-bottom: 6px; }
+.restore-files-list { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px; }
+.restore-files-row { display: flex; align-items: center; gap: 6px; padding: 2px 4px; }
+.restore-files-path { font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wt-bulk-label { font-size: 11px; color: var(--fg-3); margin-left: auto; }
+.stash-files { margin-top: 10px; max-height: 40vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.stash-file { display: flex; align-items: center; gap: 6px; padding: 3px 6px; }
+.stash-file-path { flex: 1; font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stash-pick-list { margin-top: 8px; max-height: 30vh; }
+.file-list-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.file-list-filter {
+  flex: 1;
+  min-width: 60px;
+  font-size: 12px;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-3);
+  color: var(--fg);
+}
+.file-list-sort {
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-3);
+  color: var(--fg-2);
+}
+.wt-folder-row { gap: 4px; cursor: pointer; }
+.wt-folder-chevron { display: inline-block; width: 12px; color: var(--fg-3); transition: transform 120ms; }
+.wt-folder-chevron.collapsed { transform: rotate(-90deg); }
+.wt-folder-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); font-size: 12px; }
+.dv-files .file-list-bar { padding: 4px 6px; flex-wrap: wrap; }
+.wt-menu { max-height: calc(100vh - 16px); overflow-y: auto; }
+.wt-show-all { display: block; margin: 6px 12px; }

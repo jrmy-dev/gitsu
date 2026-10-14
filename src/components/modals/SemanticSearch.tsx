@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
 import { closeModal } from '../../stores/appStore';
 import { errorMessage } from '../../utils/errorHandler';
-import { formatRelativeDate } from '../../utils/gitUtils';
+import { formatDate } from '../../utils/dateFormat';
 import { suggestSearchTerms } from '../../utils/searchTerms';
 import { setSelectedCommitSha, getActiveRepo } from '../../stores/repoStore';
 import type { CommitInfo } from '../../types';
@@ -122,7 +122,7 @@ export function SemanticSearch() {
                 </div>
                 <p class="src-reason">
                   <Show when={r.author}>{r.author}</Show>
-                  <Show when={r.date}>{' · '}{formatRelativeDate(r.date!)}</Show>
+                  <Show when={r.date}>{' · '}{formatDate(r.date!)}</Show>
                   <Show when={r.reason}>{r.author || r.date ? ' · ' : ''}{r.reason}</Show>
                 </p>
               </div>

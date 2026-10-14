@@ -301,7 +301,6 @@ pub fn bisect_skip(repo_path: &str) -> Result<BisectStatus, String> {
 }
 
 /// Current bisect progress without changing anything, or None when no bisect runs.
-#[allow(dead_code)]
 pub fn get_bisect_status(repo_path: &str) -> Result<Option<BisectStatus>, String> {
     let repo = Repository::open(repo_path).map_err(err)?;
     let Some(state) = load_state(&repo)? else { return Ok(None) };
@@ -330,6 +329,181 @@ pub fn abort_bisect(repo_path: &str) -> Result<(), String> {
         std::fs::remove_file(&path).map_err(err)?;
     }
     Ok(())
+}
+
+// ── Automated bisect (`git bisect run`) ──────────────────────────────────────
+
+/// What an exit code of the test command means, as for `git bisect run`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunVerdict {
+    Good,
+    Bad,
+    Skip,
+    /// The command could not decide (exit code 128 and above, negative, or killed): stop.
+    Abort,
+}
+
+pub fn classify_exit(code: Option<i32>) -> RunVerdict {
+    match code {
+        Some(0) => RunVerdict::Good,
+        Some(125) => RunVerdict::Skip,
+        Some(1..=127) => RunVerdict::Bad,
+        _ => RunVerdict::Abort,
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BisectRunStep {
+    /// Commit the command was run on.
+    pub tested_sha: String,
+    /// "good" | "bad" | "skip".
+    pub verdict: String,
+    pub exit_code: Option<i32>,
+    /// End of the command's output.
+    pub output: String,
+    /// Progress after marking it (the next commit to test, or the result).
+    pub status: BisectStatus,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BisectRunResult {
+    pub status: BisectStatus,
+    /// Commits tested by the command.
+    pub steps: usize,
+    /// Why the run stopped before the end (the bisect itself stays in progress).
+    pub stopped: Option<String>,
+    pub last_output: String,
+}
+
+const RUN_OUTPUT_TAIL: usize = 4000;
+
+fn output_tail(out: &std::process::Output) -> String {
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    let text = text.trim();
+    if text.len() <= RUN_OUTPUT_TAIL {
+        return text.to_string();
+    }
+    let mut start = text.len() - RUN_OUTPUT_TAIL;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    format!("…{}", &text[start..])
+}
+
+/// The test command run in the working tree: `cmd` on Windows (`sh` inside a WSL
+/// distribution), `sh` elsewhere.
+pub fn script_command(cwd: &str, script: &str) -> std::process::Command {
+    use std::process::{Command, Stdio};
+    #[cfg(windows)]
+    let mut cmd = {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut c = match crate::wsl::parse(cwd) {
+            Some(w) => {
+                let mut c = Command::new("wsl.exe");
+                c.args(["-d", &w.distro, "--cd", &w.linux_path, "--exec", "sh", "-c", script]);
+                c
+            }
+            None => {
+                let mut c = Command::new("cmd");
+                // `/S` with the whole line quoted: cmd strips only those outer quotes, so the
+                // user's own quoting reaches the command unchanged.
+                c.raw_arg(format!("/D /S /C \"{}\"", script));
+                c.current_dir(cwd);
+                c
+            }
+        };
+        c.creation_flags(CREATE_NO_WINDOW);
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]).current_dir(cwd);
+        c
+    };
+    cmd.stdin(Stdio::null());
+    cmd
+}
+
+fn run_result(status: BisectStatus, steps: usize, stopped: Option<String>, last_output: String) -> BisectRunResult {
+    BisectRunResult { status, steps, stopped, last_output }
+}
+
+/// Runs `script` on each commit the bisect checks out and marks it from the exit code until
+/// the first bad commit is found, the command aborts or `cancelled` returns true. With
+/// `timeout`, a command running longer is killed and stops the run like an abort.
+pub fn bisect_run(
+    repo_path: &str,
+    script: &str,
+    timeout: Option<std::time::Duration>,
+    cancelled: &dyn Fn() -> bool,
+    on_step: &mut dyn FnMut(&BisectRunStep),
+) -> Result<BisectRunResult, String> {
+    let script = script.trim();
+    if script.is_empty() {
+        return Err("Enter the command that tests a commit".to_string());
+    }
+    let mut status = get_bisect_status(repo_path)?.ok_or_else(|| "No bisect in progress. Start one first.".to_string())?;
+    // Skipped commits add steps; a generous bound still ends a run that never converges.
+    let limit = status.remaining_count * 2 + 16;
+    let mut steps = 0;
+    let mut last_output = String::new();
+    loop {
+        if cancelled() {
+            return Ok(run_result(status, steps, Some("Cancelled".to_string()), last_output));
+        }
+        let tested = status.current_sha.clone();
+        let mut limits = crate::util::RunLimits::bounded(cancelled).capped();
+        limits.total = timeout;
+        let out = match crate::util::command_output_limited(script_command(repo_path, script), None, &limits) {
+            Ok(o) => o,
+            Err(e) if e == crate::util::CANCELLED || cancelled() => {
+                return Ok(run_result(status, steps, Some("Cancelled".to_string()), last_output));
+            }
+            Err(_) if timeout.is_some() => {
+                let stopped = format!(
+                    "The command did not finish within {} s on {}: it was stopped and the run with it, like an abort. The bisect stays in progress.",
+                    timeout.map_or(0, |t| t.as_secs()),
+                    short_sha(oid(&tested)?)
+                );
+                return Ok(run_result(status, steps, Some(stopped), last_output));
+            }
+            Err(e) => return Err(format!("Could not run the command: {}", e)),
+        };
+        last_output = output_tail(&out);
+        let code = out.status.code();
+        let verdict = match classify_exit(code) {
+            RunVerdict::Good => "good",
+            RunVerdict::Bad => "bad",
+            RunVerdict::Skip => "skip",
+            RunVerdict::Abort => {
+                let why = code.map(|c| format!("exit code {}", c)).unwrap_or_else(|| "no exit code (killed)".to_string());
+                let stopped = format!(
+                    "The command ended with {} on {}: the run stopped (codes 128 and above abort, like git bisect run).",
+                    why,
+                    short_sha(oid(&tested)?)
+                );
+                return Ok(run_result(status, steps, Some(stopped), last_output));
+            }
+        };
+        status = mark(repo_path, verdict)?;
+        steps += 1;
+        on_step(&BisectRunStep {
+            tested_sha: tested,
+            verdict: verdict.to_string(),
+            exit_code: code,
+            output: last_output.clone(),
+            status: status.clone(),
+        });
+        if status.is_complete {
+            return Ok(run_result(status, steps, None, last_output));
+        }
+        if steps >= limit {
+            return Ok(run_result(status, steps, Some(format!("Stopped after {} steps", steps)), last_output));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -419,5 +593,65 @@ mod tests {
         assert!(status.result_summary.is_none());
         assert!(status.message.contains("Could not isolate"), "{}", status.message);
         assert!(status.message.contains(&shas[7][..7]), "{}", status.message);
+    }
+
+    #[test]
+    fn exit_codes_map_like_git_bisect_run() {
+        assert_eq!(classify_exit(Some(0)), RunVerdict::Good);
+        assert_eq!(classify_exit(Some(1)), RunVerdict::Bad);
+        assert_eq!(classify_exit(Some(127)), RunVerdict::Bad);
+        assert_eq!(classify_exit(Some(125)), RunVerdict::Skip);
+        assert_eq!(classify_exit(Some(128)), RunVerdict::Abort);
+        assert_eq!(classify_exit(Some(-1)), RunVerdict::Abort);
+        assert_eq!(classify_exit(None), RunVerdict::Abort);
+    }
+
+    #[cfg(windows)]
+    const TEST_BUG: &str = "if exist bug (exit 1) else (exit 0)";
+    #[cfg(not(windows))]
+    const TEST_BUG: &str = "test ! -f bug";
+
+    #[test]
+    fn bisect_run_finds_culprit_with_a_command() {
+        let (dir, shas) = setup();
+        let p = dir.path().to_str().unwrap();
+        start_bisect(p, &shas[9], &shas[0]).unwrap();
+        let mut seen = Vec::new();
+        let result = bisect_run(p, TEST_BUG, None, &|| false, &mut |s| seen.push(s.verdict.clone())).unwrap();
+        assert!(result.stopped.is_none(), "{:?}", result.stopped);
+        assert_eq!(result.status.result_sha.as_deref(), Some(shas[6].as_str()));
+        assert_eq!(result.steps, seen.len());
+        assert!(seen.iter().any(|v| v == "good") && seen.iter().any(|v| v == "bad"));
+        assert_eq!(git(p, &["symbolic-ref", "HEAD"]), "refs/heads/main");
+    }
+
+    #[test]
+    fn bisect_run_stops_on_abort_code_and_on_cancel() {
+        let (dir, shas) = setup();
+        let p = dir.path().to_str().unwrap();
+        start_bisect(p, &shas[9], &shas[0]).unwrap();
+        let result = bisect_run(p, "exit 200", None, &|| false, &mut |_| {}).unwrap();
+        assert!(result.stopped.as_deref().unwrap_or("").contains("200"), "{:?}", result.stopped);
+        assert_eq!(result.steps, 0);
+        assert!(get_bisect_status(p).unwrap().is_some(), "bisect still in progress");
+
+        let result = bisect_run(p, TEST_BUG, None, &|| true, &mut |_| {}).unwrap();
+        assert_eq!(result.stopped.as_deref(), Some("Cancelled"));
+        abort_bisect(p).unwrap();
+        assert!(bisect_run(p, TEST_BUG, None, &|| false, &mut |_| {}).is_err(), "no bisect in progress");
+    }
+
+    #[test]
+    fn bisect_run_timeout_stops_the_run() {
+        let (dir, shas) = setup();
+        let p = dir.path().to_str().unwrap();
+        start_bisect(p, &shas[9], &shas[0]).unwrap();
+        let slow = if cfg!(windows) { "ping -n 30 127.0.0.1 >nul" } else { "sleep 30" };
+        let started = std::time::Instant::now();
+        let result = bisect_run(p, slow, Some(std::time::Duration::from_secs(1)), &|| false, &mut |_| {}).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(result.stopped.as_deref().unwrap_or("").contains("did not finish within 1 s"), "{:?}", result.stopped);
+        assert_eq!(result.steps, 0);
+        assert!(get_bisect_status(p).unwrap().is_some(), "bisect still in progress");
     }
 }

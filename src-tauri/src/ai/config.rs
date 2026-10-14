@@ -63,6 +63,9 @@ impl AIProvider {
     }
 }
 
+/// Model of a new configuration: OpenRouter's router picks a suitable model per request.
+pub const DEFAULT_MODEL: &str = "openrouter/auto";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AIConfigFile {
     pub provider: AIProvider,

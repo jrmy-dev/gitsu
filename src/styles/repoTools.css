@@ -1,0 +1,7 @@
+/* GitFlow dialogs and sidebar section. */
+.flow-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.flow-field { display: flex; flex-direction: column; min-width: 0; }
+.flow-plan { margin: 4px 0 8px; padding-left: 20px; font-size: 12px; color: var(--fg-2); line-height: 1.6; }
+.flow-group-label { padding: 6px 12px 2px 28px; font-size: var(--fs-xs, 11px); color: var(--fg-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.sidebar-flow-row.current .sb-row-name { color: var(--accent-2); font-weight: 600; }
+.flow-actions { display: flex; flex-wrap: wrap; gap: 4px; }

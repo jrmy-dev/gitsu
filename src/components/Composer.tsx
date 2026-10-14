@@ -1,13 +1,16 @@
-import { createSignal, createResource, createEffect, on, Show, For } from 'solid-js';
+import { createSignal, createResource, createEffect, createMemo, on, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { commitDraft, setCommitDraft, openRepos } from '../stores/repoStore';
 import { openModal, activeModal, appSettings } from '../stores/appStore';
+import { effectiveSettings } from '../stores/repoSettings';
 import type { CommitDraft, CommitTemplate } from '../stores/repoStore';
 import { exclusive, runPush } from '../gitActions';
-import type { AISettingsInfo, CommitDetailsInfo, ReflogEntry } from '../types';
-import { buildCommitMessage, parseCommitMessage } from '../utils/commitMessage';
+import type { AISettingsInfo, CommitDetailsInfo, CommitTemplateInfo, ReflogEntry } from '../types';
+import { appendCoAuthors, buildCommitMessage, parseCommitMessage, stripTemplateComments, templateToDraft } from '../utils/commitMessage';
 import { toastError } from '../utils/errorHandler';
 import { showToast } from './Toast';
+import { ensureAiConsent } from '../actions/aiActions';
+import { CoAuthorPicker } from './CoAuthorPicker';
 
 const CONVENTIONAL_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor', 'test', 'style', 'perf', 'ci', 'build', 'revert'];
 
@@ -22,6 +25,9 @@ const PROVIDER_LABELS: Record<string, string> = {
 
 // Unsent drafts per repository, so switching tabs neither loses nor leaks a message.
 const draftsByRepo = new Map<string, CommitDraft>();
+// Last `commit.template` read per repository, and the draft text it was prefilled as.
+const templatesByRepo = new Map<string, CommitTemplateInfo>();
+const prefilledByRepo = new Map<string, string>();
 
 /** Previous HEAD message loaded for an amend, and the draft text it produced. */
 interface AmendSource { repoId: string; message: string; built: string }
@@ -39,7 +45,14 @@ export function Composer(props: ComposerProps) {
   const [showEmojis, setShowEmojis] = createSignal(false);
   const [busy,       setBusy]       = createSignal(false);
   const [amend,      setAmend]      = createSignal(false);
+  const [skipHooks,  setSkipHooks]  = createSignal(effectiveSettings(props.repoId).skip_hooks_by_default);
   let amendSource: AmendSource | null = null;
+
+  // Follows the setting (repository's, else global; also once it has loaded); the toggle then
+  // overrides it until that setting changes. The memo keeps saving any other setting from
+  // resetting the toggle.
+  const skipHooksDefault = createMemo(() => effectiveSettings(props.repoId).skip_hooks_by_default);
+  createEffect(on(skipHooksDefault, v => setSkipHooks(v), { defer: true }));
 
   // The panel is not re-created on repo switch: park this repo's draft and drop the amend
   // state, or an amend would rewrite the new repo's HEAD with the old repo's message.
@@ -48,8 +61,10 @@ export function Composer(props: ComposerProps) {
     setAmend(false);
     amendSource = null;
     const saved = id ? draftsByRepo.get(id) : undefined;
-    setCommitDraft(d => saved ?? { ...d, subject: '', body: '', scope: '', breaking: false });
+    setCommitDraft(d => saved ?? { ...d, subject: '', body: '', scope: '', breaking: false, coAuthors: [] });
   }, { defer: true }));
+
+  createEffect(on(() => props.repoId, (id) => { if (id) void prefillTemplate(id); }));
 
   // Refetch whenever a modal opens/closes so the chip reflects changes saved in AI settings.
   const [aiSettings] = createResource(
@@ -90,7 +105,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const commitLabel = () => {
-    const suffix = draft().push ? ' & push' : '';
+    const suffix = (draft().push ? ' & push' : '') + (skipHooks() ? ' (skip hooks)' : '');
     if (amend()) return `Amend last commit${suffix}`;
     if (willStageAll()) return `Stage all & commit (${props.changesCount})${suffix}`;
     if (props.stagedCount > 0) return `Commit ${props.stagedCount} file${props.stagedCount > 1 ? 's' : ''}${suffix}`;
@@ -104,16 +119,51 @@ export function Composer(props: ComposerProps) {
     if (parsed.body) setShowBody(true);
   }
 
-  /** The message to commit: the untouched previous message (byte for byte) when amending without edits. */
+  /** True while the draft is still the commit template as it was prefilled. */
+  const untouchedTemplate = (id: string) => prefilledByRepo.get(id) === buildCommitMessage(draft());
+
+  /** Prefills an empty draft with the repository's `commit.template`; never replaces a draft. */
+  async function prefillTemplate(id: string) {
+    const info = await invoke<CommitTemplateInfo>('cmd_get_commit_template', { repoId: id }).catch(() => null);
+    if (!info) return;
+    templatesByRepo.set(id, info);
+    const d = draft();
+    if (!info.template || props.repoId !== id || amend() || d.subject.trim() || d.body.trim()) return;
+    const t = templateToDraft(info.template, info.comment_char);
+    if (t.subject) {
+      applyMessage(t.body ? `${t.subject}\n\n${t.body}` : t.subject);
+    } else if (t.body) {
+      setCommitDraft(prev => ({ ...prev, body: t.body }));
+      setShowBody(true);
+    }
+    prefilledByRepo.set(id, buildCommitMessage(draft()));
+  }
+
+  /**
+   * The message to commit: the untouched previous message (byte for byte) when amending
+   * without edits, otherwise the draft without the template's comment lines; then the
+   * co-author trailers.
+   */
   function finalMessage(id: string, isAmend: boolean): string {
-    const built = buildCommitMessage(draft());
-    if (isAmend && amendSource && amendSource.repoId === id && amendSource.built === built) return amendSource.message;
-    return built;
+    const d = draft();
+    const built = buildCommitMessage(d);
+    if (!built) return '';
+    let message = built;
+    if (isAmend && amendSource && amendSource.repoId === id && amendSource.built === built) {
+      message = amendSource.message;
+    } else {
+      const template = templatesByRepo.get(id);
+      if (template?.template != null && appSettings().strip_comment_lines) {
+        message = stripTemplateComments(built, template.template, template.comment_char);
+      }
+    }
+    return message ? appendCoAuthors(message, d.coAuthors ?? []) : '';
   }
 
   async function suggestWithAI() {
     const id = props.repoId;
     if (streaming() || !id) return;
+    if (!(await ensureAiConsent(id, { feature: 'commit', template: draft().template }))) return;
     setStreaming(true);
     try {
       const msg = await invoke<string>('cmd_generate_commit_message', {
@@ -144,9 +194,9 @@ export function Composer(props: ComposerProps) {
     const next = !amend();
     setAmend(next);
     const id = props.repoId;
-    if (!next || !id || draft().subject.trim()) return;
+    if (!next || !id || (draft().subject.trim() && !untouchedTemplate(id))) return;
     const msg = await headMessage(id);
-    if (msg && amend() && props.repoId === id && !draft().subject.trim()) {
+    if (msg && amend() && props.repoId === id && (!draft().subject.trim() || untouchedTemplate(id))) {
       applyMessage(msg);
       amendSource = { repoId: id, message: msg, built: buildCommitMessage(draft()) };
     }
@@ -161,7 +211,10 @@ export function Composer(props: ComposerProps) {
     }
     const isAmend = amend();
     const message = finalMessage(id, isAmend);
-    if (!message) return;
+    if (!message) {
+      showToast('The commit message is empty once comment lines are removed', 'info');
+      return;
+    }
     const push = draft().push;
     const stageAll = willStageAll();
     setBusy(true);
@@ -171,13 +224,14 @@ export function Composer(props: ComposerProps) {
         try {
           if (stageAll) await invoke('cmd_stage_all', { repoId: id });
           const sha = await invoke<string>('cmd_create_commit', {
-            repoId: id, message, amend: isAmend, sign: appSettings().gpg_sign_commits,
+            repoId: id, message, amend: isAmend, sign: effectiveSettings(id).gpg_sign_commits, skipHooks: skipHooks(),
           });
           committed = true;
           if (props.repoId === id) {
-            setCommitDraft(d => ({ ...d, subject: '', body: '', scope: '', breaking: false }));
+            setCommitDraft(d => ({ ...d, subject: '', body: '', scope: '', breaking: false, coAuthors: [] }));
             setAmend(false);
             amendSource = null;
+            void prefillTemplate(id);
           } else {
             draftsByRepo.delete(id);
           }
@@ -197,14 +251,15 @@ export function Composer(props: ComposerProps) {
   }
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    // Ctrl/⌘+Shift+Enter is the global "Stage all and commit".
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
       e.preventDefault();
       doCommit();
     }
   };
 
   return (
-    <div class="composer" onKeyDown={onKeyDown}>
+    <div class="composer" data-toast-avoid onKeyDown={onKeyDown}>
       {/* Template tabs */}
       <div class="composer-tabs">
         <div class="composer-seg">
@@ -293,6 +348,7 @@ export function Composer(props: ComposerProps) {
         <input
           class="composer-subject-input"
           aria-label="Commit summary"
+          spellcheck={appSettings().commit_spellcheck}
           placeholder={amend() ? 'Amended commit message…' : 'Commit message…'}
           value={draft().subject}
           onInput={e => setCommitDraft(d => ({ ...d, subject: e.currentTarget.value }))}
@@ -330,11 +386,18 @@ export function Composer(props: ComposerProps) {
         <textarea
           class="composer-body"
           aria-label="Commit description"
+          spellcheck={appSettings().commit_spellcheck}
           placeholder="Optional extended description…"
           value={draft().body}
           onInput={e => setCommitDraft(d => ({ ...d, body: e.currentTarget.value }))}
         />
       </Show>
+
+      <CoAuthorPicker
+        repoId={props.repoId}
+        value={draft().coAuthors ?? []}
+        onChange={coAuthors => setCommitDraft(d => ({ ...d, coAuthors }))}
+      />
 
       {/* AI row */}
       <div class="composer-ai-row">
@@ -357,6 +420,14 @@ export function Composer(props: ComposerProps) {
             onChange={e => setCommitDraft(d => ({ ...d, push: e.currentTarget.checked }))}
           />
           push after
+        </label>
+        <label class="composer-push-toggle" title="Commit without running the pre-commit and commit-msg hooks (like git commit --no-verify)">
+          <input
+            type="checkbox"
+            checked={skipHooks()}
+            onChange={e => setSkipHooks(e.currentTarget.checked)}
+          />
+          skip hooks
         </label>
       </div>
 

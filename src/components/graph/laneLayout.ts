@@ -20,6 +20,10 @@
 // (`danglingLanes`), where the renderer fades the lines out: the history does
 // continue below, and freeing those lanes early would visually connect
 // unrelated commits.
+//
+// Rows only depend on the rows above them, so a history loaded page by page is
+// laid out incrementally (`LaneAllocator.append`) with the same result as one
+// pass over all rows.
 
 export interface LayoutInput {
   sha:     string;
@@ -53,101 +57,150 @@ export interface LayoutOptions {
 }
 
 export function computeLaneLayout(input: LayoutInput[], opts: LayoutOptions = {}): GraphLayout {
-  const n = input.length;
+  const a = new LaneAllocator(opts.mainTip ?? null);
+  a.append(input);
+  return a.layout();
+}
 
-  // First-parent chain of the main tip, restricted to the loaded window.
-  const chain = new Set<string>();
-  if (opts.mainTip) {
-    const firstParent = new Map<string, string | undefined>();
-    for (let i = 0; i < n; i++) firstParent.set(input[i].sha, input[i].parents[0]);
-    let cur: string | undefined = opts.mainTip;
-    while (cur && firstParent.has(cur) && !chain.has(cur)) {
-      chain.add(cur);
-      cur = firstParent.get(cur);
-    }
+/** Lane allocation that can be continued when more rows (the next page) are loaded. */
+export class LaneAllocator {
+  readonly mainTip: string | null;
+  /** Rows laid out so far, in input order. */
+  readonly rows: RowLayout[] = [];
+  /** Shas of the rows laid out so far (to check that new input extends them). */
+  readonly shas: string[] = [];
+  /** Parents of those rows: the same SHAs can come back with other parents (a WIP row after a checkout). */
+  private readonly parentKeys: string[] = [];
+  private readonly lanes: Array<string | null> = [];     // lane -> sha it waits for
+  private readonly waiting = new Map<string, number[]>(); // sha  -> lanes waiting for it
+  private readonly chain = new Set<string>();
+  /** Next sha of the main chain, not loaded yet. */
+  private chainNext: string | null;
+  private chainLeft = 0;
+  private laneCount = 0;
+
+  constructor(mainTip: string | null) {
+    this.mainTip = mainTip;
+    this.chainNext = mainTip;
   }
-  let chainLeft = chain.size;
 
-  const lanes: Array<string | null> = [];          // lane -> sha it waits for
-  const waiting = new Map<string, number[]>();      // sha  -> lanes waiting for it
-  const rows: RowLayout[] = new Array(n);
-  let laneCount = 0;
+  /**
+   * The main tip is not among the rows yet: lane 0 was not reserved above it, so rows that
+   * reach it must be laid out again from the top instead of appended.
+   */
+  get tipPending(): boolean {
+    return this.mainTip !== null && this.chain.size === 0;
+  }
 
-  const wait = (lane: number, sha: string) => {
-    lanes[lane] = sha;
-    const w = waiting.get(sha);
-    if (w) { w.push(lane); if (w.length > 1) w.sort((a, b) => a - b); }
-    else waiting.set(sha, [lane]);
-  };
-
-  // Lane 0 stays reserved while the main chain still has rows to place.
-  const freeLane = (exclude: number): number => {
-    let l = chainLeft > 0 ? 1 : 0;
-    while (l < lanes.length && (lanes[l] != null || l === exclude)) l++;
-    while (lanes.length <= l) lanes.push(null);
-    return l;
-  };
-
-  for (let i = 0; i < n; i++) {
-    const { sha, parents } = input[i];
-
-    const ws = waiting.get(sha) ?? [];
-    if (ws.length) {
-      waiting.delete(sha);
-      for (const l of ws) lanes[l] = null;
+  /** True when `input` starts with exactly the rows laid out so far (same SHAs and parents). */
+  extends(input: readonly LayoutInput[]): boolean {
+    if (input.length < this.shas.length) return false;
+    for (let i = this.shas.length - 1; i >= 0; i--) {
+      if (input[i].sha !== this.shas[i] || input[i].parents.join(' ') !== this.parentKeys[i]) return false;
     }
+    return true;
+  }
 
-    let lane: number;
-    let top: boolean;
-    let joins: number[];
-    if (chain.has(sha)) {
-      lane = 0;
-      top = ws.includes(0);
-      joins = ws.filter(l => l !== 0);
-      chainLeft--;
-    } else if (ws.length) {
-      lane = ws[0];
-      top = true;
-      joins = ws.slice(1);
-    } else {
-      lane = freeLane(-1);
-      top = false;
-      joins = [];
-    }
+  layout(): GraphLayout {
+    const danglingLanes: number[] = [];
+    for (let l = 0; l < this.lanes.length; l++) if (this.lanes[l] != null) danglingLanes.push(l);
+    // A new array per call: consumers compare layouts by identity.
+    return { rows: this.rows.slice(), laneCount: this.laneCount, danglingLanes };
+  }
 
-    const through: number[] = [];
-    for (let l = 0; l < lanes.length; l++) if (lanes[l] != null && l !== lane) through.push(l);
+  /** Lays out `input` rows after the ones already placed. */
+  append(input: readonly LayoutInput[]): void {
+    const { lanes, waiting, chain, rows } = this;
+    const n = input.length;
 
-    let bottom = false;
-    const forks: number[] = [];
-    for (let p = 0; p < parents.length; p++) {
-      const ps = parents[p];
-      if (p === 0) { wait(lane, ps); bottom = true; continue; }
-      if (parents.indexOf(ps) !== p) continue; // duplicate parent entry
-      const existing = waiting.get(ps);
-      if (existing && existing.length) {
-        const target = existing.find(l => l !== lane) ?? existing[0];
-        if (target !== lane) forks.push(target);
-        continue;
+    // Extend the main tip's first-parent chain through the new rows.
+    if (this.chainNext) {
+      const firstParent = new Map<string, string | undefined>();
+      for (let i = 0; i < n; i++) firstParent.set(input[i].sha, input[i].parents[0]);
+      let cur: string | undefined = this.chainNext;
+      while (cur && firstParent.has(cur) && !chain.has(cur)) {
+        chain.add(cur);
+        this.chainLeft++;
+        cur = firstParent.get(cur);
       }
-      const l = freeLane(lane);
-      wait(l, ps);
-      forks.push(l);
+      this.chainNext = cur && !chain.has(cur) ? cur : null;
     }
 
-    rows[i] = { lane, top, bottom, through, joins, forks };
+    const wait = (lane: number, sha: string) => {
+      lanes[lane] = sha;
+      const w = waiting.get(sha);
+      if (w) { w.push(lane); if (w.length > 1) w.sort((a, b) => a - b); }
+      else waiting.set(sha, [lane]);
+    };
 
-    if (lane + 1 > laneCount) laneCount = lane + 1;
-    for (const l of forks) if (l + 1 > laneCount) laneCount = l + 1;
-    for (const l of through) if (l + 1 > laneCount) laneCount = l + 1;
-    for (const l of joins) if (l + 1 > laneCount) laneCount = l + 1;
+    // Lane 0 stays reserved while the main chain still has rows to place.
+    const freeLane = (exclude: number): number => {
+      let l = this.chainLeft > 0 ? 1 : 0;
+      while (l < lanes.length && (lanes[l] != null || l === exclude)) l++;
+      while (lanes.length <= l) lanes.push(null);
+      return l;
+    };
 
-    // Trim trailing empty lanes so freeLane stays cheap.
-    while (lanes.length && lanes[lanes.length - 1] == null) lanes.pop();
+    let laneCount = this.laneCount;
+    for (let i = 0; i < n; i++) {
+      const { sha, parents } = input[i];
+
+      const ws = waiting.get(sha) ?? [];
+      if (ws.length) {
+        waiting.delete(sha);
+        for (const l of ws) lanes[l] = null;
+      }
+
+      let lane: number;
+      let top: boolean;
+      let joins: number[];
+      if (chain.has(sha)) {
+        lane = 0;
+        top = ws.includes(0);
+        joins = ws.filter(l => l !== 0);
+        this.chainLeft--;
+      } else if (ws.length) {
+        lane = ws[0];
+        top = true;
+        joins = ws.slice(1);
+      } else {
+        lane = freeLane(-1);
+        top = false;
+        joins = [];
+      }
+
+      const through: number[] = [];
+      for (let l = 0; l < lanes.length; l++) if (lanes[l] != null && l !== lane) through.push(l);
+
+      let bottom = false;
+      const forks: number[] = [];
+      for (let p = 0; p < parents.length; p++) {
+        const ps = parents[p];
+        if (p === 0) { wait(lane, ps); bottom = true; continue; }
+        if (parents.indexOf(ps) !== p) continue; // duplicate parent entry
+        const existing = waiting.get(ps);
+        if (existing && existing.length) {
+          const target = existing.find(l => l !== lane) ?? existing[0];
+          if (target !== lane) forks.push(target);
+          continue;
+        }
+        const l = freeLane(lane);
+        wait(l, ps);
+        forks.push(l);
+      }
+
+      rows.push({ lane, top, bottom, through, joins, forks });
+      this.shas.push(sha);
+      this.parentKeys.push(parents.join(' '));
+
+      if (lane + 1 > laneCount) laneCount = lane + 1;
+      for (const l of forks) if (l + 1 > laneCount) laneCount = l + 1;
+      for (const l of through) if (l + 1 > laneCount) laneCount = l + 1;
+      for (const l of joins) if (l + 1 > laneCount) laneCount = l + 1;
+
+      // Trim trailing empty lanes so freeLane stays cheap.
+      while (lanes.length && lanes[lanes.length - 1] == null) lanes.pop();
+    }
+    this.laneCount = laneCount;
   }
-
-  const danglingLanes: number[] = [];
-  for (let l = 0; l < lanes.length; l++) if (lanes[l] != null) danglingLanes.push(l);
-
-  return { rows, laneCount, danglingLanes };
 }

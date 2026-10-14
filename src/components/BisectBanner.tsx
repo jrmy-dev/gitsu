@@ -6,6 +6,7 @@ import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { RepoStateBanner } from './RepoStateBanner';
 import { exclusive } from '../gitActions';
+import { bisectRun, cancelBisectRun } from '../repoTools/bisectRun';
 
 export interface BisectStatusDTO {
   current_sha: string;
@@ -108,6 +109,11 @@ export function BisectBanner() {
     openModal('commit-details', sha);
   }
 
+  const runningHere = () => {
+    const run = bisectRun();
+    return run?.running && run.repoId === activeRepoId() ? run : null;
+  };
+
   const progress = () => {
     const b = bisect();
     return b.total ? Math.min(100, Math.max(0, (1 - b.remaining / b.total) * 100)) : 0;
@@ -131,10 +137,27 @@ export function BisectBanner() {
           <div class="bisect-progress">
             <div class="bisect-progress-fill" style={`width:${progress()}%`} />
           </div>
-          <button class="btn-feat" disabled={busy()} onClick={() => mark('cmd_bisect_good')}>Good</button>
-          <button class="btn-bad" disabled={busy()} onClick={() => mark('cmd_bisect_bad')}>Bad</button>
-          <button class="btn-secondary bisect-small-btn" disabled={busy()} title="This commit can't be tested" onClick={() => mark('cmd_bisect_skip')}>Skip</button>
-          <button class="btn-secondary bisect-small-btn bisect-abort" disabled={busy()} onClick={abort}>Abort</button>
+          <Show
+            when={runningHere()}
+            fallback={
+              <>
+                <button class="btn-feat" disabled={busy()} onClick={() => mark('cmd_bisect_good')}>Good</button>
+                <button class="btn-bad" disabled={busy()} onClick={() => mark('cmd_bisect_bad')}>Bad</button>
+                <button class="btn-secondary bisect-small-btn" disabled={busy()} title="This commit can't be tested" onClick={() => mark('cmd_bisect_skip')}>Skip</button>
+                <button class="btn-secondary bisect-small-btn" disabled={busy()} title="Run a test command on each commit automatically" onClick={() => openModal('bisect-run')}>Run…</button>
+                <button class="btn-secondary bisect-small-btn bisect-abort" disabled={busy()} onClick={abort}>Abort</button>
+              </>
+            }
+          >
+            {(run) => (
+              <>
+                <span class="bisect-meta" title={[...run().log, run().lastOutput].filter(Boolean).join('\n')}>
+                  Running <code>{run().command}</code> · {run().log.length} tested
+                </span>
+                <button class="btn-secondary bisect-small-btn bisect-abort" onClick={() => void cancelBisectRun()}>Cancel run</button>
+              </>
+            )}
+          </Show>
         </div>
       </Show>
       <Show when={!bisect().active && bisect().result}>

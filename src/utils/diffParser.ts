@@ -283,7 +283,7 @@ export interface SplitRow {
   right: DiffLine | null;
 }
 
-/** Pairs each run of deletions with the following run of additions, GitKraken-style. */
+/** Pairs each run of deletions with the following run of additions. */
 export function toSplitRows(lines: DiffLine[]): SplitRow[] {
   const out: SplitRow[] = [];
   let i = 0;

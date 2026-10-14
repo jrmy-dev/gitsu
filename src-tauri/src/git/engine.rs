@@ -2,16 +2,76 @@ use git2::{BranchType, DiffOptions, ErrorCode, Oid, Repository, RepositoryState,
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
+use super::hooks;
+use super::lfs;
 use super::network::{self, ResolvedRemote};
-use super::signing::{commit_on_head, create_signed_commit, sign_enabled, update_head};
+use super::signing::{commit_on_head, create_signed_commit, create_signed_tag, sign_enabled, tag_sign_configured, update_head};
 use super::types::*;
+
+/// Force-with-lease condition of a force push.
+struct Lease {
+    remote_ref: String,
+    /// Where the remote-tracking ref says the remote branch is.
+    expected: Option<Oid>,
+    local: Option<Oid>,
+    refused: String,
+}
+
+impl Lease {
+    /// Refuses when the server's current value of the branch is neither what we last
+    /// fetched nor what we push.
+    fn check(&self, updates: &[git2::PushUpdate<'_>]) -> GitResult<()> {
+        for u in updates.iter().filter(|u| u.dst_refname() == Some(self.remote_ref.as_str())) {
+            let actual = Some(u.src()).filter(|o| !o.is_zero());
+            if actual.is_some() && actual != self.expected && actual != self.local {
+                return Err(git_err(self.refused.clone()));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Pseudo-SHA used by the graph for the working-directory row.
 pub const WIP_SHA: &str = "WIP";
 
+/// How a pull integrates the upstream when it is not a fast-forward.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PullMode {
+    FastForwardOnly,
+    #[default]
+    Merge,
+    Rebase,
+}
+
+impl PullMode {
+    /// The setting's value: "ff-only", "merge" (default) or "rebase".
+    pub fn parse(value: &str) -> PullMode {
+        match value.trim() {
+            "ff-only" => PullMode::FastForwardOnly,
+            "rebase" => PullMode::Rebase,
+            _ => PullMode::Merge,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct PullOptions {
+    pub mode: PullMode,
+    /// Stash tracked changes before integrating, restore them after.
+    pub autostash: bool,
+    /// Fetch every remote, not only the upstream's.
+    pub fetch_all: bool,
+    /// `None` follows `remote.<name>.prune` / `fetch.prune`.
+    pub prune: Option<bool>,
+    /// `--no-verify` for the merge commit.
+    pub skip_hooks: bool,
+}
+
+/// Message of the stash a pull with autostash creates.
+pub const AUTOSTASH_MESSAGE: &str = "gitsu autostash before pull";
+
 pub struct GitEngine {
     repo: Repository,
-    path: String,
 }
 
 // ── Shared helpers (also used by conflicts.rs, rebase.rs, bisect.rs) ─────────
@@ -268,6 +328,14 @@ fn ensure_safe_to_integrate(
     Ok(())
 }
 
+/// Whether deleting `branch` loses no commit, like `git branch -d`: its tip is reachable from
+/// HEAD or from its upstream.
+pub(crate) fn branch_merged(repo: &Repository, branch: &git2::Branch<'_>) -> bool {
+    let Some(tip) = branch.get().target() else { return true };
+    let merged_into = |target: Option<Oid>| target.is_some_and(|t| t == tip || repo.graph_descendant_of(t, tip).unwrap_or(false));
+    merged_into(repo.head().ok().and_then(|h| h.target())) || merged_into(branch.upstream().ok().and_then(|u| u.get().target()))
+}
+
 /// Returns (full ref name, short name) of the checked-out branch; works on an unborn branch.
 pub(crate) fn current_branch(repo: &Repository) -> GitResult<(String, String)> {
     let head = repo.find_reference("HEAD")?;
@@ -322,7 +390,7 @@ pub(crate) fn merge_heads(repo: &Repository) -> GitResult<Vec<Oid>> {
 }
 
 /// Moves `refname` (or a detached HEAD when None) to `target` after a safe checkout.
-fn fast_forward(repo: &Repository, refname: Option<&str>, target: Oid, op: &str, reflog: &str) -> GitResult<()> {
+pub(crate) fn fast_forward(repo: &Repository, refname: Option<&str>, target: Oid, op: &str, reflog: &str) -> GitResult<()> {
     let commit = repo.find_commit(target)?;
     safe_checkout(repo, commit.as_object(), op)?;
     match refname {
@@ -381,6 +449,8 @@ fn commit_rebase_step(repo: &Repository, rebase: &mut git2::Rebase<'_>, sig: &gi
         Err(e) if e.code() == ErrorCode::Applied => return Ok(false),
         Err(e) => return Err(e.into()),
     };
+    let original = rebase.operation_current().and_then(|i| rebase.nth(i)).map(|op| op.id());
+    let mut new_oid = oid;
     if sign_enabled(repo, false) {
         let commit = repo.find_commit(oid)?;
         let parents: Vec<git2::Commit<'_>> = commit.parents().collect();
@@ -389,8 +459,34 @@ fn commit_rebase_step(repo: &Repository, rebase: &mut git2::Rebase<'_>, sig: &gi
         let signed = create_signed_commit(repo, &commit.author(), &commit.committer(), &message, &commit.tree()?, &parent_refs)
             .map_err(|e| git_err(format!("{}. The rebase is paused on an unsigned commit: abort it, fix signing, and retry.", e)))?;
         repo.set_head_detached(signed)?;
+        new_oid = signed;
+    }
+    if let Some(old) = original {
+        record_rewritten(repo, old, new_oid);
     }
     Ok(true)
+}
+
+/// `old new` pairs of the running libgit2 rebase, for post-rewrite. Kept in the rebase
+/// state directory, which finishing or aborting the rebase removes.
+const REWRITTEN_FILE: &str = "gitsu-rewritten";
+
+fn record_rewritten(repo: &Repository, old: Oid, new: Oid) {
+    use std::io::Write;
+    let dir = repo.path().join("rebase-merge");
+    if !dir.is_dir() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(REWRITTEN_FILE)) {
+        let _ = writeln!(f, "{} {}", old, new);
+    }
+}
+
+/// post-rewrite `rebase` with one `old new` line per rewritten commit, like `git rebase`.
+pub(crate) fn run_post_rewrite_rebase(repo: &Repository, pairs: &str) {
+    if !pairs.is_empty() {
+        hooks::run_post(repo, "post-rewrite", &["rebase"], Some(pairs));
+    }
 }
 
 /// Applies rebase step `idx` that libgit2 advanced to but could not check out.
@@ -519,8 +615,10 @@ pub(crate) fn drive_rebase(
             }
         }
     }
+    let rewritten = read_git_file(repo, &format!("rebase-merge/{}", REWRITTEN_FILE)).unwrap_or_default();
     rebase.finish(Some(&sig))?;
     clear_rebase_marker(repo);
+    run_post_rewrite_rebase(repo, &rewritten);
     Ok(RebaseResult {
         success: true,
         conflicts: vec![],
@@ -551,12 +649,9 @@ pub(crate) fn git_cli(repo: &Repository, args: &[&str]) -> GitResult<()> {
     let cwd = repo
         .workdir()
         .ok_or_else(|| git_err("Bare repositories have no working tree"))?;
-    let out = crate::util::git_command()
-        .args(args)
-        .current_dir(cwd)
-        .env("GIT_EDITOR", "true")
-        .output()
-        .map_err(GitError::Io)?;
+    let mut cmd = crate::util::git_command_in(&cwd.to_string_lossy(), &["GIT_EDITOR"]);
+    cmd.args(args).env("GIT_EDITOR", "true");
+    let out = crate::util::command_output(cmd, None).map_err(git_err)?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -574,9 +669,86 @@ fn sequencer_command(state: RepositoryState) -> Option<&'static str> {
     }
 }
 
+/// Writes `message` to COMMIT_EDITMSG, then runs prepare-commit-msg (`<file> <source…>`)
+/// and, with `verify` (no `--no-verify`), commit-msg (`<file>`). A message the hooks left
+/// alone is returned byte for byte; a rewritten one gets the `commit.cleanup` mode.
+fn run_message_hooks(repo: &Repository, message: &str, source: &[&str], verify: bool) -> GitResult<String> {
+    let path = repo.path().join("COMMIT_EDITMSG");
+    std::fs::write(&path, message)?;
+    let file = path.to_string_lossy().into_owned();
+    let mut args = vec![file.as_str()];
+    args.extend_from_slice(source);
+    hooks::run_pre(repo, "prepare-commit-msg", &args, None)?;
+    if verify {
+        hooks::run_pre(repo, "commit-msg", &[&file], None)?;
+    }
+    let after = std::fs::read_to_string(&path)?;
+    if after == message {
+        return Ok(message.to_string());
+    }
+    let cleaned = cleanup_message(repo, &after)?;
+    if cleaned.trim().is_empty() {
+        return Err(git_err("Aborting commit: the commit message is empty after the commit hooks ran"));
+    }
+    Ok(cleaned)
+}
+
+/// `core.commentChar` as a byte (`#` by default, for `auto` and for multi-byte values).
+fn comment_char(repo: &Repository) -> u8 {
+    repo.config()
+        .ok()
+        .and_then(|c| c.get_string("core.commentChar").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.len() == 1)
+        .map(|s| s.as_bytes()[0])
+        .unwrap_or(b'#')
+}
+
+/// Applies `commit.cleanup` to a message that is not edited in an editor (like `git commit
+/// -m`): `verbatim` keeps it, `strip` also drops comment lines, `scissors` cuts it at the
+/// scissors line, anything else (`default`, `whitespace`) is the whitespace cleanup.
+fn cleanup_message(repo: &Repository, message: &str) -> GitResult<String> {
+    let mode = repo
+        .config()
+        .ok()
+        .and_then(|c| c.get_string("commit.cleanup").ok())
+        .unwrap_or_default();
+    let comment = comment_char(repo);
+    Ok(match mode.trim() {
+        "verbatim" => message.to_string(),
+        "strip" => git2::message_prettify(message, Some(comment))?,
+        "scissors" => {
+            let scissors = format!("{} ------------------------ >8 ------------------------", comment as char);
+            let mut kept = String::new();
+            for line in message.split_inclusive('\n') {
+                if line.trim_end_matches(['\r', '\n']) == scissors {
+                    break;
+                }
+                kept.push_str(line);
+            }
+            git2::message_prettify(&kept, None)?
+        }
+        _ => git2::message_prettify(message, None)?,
+    })
+}
+
+fn head_oid_hex(repo: &Repository) -> String {
+    repo.head()
+        .ok()
+        .and_then(|h| h.target())
+        .map(|o| o.to_string())
+        .unwrap_or_else(|| hooks::zero_oid().to_string())
+}
+
+/// post-merge after a merge or pull that updated the working tree (`0`: not a squash).
+pub(crate) fn run_post_merge(repo: &Repository) {
+    hooks::run_post(repo, "post-merge", &["0"], None);
+}
+
 /// Commits the result of a merge / cherry-pick / revert that stopped on conflicts.
-/// The commit is signed when `sign` is true or `commit.gpgsign` is set.
-pub(crate) fn finish_in_progress(repo: &Repository, message: Option<&str>, sign: bool) -> GitResult<String> {
+/// The commit is signed when `sign` is true or `commit.gpgsign` is set. The commit hooks run
+/// as for `git commit`; without `verify` (`--no-verify`) pre-commit and commit-msg are skipped.
+pub(crate) fn finish_in_progress(repo: &Repository, message: Option<&str>, sign: bool, verify: bool) -> GitResult<String> {
     let mut index = repo.index()?;
     index.read(true)?;
     if index.has_conflicts() {
@@ -587,20 +759,39 @@ pub(crate) fn finish_in_progress(repo: &Repository, message: Option<&str>, sign:
         )));
     }
     let message = message.map(str::trim).filter(|m| !m.is_empty()).map(str::to_string);
+    let source: &[&str] = if message.is_some() { &["message"] } else { &["merge"] };
 
     // A multi-commit cherry-pick / revert started by the git CLI: cleaning the state
     // ourselves would delete its todo list, so let git conclude this step and go on.
+    // `git commit` runs the commit hooks itself.
     if let Some(cmd) = sequencer_command(repo.state()) {
         if let Some(msg) = &message {
             let mut args = vec!["commit", "-m", msg.as_str()];
             if sign {
                 args.push("-S");
             }
+            if !verify {
+                args.push("--no-verify");
+            }
             git_cli(repo, &args)?;
         }
-        git_cli(repo, &[cmd, "--continue"])?;
+        // An interactive cherry-pick started with Gitsu's signing setting keeps signing.
+        let mut args = Vec::new();
+        if super::rebase::sign_requested(repo) {
+            args.extend(["-c", "commit.gpgsign=true"]);
+        }
+        args.extend([cmd, "--continue"]);
+        git_cli(repo, &args)?;
+        super::rebase::clear_state_dir_if_done(repo);
         return Ok(repo.head()?.peel_to_commit()?.id().to_string());
     }
+
+    if verify {
+        hooks::run_pre(repo, "pre-commit", &[], None)?;
+        // Hooks such as lint-staged restage files.
+        index.read(true)?;
+    }
+    let finalize = |msg: String| run_message_hooks(repo, &msg, source, verify);
 
     let tree = repo.find_tree(index.write_tree()?)?;
     let sig = signature(repo)?;
@@ -623,7 +814,7 @@ pub(crate) fn finish_in_progress(repo: &Repository, message: Option<&str>, sign:
             for oid in merge_heads(repo)? {
                 parents.push(repo.find_commit(oid)?);
             }
-            let msg = message.or(stored).unwrap_or_else(|| "Merge commit".to_string());
+            let msg = finalize(message.or(stored).unwrap_or_else(|| "Merge commit".to_string()))?;
             let refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
             commit_on_head(repo, &sig, &sig, &msg, &tree, &refs, sign)?
         }
@@ -633,22 +824,45 @@ pub(crate) fn finish_in_progress(repo: &Repository, message: Option<&str>, sign:
                 .and_then(|oid| repo.find_commit(oid).ok());
             ensure_not_empty("cherry-pick", original.as_ref().map(|c| c.id()))?;
             let author = original.as_ref().map(|c| c.author().to_owned()).unwrap_or_else(|| sig.clone());
-            let msg = message
-                .or(stored)
-                .or_else(|| original.as_ref().and_then(|c| c.message().map(str::to_string)))
-                .unwrap_or_else(|| "Cherry-pick".to_string());
+            let msg = finalize(
+                message
+                    .or(stored)
+                    .or_else(|| original.as_ref().and_then(|c| c.message().map(str::to_string)))
+                    .unwrap_or_else(|| "Cherry-pick".to_string()),
+            )?;
             commit_on_head(repo, &author, &sig, &msg, &tree, &[&head], sign)?
         }
         RepositoryState::Revert => {
             let original = read_git_file(repo, "REVERT_HEAD").and_then(|s| Oid::from_str(s.trim()).ok());
             ensure_not_empty("revert", original)?;
-            let msg = message.or(stored).unwrap_or_else(|| "Revert".to_string());
+            let msg = finalize(message.or(stored).unwrap_or_else(|| "Revert".to_string()))?;
             commit_on_head(repo, &sig, &sig, &msg, &tree, &[&head], sign)?
         }
         _ => return Err(git_err("No merge, cherry-pick or revert is in progress")),
     };
     repo.cleanup_state()?;
+    hooks::run_post(repo, "post-commit", &[], None);
     Ok(oid.to_string())
+}
+
+/// Commits a merge that applied without conflicts like `git merge`: pre-merge-commit (unless
+/// `verify` is false, i.e. `--no-verify`), then the message hooks with source `merge`. A
+/// failing hook leaves the merge in progress, as Git does.
+fn commit_clean_merge(repo: &Repository, parents: &[&git2::Commit<'_>], message: &str, verify: bool) -> GitResult<()> {
+    let left_in_progress =
+        |e: GitError| git_err(format!("{}\n\nThe merge is left in progress: commit it once fixed, or abort it.", e));
+    if verify {
+        hooks::run_pre(repo, "pre-merge-commit", &[], None).map_err(left_in_progress)?;
+    }
+    let msg = run_message_hooks(repo, message, &["merge"], verify).map_err(left_in_progress)?;
+    let mut index = repo.index()?;
+    // Hooks such as lint-staged restage files.
+    index.read(true)?;
+    let tree = repo.find_tree(index.write_tree()?)?;
+    let sig = signature(repo)?;
+    commit_on_head(repo, &sig, &sig, &msg, &tree, parents, false)?;
+    repo.cleanup_state()?;
+    Ok(())
 }
 
 /// Puts every path touched by the unfinished operation back to its HEAD version
@@ -721,7 +935,7 @@ pub(crate) fn unconflict_index_keep_workdir(repo: &Repository) -> GitResult<()> 
 }
 
 /// Index entry without stat data: git and libgit2 re-hash the file on the next status.
-fn index_entry(path: &str, mode: u32, id: Oid, size: usize) -> git2::IndexEntry {
+pub(crate) fn index_entry(path: &str, mode: u32, id: Oid, size: usize) -> git2::IndexEntry {
     git2::IndexEntry {
         ctime: git2::IndexTime::new(0, 0),
         mtime: git2::IndexTime::new(0, 0),
@@ -757,7 +971,7 @@ pub(crate) fn literal_pathspec(path: &str) -> String {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum IndexEdit {
+pub(crate) enum IndexEdit {
     /// Selected unstaged changes (index → workdir) are added to the index.
     Stage,
     /// Selected staged changes (HEAD → index) are removed from the index.
@@ -767,11 +981,15 @@ enum IndexEdit {
 /// Rewrites the index entry of `path` from a diff, keeping only the selected changes
 /// (Stage) or dropping only the selected ones (Unstage). Never touches the workdir.
 /// `select(hunk_idx, line)` picks lines; hunk indices match `get_commit_hunks("WIP", path)`.
-fn partial_index_update<F>(repo: &Repository, path: &str, edit: IndexEdit, select: F) -> GitResult<()>
+pub(crate) fn partial_index_update<F>(repo: &Repository, path: &str, edit: IndexEdit, select: F) -> GitResult<()>
 where
     F: Fn(usize, &git2::DiffLine<'_>) -> bool,
 {
     let path = path.replace('\\', "/");
+    if let Some(driver) = lfs::filter_driver(repo, &path) {
+        let what = if driver == "lfs" { "a Git LFS file".to_string() } else { format!("stored through the '{}' filter", driver) };
+        return Err(git_err(format!("'{}' is {}: stage or unstage the whole file", path, what)));
+    }
     let mut index = repo.index()?;
     if index.conflicts()?.flatten().any(|c| {
         c.our.as_ref().or(c.their.as_ref()).or(c.ancestor.as_ref()).map(|e| e.path == path.as_bytes()).unwrap_or(false)
@@ -892,6 +1110,31 @@ where
     Ok(())
 }
 
+/// Display options of a diff. Only the default view lines up with hunk staging: with
+/// whitespace ignored or the whole file as context, hunk indices differ from the real diff.
+#[derive(Debug, Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DiffView {
+    /// Like `git diff -w`.
+    pub ignore_whitespace: bool,
+    /// The whole file as context, so one hunk shows the entire file with its changes.
+    pub full_file: bool,
+}
+
+/// Context large enough to cover any displayable file (diffs are capped at 5 MB).
+const FULL_FILE_CONTEXT: u32 = 10_000_000;
+
+impl DiffView {
+    pub(crate) fn apply(&self, opts: &mut DiffOptions) {
+        if self.ignore_whitespace {
+            opts.ignore_whitespace(true);
+        }
+        if self.full_file {
+            opts.context_lines(FULL_FILE_CONTEXT).interhunk_lines(FULL_FILE_CONTEXT);
+        }
+    }
+}
+
 /// Per-file display limit for diffs and hunks sent to the UI.
 pub(crate) const MAX_FILE_DIFF_BYTES: usize = 5 * 1024 * 1024;
 /// Whole-response limit for multi-file patches.
@@ -912,6 +1155,7 @@ fn hunks_from_diff(diff: &git2::Diff<'_>, staged: bool) -> GitResult<Vec<HunkJso
                         staged,
                         binary: true,
                         truncated: false,
+                        lfs: None,
                     });
                 }
                 continue;
@@ -921,7 +1165,7 @@ fn hunks_from_diff(diff: &git2::Diff<'_>, staged: bool) -> GitResult<Vec<HunkJso
         'hunks: for h in 0..patch.num_hunks() {
             let (hunk, line_count) = patch.hunk(h)?;
             let header = String::from_utf8_lossy(hunk.header()).trim_end().to_string();
-            hunks.push(HunkJson { header, lines: Vec::new(), staged, binary: false, truncated: false });
+            hunks.push(HunkJson { header, lines: Vec::new(), staged, binary: false, truncated: false, lfs: None });
             let current = hunks.last_mut().expect("just pushed");
             for l in 0..line_count {
                 let line = patch.line_in_hunk(h, l)?;
@@ -1043,7 +1287,7 @@ fn changes_from_diff(diff: &git2::Diff<'_>) -> Vec<FileChange> {
 
 /// Validates a path given by the UI as a plain relative path inside the working tree
 /// (no absolute path, drive prefix, `..`, or `.git` component) and normalizes separators.
-fn validate_workdir_path(path: &str) -> GitResult<String> {
+pub(crate) fn validate_workdir_path(path: &str) -> GitResult<String> {
     let rel = path.trim().replace('\\', "/");
     let rel = rel.trim_end_matches('/').to_string();
     let outside = || git_err(format!("'{}' is not a path inside the repository", path));
@@ -1052,16 +1296,32 @@ fn validate_workdir_path(path: &str) -> GitResult<String> {
     }
     for c in Path::new(&rel).components() {
         match c {
-            std::path::Component::Normal(name) if !name.to_string_lossy().eq_ignore_ascii_case(".git") => {}
+            std::path::Component::Normal(name) if !is_protected_name(&name.to_string_lossy()) => {}
             _ => return Err(outside()),
         }
     }
     Ok(rel)
 }
 
+/// Names that may designate the `.git` folder, like Git's core.protectNTFS: the NTFS short
+/// name `GIT~1` (any `git~N`) everywhere and, on Windows, names Windows rewrites or reads as
+/// another file (trailing dots or spaces, `name:stream` alternate data streams).
+fn is_protected_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower == ".git" {
+        return true;
+    }
+    if let Some(n) = lower.strip_prefix("git~") {
+        if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    cfg!(windows) && (name.ends_with('.') || name.ends_with(' ') || name.contains(':'))
+}
+
 /// Deletes one file of the working tree, refusing anything that resolves outside it
 /// (e.g. through a symlinked folder). A missing file is not an error.
-fn remove_workdir_file(workdir: &Path, rel: &str) -> GitResult<()> {
+pub(crate) fn remove_workdir_file(workdir: &Path, rel: &str) -> GitResult<()> {
     let abs = workdir.join(rel);
     let Ok(meta) = abs.symlink_metadata() else { return Ok(()) };
     if meta.is_dir() {
@@ -1076,7 +1336,7 @@ fn remove_workdir_file(workdir: &Path, rel: &str) -> GitResult<()> {
     Ok(())
 }
 
-fn line_selected(selection: &LineSelection, line: &git2::DiffLine<'_>) -> bool {
+pub(crate) fn line_selected(selection: &LineSelection, line: &git2::DiffLine<'_>) -> bool {
     let in_ranges = |ranges: &[(usize, usize)], n: Option<u32>| {
         n.map(|n| ranges.iter().any(|(a, b)| (*a..=*b).contains(&(n as usize))))
             .unwrap_or(false)
@@ -1088,7 +1348,7 @@ fn line_selected(selection: &LineSelection, line: &git2::DiffLine<'_>) -> bool {
     }
 }
 
-fn missing_hunk_error(e: GitError, hunk_idx: usize, kind: &str, path: &str) -> GitError {
+pub(crate) fn missing_hunk_error(e: GitError, hunk_idx: usize, kind: &str, path: &str) -> GitError {
     match e {
         GitError::Git(m) if m.contains("no changed lines") => git_err(format!(
             "Hunk {} does not exist in the {} changes of '{}'",
@@ -1103,6 +1363,21 @@ enum UndoAction {
     CheckoutBranch(String),
     CheckoutDetached(Oid),
     Reset(Oid, git2::ResetType),
+    /// Moves the branch back and checks the files out (local changes kept): undoes a rebase.
+    Restore(Oid),
+}
+
+/// The tip before a finished `git rebase`. Its HEAD reflog entry ("rebase (finish): returning
+/// to refs/heads/x") has the same old and new id; the branch's own entry ("rebase (finish):
+/// refs/heads/x onto …") or, on a detached HEAD, ORIG_HEAD holds the tip before it.
+fn tip_before_rebase(repo: &Repository, head_message: &str, head: Oid) -> Option<Oid> {
+    let target = head_message.split("(finish): returning to ").nth(1)?.trim();
+    if !target.starts_with("refs/heads/") {
+        return repo.refname_to_id("ORIG_HEAD").ok();
+    }
+    let log = repo.reflog(target).ok()?;
+    let entry = log.get(0)?;
+    (entry.message().unwrap_or("").contains("(finish)") && entry.id_new() == head).then(|| entry.id_old())
 }
 
 fn undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
@@ -1124,8 +1399,9 @@ fn undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
     let reflog = repo.reflog("HEAD")?;
     let Some(entry) = reflog.get(0) else { return refuse("", "Nothing to undo".to_string()) };
     let message = entry.message().unwrap_or("").to_string();
-    let prev = entry.id_old();
     let recorded = entry.id_new();
+    let before_rebase = tip_before_rebase(repo, &message, recorded).filter(|tip| *tip != recorded);
+    let prev = before_rebase.unwrap_or(entry.id_old());
     drop(reflog);
 
     let head = repo.head().ok().and_then(|h| h.target());
@@ -1172,6 +1448,17 @@ fn undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
         }
     }
     let branch = current_branch(repo).map(|(_, b)| format!("'{}'", b)).unwrap_or_else(|_| "HEAD".to_string());
+    if before_rebase.is_some() {
+        let p = plan(
+            "rebase",
+            format!(
+                "Undo the rebase: move {} back to {} and check its files out; local changes are kept",
+                branch,
+                commit_label(repo, prev)
+            ),
+        );
+        return Ok((p, UndoAction::Restore(prev)));
+    }
     let is_commit = message.starts_with("commit:") || message.starts_with("commit (");
     if is_commit {
         let p = plan(
@@ -1197,8 +1484,17 @@ fn undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
     Ok((p, UndoAction::Reset(prev, git2::ResetType::Mixed)))
 }
 
+/// Moves HEAD (and its branch) to `oid` with its files checked out; refuses, changing nothing,
+/// when that would overwrite local changes.
+pub(crate) fn restore_tip(repo: &Repository, oid: Oid, op: &str) -> GitResult<()> {
+    let commit = repo.find_commit(oid)?;
+    safe_checkout(repo, commit.as_object(), op)?;
+    repo.reset(commit.as_object(), git2::ResetType::Mixed, None)?;
+    Ok(())
+}
+
 /// First remote-tracking ref containing `commit`, if any.
-fn published_in(repo: &Repository, commit: Oid) -> Option<String> {
+pub(crate) fn published_in(repo: &Repository, commit: Oid) -> Option<String> {
     let refs = repo.references_glob("refs/remotes/*").ok()?;
     for r in refs.flatten() {
         let Some(tip) = r.target() else { continue };
@@ -1209,7 +1505,7 @@ fn published_in(repo: &Repository, commit: Oid) -> Option<String> {
     None
 }
 
-fn commit_info(commit: &git2::Commit<'_>, refs: Vec<RefInfo>) -> CommitInfo {
+pub(crate) fn commit_info(commit: &git2::Commit<'_>, refs: Vec<RefInfo>) -> CommitInfo {
     let author = commit.author();
     CommitInfo {
         sha: commit.id().to_string(),
@@ -1227,26 +1523,7 @@ impl GitEngine {
     pub fn open_repo(path: &str) -> GitResult<Self> {
         let repo = Repository::open(path)
             .map_err(|e| GitError::Git(format!("Cannot open repo at '{}': {}", path, e.message())))?;
-        Ok(GitEngine { repo, path: path.to_string() })
-    }
-
-    pub fn get_repo_info(&self) -> GitResult<RepoInfo> {
-        let name = std::path::Path::new(&self.path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("unknown")
-            .to_string();
-
-        let branch = match self.repo.head() {
-            Ok(h) if h.is_branch() => h.shorthand().unwrap_or("HEAD").to_string(),
-            Ok(_) => "HEAD".to_string(),
-            // Unborn branch (empty repo): report the branch HEAD points to.
-            Err(_) => current_branch(&self.repo)
-                .map(|(_, short)| short)
-                .unwrap_or_else(|_| "HEAD".to_string()),
-        };
-
-        Ok(RepoInfo { path: self.path.clone(), name, branch })
+        Ok(GitEngine { repo })
     }
 
     pub fn list_branches(&self) -> GitResult<Vec<BranchInfo>> {
@@ -1489,9 +1766,20 @@ impl GitEngine {
 
     /// Hunks of `path` in commit `sha`. For the `WIP` pseudo-commit, returns the
     /// unstaged hunks first (their indices match `stage_hunk`), then the staged ones.
+    #[cfg(test)]
     pub fn get_commit_hunks(&self, sha: &str, path: &str) -> GitResult<Vec<HunkJson>> {
+        self.get_commit_hunks_with(sha, path, DiffView::default())
+    }
+
+    /// `get_commit_hunks` with display options. Hunk indices only match `stage_hunk` /
+    /// `unstage_hunk` with the default view.
+    pub fn get_commit_hunks_with(&self, sha: &str, path: &str, view: DiffView) -> GitResult<Vec<HunkJson>> {
+        if lfs::is_lfs_path(&self.repo, path) {
+            return lfs::lfs_hunks(&self.repo, sha, path);
+        }
         let mut opts = DiffOptions::new();
         opts.pathspec(path).disable_pathspec_match(true);
+        view.apply(&mut opts);
 
         if sha == WIP_SHA {
             let index = self.repo.index()?;
@@ -1504,6 +1792,7 @@ impl GitEngine {
             let head_tree = self.repo.head().ok().and_then(|h| h.peel_to_tree().ok());
             let mut staged_opts = DiffOptions::new();
             staged_opts.pathspec(path).disable_pathspec_match(true);
+            view.apply(&mut staged_opts);
             let staged = self.repo.diff_tree_to_index(head_tree.as_ref(), Some(&index), Some(&mut staged_opts))?;
             hunks.extend(hunks_from_diff(&staged, true)?);
             return Ok(hunks);
@@ -1586,7 +1875,31 @@ impl GitEngine {
             }
         }
 
-        Ok(StatusInfo { staged, unstaged, untracked, conflicted })
+        // libgit2 sees every materialized LFS file as modified (content vs pointer blob).
+        let lfs_modified: Vec<String> = unstaged
+            .iter()
+            .filter(|f| f.status == FileStatus::Modified && lfs::is_lfs_path(&repo, &f.path))
+            .map(|f| f.path.clone())
+            .collect();
+        if !lfs_modified.is_empty() {
+            let changed = lfs::worktree_changed(&repo, &lfs_modified)?;
+            unstaged.retain(|f| !lfs_modified.contains(&f.path) || changed.contains(&f.path));
+        }
+        let lfs: Vec<String> = staged
+            .iter()
+            .chain(unstaged.iter())
+            .map(|f| &f.path)
+            .chain(untracked.iter())
+            .chain(conflicted.iter())
+            .filter(|p| lfs::is_lfs_path(&repo, p))
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+
+        let mode_changes = super::workfiles::mode_changes(&repo, &staged, &unstaged);
+        let filemode_warning = !mode_changes.is_empty() && super::workfiles::spurious_filemode_likely(&repo);
+        Ok(StatusInfo { staged, unstaged, untracked, conflicted, lfs, mode_changes, filemode_warning })
     }
 
     pub fn stage_file(repo_path: &str, path: &str) -> GitResult<()> {
@@ -1595,6 +1908,10 @@ impl GitEngine {
         let path = path.replace('\\', "/");
         let rel = Path::new(&path);
         let on_disk = repo.workdir().map(|w| w.join(rel).symlink_metadata().is_ok()).unwrap_or(false);
+        if on_disk && lfs::filter_driver(&repo, &path).is_some() {
+            // Only the CLI runs the clean filter (Git LFS stores a pointer, not the content).
+            return lfs::git_add(&repo, &[path]);
+        }
         if on_disk {
             index.add_path(rel)?;
         } else {
@@ -1629,13 +1946,155 @@ impl GitEngine {
         Ok(())
     }
 
+    /// Stages several files with one index write (Git LFS / filtered files through one `git add`).
+    pub fn stage_files(repo_path: &str, paths: &[String]) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        let workdir = repo.workdir().map(Path::to_path_buf);
+        let mut index = repo.index()?;
+        let mut filtered = Vec::new();
+        for p in paths {
+            let rel = p.replace('\\', "/");
+            let on_disk = workdir.as_ref().is_some_and(|w| w.join(&rel).symlink_metadata().is_ok());
+            if on_disk && lfs::filter_driver(&repo, &rel).is_some() {
+                filtered.push(rel);
+            } else if on_disk {
+                index.add_path(Path::new(&rel))?;
+            } else {
+                index.remove_path(Path::new(&rel))?;
+            }
+        }
+        index.write()?;
+        if !filtered.is_empty() {
+            lfs::git_add(&repo, &filtered)?;
+        }
+        Ok(())
+    }
+
+    /// Puts several index entries back to HEAD with one index write (see `unstage_file`).
+    pub fn unstage_files(repo_path: &str, paths: &[String]) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        let conflicted = conflicted_paths(&repo)?;
+        let rels: Vec<String> = paths.iter().map(|p| p.replace('\\', "/")).collect();
+        if let Some(p) = rels.iter().find(|p| conflicted.contains(p)) {
+            return Err(git_err(format!("'{}' has unresolved conflicts: resolve them instead", p)));
+        }
+        let mut index = repo.index()?;
+        let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
+        for rel in &rels {
+            match head_tree.as_ref().and_then(|t| t.get_path(Path::new(rel)).ok()) {
+                Some(entry) if entry.kind() == Some(git2::ObjectType::Tree) => {
+                    return Err(git_err(format!("'{}' is a folder: unstage its files individually", rel)));
+                }
+                Some(entry) => {
+                    let size = repo.find_blob(entry.id()).map(|b| b.size()).unwrap_or(0);
+                    index.add(&index_entry(rel, entry.filemode() as u32, entry.id(), size))?;
+                }
+                None => index.remove_path(Path::new(rel))?,
+            }
+        }
+        index.write()?;
+        Ok(())
+    }
+
+    /// `discard_changes` for several files in one command. Every path is checked first, so a
+    /// refused one (conflicted, a folder) leaves all the files untouched.
+    pub fn discard_files(repo_path: &str, paths: &[String], include_staged: bool) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        let workdir = repo
+            .workdir()
+            .ok_or_else(|| git_err("Bare repositories have no working tree"))?
+            .to_path_buf();
+        let conflicted = conflicted_paths(&repo)?;
+        let mut rels = Vec::with_capacity(paths.len());
+        for p in paths {
+            let rel = validate_workdir_path(p)?;
+            if conflicted.contains(&rel) {
+                return Err(git_err(format!("'{}' has unresolved conflicts: resolve it (ours / theirs) instead of discarding", rel)));
+            }
+            if workdir.join(&rel).symlink_metadata().map(|m| m.is_dir()).unwrap_or(false) {
+                return Err(git_err(format!("'{}' is a folder: discard its files individually", rel)));
+            }
+            rels.push(rel);
+        }
+        let mut index = repo.index()?;
+        let head_tree = if include_staged { repo.head().ok().and_then(|h| h.peel_to_tree().ok()) } else { None };
+        let mut checkout = Vec::new();
+        let mut remove = Vec::new();
+        let mut index_changed = false;
+        for rel in &rels {
+            let in_index = index.get_path(Path::new(rel), 0).is_some();
+            let status = repo.status_file(Path::new(rel)).unwrap_or(Status::CURRENT);
+            let ignored_only = status.contains(Status::IGNORED) && !in_index;
+            if include_staged {
+                match head_tree.as_ref().and_then(|t| t.get_path(Path::new(rel)).ok()) {
+                    Some(entry) => {
+                        let size = repo.find_blob(entry.id()).map(|b| b.size()).unwrap_or(0);
+                        index.add(&index_entry(rel, entry.filemode() as u32, entry.id(), size))?;
+                        index_changed = true;
+                        checkout.push(rel.clone());
+                    }
+                    None if ignored_only => {}
+                    None => {
+                        if in_index {
+                            index.remove_path(Path::new(rel))?;
+                            index_changed = true;
+                        }
+                        remove.push(rel.clone());
+                    }
+                }
+            } else if in_index {
+                checkout.push(rel.clone());
+            } else if !ignored_only && status.is_wt_new() {
+                remove.push(rel.clone());
+            }
+        }
+        if index_changed {
+            index.write()?;
+        }
+        if !checkout.is_empty() {
+            let mut co = git2::build::CheckoutBuilder::new();
+            co.force();
+            if !include_staged {
+                co.update_index(false);
+            }
+            for rel in &checkout {
+                co.path(literal_pathspec(rel));
+            }
+            repo.checkout_index(Some(&mut index), Some(&mut co))?;
+        }
+        for rel in &remove {
+            remove_workdir_file(&workdir, rel)?;
+        }
+        Ok(())
+    }
+
     pub fn stage_all(repo_path: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
+        let workdir = repo.workdir().map(Path::to_path_buf);
         let mut index = repo.index()?;
-        index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None)?;
+        // Files with a filter driver (Git LFS…) are left to `git add`, which runs the filter.
+        let filtered: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let mut skip_filtered = |path: &Path, _: &[u8]| -> i32 {
+            let rel = path.to_string_lossy().replace('\\', "/");
+            let on_disk = workdir.as_ref().is_some_and(|w| w.join(&rel).symlink_metadata().is_ok());
+            if on_disk && lfs::filter_driver(&repo, &rel).is_some() {
+                let mut list = filtered.borrow_mut();
+                if !list.contains(&rel) {
+                    list.push(rel);
+                }
+                1
+            } else {
+                0
+            }
+        };
+        index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, Some(&mut skip_filtered))?;
         // add_all ignores files deleted from the workdir; update_all records them.
-        index.update_all(["*"].iter(), None)?;
+        index.update_all(["*"].iter(), Some(&mut skip_filtered))?;
         index.write()?;
+        let filtered = filtered.into_inner();
+        if !filtered.is_empty() {
+            lfs::git_add(&repo, &filtered)?;
+        }
         Ok(())
     }
 
@@ -1750,11 +2209,27 @@ impl GitEngine {
         partial_index_update(&repo, path, IndexEdit::Unstage, |_, line| line_selected(selection, line))
     }
 
+    /// Commits the index (or amends HEAD), running the commit hooks like `git commit -m`;
+    /// `skip_hooks` is `--no-verify` (pre-commit and commit-msg are skipped). A message no
+    /// hook rewrote is committed byte for byte.
     pub fn create_commit(
         repo_path: &str,
         message: &str,
         amend: bool,
         sign: bool,
+        skip_hooks: bool,
+    ) -> GitResult<String> {
+        Self::create_commit_as(repo_path, message, amend, sign, skip_hooks, None)
+    }
+
+    /// `create_commit` with another author for a new commit (the committer stays the user).
+    pub fn create_commit_as(
+        repo_path: &str,
+        message: &str,
+        amend: bool,
+        sign: bool,
+        skip_hooks: bool,
+        author: Option<&git2::Signature<'_>>,
     ) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
         if message.trim().is_empty() {
@@ -1780,44 +2255,64 @@ impl GitEngine {
                 if amend {
                     return Err(git_err("Cannot amend while a merge, cherry-pick or revert is in progress"));
                 }
-                return finish_in_progress(&repo, Some(message), sign);
+                return finish_in_progress(&repo, Some(message), sign, !skip_hooks);
             }
-            RepositoryState::Rebase | RepositoryState::RebaseInteractive | RepositoryState::RebaseMerge => {
+            RepositoryState::Rebase | RepositoryState::RebaseInteractive | RepositoryState::RebaseMerge
+                if !super::rebase::stopped_for_edit(&repo) =>
+            {
                 return Err(git_err("A rebase is in progress. Resolve conflicts and continue the rebase instead of committing."));
             }
             _ => {}
         }
 
+        let verify = !skip_hooks;
         let mut index = repo.index()?;
-        let tree = repo.find_tree(index.write_tree()?)?;
+        let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
+        if amend && parent_commit.is_none() {
+            return Err(git_err("Nothing to amend: the repository has no commits yet"));
+        }
+        let nothing_staged = |tree: Oid| !amend && parent_commit.as_ref().is_some_and(|p| p.tree_id() == tree);
+        if nothing_staged(index.write_tree()?) {
+            return Err(git_err("Nothing to commit: no staged changes"));
+        }
         let sig = signature(&repo)?;
 
-        if amend {
-            let head = repo
-                .head()
-                .and_then(|h| h.peel_to_commit())
-                .map_err(|_| git_err("Nothing to amend: the repository has no commits yet"))?;
-            if sign_enabled(&repo, sign) {
+        if verify {
+            hooks::run_pre(&repo, "pre-commit", &[], None)?;
+            // Hooks such as lint-staged restage files.
+            index.read(true)?;
+        }
+        let tree = repo.find_tree(index.write_tree()?)?;
+        if nothing_staged(tree.id()) {
+            return Err(git_err("Nothing to commit: no staged changes are left after the pre-commit hook"));
+        }
+        // The message always comes from the composer: `git commit [--amend] -m` passes `message`.
+        let message = run_message_hooks(&repo, message, &["message"], verify)?;
+        let message = message.as_str();
+
+        let oid = match parent_commit.as_ref().filter(|_| amend) {
+            Some(head) if sign_enabled(&repo, sign) => {
                 let parents: Vec<git2::Commit<'_>> = head.parents().collect();
                 let parent_refs: Vec<&git2::Commit<'_>> = parents.iter().collect();
                 let oid = create_signed_commit(&repo, &head.author(), &sig, message, &tree, &parent_refs)?;
                 let summary = message.lines().next().unwrap_or("");
                 update_head(&repo, oid, &format!("commit (amend): {}", summary))?;
-                return Ok(oid.to_string());
+                oid
             }
             // Author is kept (None); only the committer is refreshed.
-            let oid = head.amend(Some("HEAD"), None, Some(&sig), None, Some(message), Some(&tree))?;
-            return Ok(oid.to_string());
-        }
-
-        let parent_commit = repo.head().ok().and_then(|h| h.peel_to_commit().ok());
-        if let Some(parent) = &parent_commit {
-            if parent.tree_id() == tree.id() {
-                return Err(git_err("Nothing to commit: no staged changes"));
+            Some(head) => head.amend(Some("HEAD"), None, Some(&sig), None, Some(message), Some(&tree))?,
+            None => {
+                let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
+                commit_on_head(&repo, author.unwrap_or(&sig), &sig, message, &tree, &parents, sign)?
             }
+        };
+
+        // Like `git commit`: the message prepared by a squash merge is used up.
+        let _ = std::fs::remove_file(repo.path().join("SQUASH_MSG"));
+        hooks::run_post(&repo, "post-commit", &[], None);
+        if let Some(old) = parent_commit.as_ref().filter(|_| amend) {
+            hooks::run_post(&repo, "post-rewrite", &["amend"], Some(&format!("{} {}\n", old.id(), oid)));
         }
-        let parents: Vec<&git2::Commit<'_>> = parent_commit.iter().collect();
-        let oid = commit_on_head(&repo, &sig, &sig, message, &tree, &parents, sign)?;
         Ok(oid.to_string())
     }
 
@@ -1859,22 +2354,17 @@ impl GitEngine {
                 name
             )));
         }
-        if !force {
-            if let Some(tip) = branch.get().target() {
-                let merged_into = |target: Option<Oid>| {
-                    target
-                        .map(|t| t == tip || repo.graph_descendant_of(t, tip).unwrap_or(false))
-                        .unwrap_or(false)
-                };
-                let head_tip = repo.head().ok().and_then(|h| h.target());
-                let upstream_tip = branch.upstream().ok().and_then(|u| u.get().target());
-                if !merged_into(head_tip) && !merged_into(upstream_tip) {
-                    return Err(git_err(format!(
-                        "Branch '{}' is not fully merged. Use force delete to discard its commits.",
-                        name
-                    )));
-                }
-            }
+        if let Some(path) = super::branches::worktree_holding(&repo, &format!("refs/heads/{}", name)) {
+            return Err(git_err(format!(
+                "Cannot delete branch '{}': it is checked out in the worktree at {}. Remove that worktree (Worktrees in the sidebar) or switch it to another branch first.",
+                name, path
+            )));
+        }
+        if !force && !branch_merged(&repo, &branch) {
+            return Err(git_err(format!(
+                "Branch '{}' is not fully merged. Use force delete to discard its commits.",
+                name
+            )));
         }
         branch.delete()?;
         Ok(())
@@ -1894,8 +2384,27 @@ impl GitEngine {
         Ok(())
     }
 
-    /// Checks out a local branch, a remote branch (via a local tracking branch) or any revision (detached).
+    /// Checks out a local branch, a remote branch (via a local tracking branch) or any
+    /// revision (detached), then runs post-checkout like `git checkout`.
     pub fn checkout(repo_path: &str, ref_name: &str) -> GitResult<()> {
+        let before = head_oid_hex(&Repository::open(repo_path)?);
+        Self::checkout_ref(repo_path, ref_name)?;
+        let repo = Repository::open(repo_path)?;
+        hooks::run_post(&repo, "post-checkout", &[&before, &head_oid_hex(&repo), "1"], None);
+        Ok(())
+    }
+
+    /// What `git clone` does once the files are checked out: post-checkout with a null
+    /// previous HEAD.
+    pub fn after_clone(repo_path: &str) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        if repo.workdir().is_some() {
+            hooks::run_post(&repo, "post-checkout", &[hooks::zero_oid(), &head_oid_hex(&repo), "1"], None);
+        }
+        Ok(())
+    }
+
+    fn checkout_ref(repo_path: &str, ref_name: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
         // Switching branches mid-operation would make "continue" commit onto the wrong
         // branch, and a leftover MERGE_HEAD would turn the next commit into a merge.
@@ -1959,10 +2468,12 @@ impl GitEngine {
             .collect())
     }
 
+    /// Merges `from_branch` into HEAD like `git merge`; `skip_hooks` is `--no-verify`.
     pub fn merge(
         repo_path: &str,
         from_branch: &str,
         commit_message: Option<&str>,
+        skip_hooks: bool,
     ) -> GitResult<MergeResult> {
         let repo = Repository::open(repo_path)?;
         ensure_clean_state(&repo, "merge")?;
@@ -1984,6 +2495,7 @@ impl GitEngine {
                 "merge",
                 &format!("merge {}: Fast-forward", from_branch),
             )?;
+            run_post_merge(&repo);
             return Ok(MergeResult { success: true, conflicts: vec![], message: "Fast-forward".to_string() });
         }
 
@@ -2010,13 +2522,50 @@ impl GitEngine {
             .map(str::to_string)
             .or_else(|| stored_merge_msg(&repo))
             .unwrap_or_else(|| format!("Merge branch '{}'", from_branch));
-        let mut index = repo.index()?;
-        let tree = repo.find_tree(index.write_tree()?)?;
-        let sig = signature(&repo)?;
-        commit_on_head(&repo, &sig, &sig, &msg, &tree, &[&head_commit, &their_commit], false)?;
-        repo.cleanup_state()?;
+        commit_clean_merge(&repo, &[&head_commit, &their_commit], &msg, !skip_hooks)?;
+        run_post_merge(&repo);
 
         Ok(MergeResult { success: true, conflicts: vec![], message: String::new() })
+    }
+
+    /// `git merge --squash`: the combined changes of `from_branch` are staged (conflicts left
+    /// in the index), no MERGE_HEAD is written, SQUASH_MSG holds the prepared message and the
+    /// user commits. post-merge runs with `1` when nothing conflicts, as Git does.
+    pub fn merge_squash(repo_path: &str, from_branch: &str) -> GitResult<SquashResult> {
+        let repo = Repository::open(repo_path)?;
+        ensure_clean_state(&repo, "squash merge")?;
+        let head_commit = repo
+            .head()
+            .and_then(|h| h.peel_to_commit())
+            .map_err(|_| git_err("Cannot squash merge into a branch without commits"))?;
+        let their_ref = find_branch_ref(&repo, from_branch)?;
+        let their_commit = their_ref.peel_to_commit()?;
+        if their_commit.id() == head_commit.id() || repo.graph_descendant_of(head_commit.id(), their_commit.id()).unwrap_or(false) {
+            return Ok(SquashResult { message: String::new(), commits: 0, conflicts: Vec::new(), up_to_date: true });
+        }
+        let base_tree = repo
+            .merge_base(head_commit.id(), their_commit.id())
+            .ok()
+            .and_then(|b| repo.find_commit(b).ok())
+            .and_then(|c| c.tree().ok());
+        ensure_safe_to_integrate(&repo, base_tree.as_ref(), &their_commit.tree()?, "squash merge")?;
+
+        let mut walk = repo.revwalk()?;
+        walk.push(their_commit.id())?;
+        walk.hide(head_commit.id())?;
+        let commits: Vec<String> = walk.flatten().map(|oid| format!("* {}", commit_label(&repo, oid))).collect();
+        let message = format!("Squash commit of '{}'\n\n{}\n", from_branch, commits.join("\n"));
+
+        let annotated = repo.reference_to_annotated_commit(&their_ref)?;
+        repo.merge(&[&annotated], None, None)?;
+        // A squash is ordinary staged changes: no merge in progress.
+        repo.cleanup_state()?;
+        std::fs::write(repo.path().join("SQUASH_MSG"), &message)?;
+        let conflicts = conflicted_paths(&repo)?;
+        if conflicts.is_empty() {
+            hooks::run_post(&repo, "post-merge", &["1"], None);
+        }
+        Ok(SquashResult { message, commits: commits.len(), conflicts, up_to_date: false })
     }
 
     pub fn rebase(repo_path: &str, onto_branch: &str) -> GitResult<RebaseResult> {
@@ -2123,6 +2672,8 @@ impl GitEngine {
         // bookkeeping, so those must be finished or aborted first.
         match repo.state() {
             RepositoryState::Merge | RepositoryState::CherryPick | RepositoryState::Revert => {}
+            // Splitting a commit at an `edit` stop of an interactive rebase.
+            _ if super::rebase::stopped_for_edit(&repo) && !matches!(mode, ResetMode::Hard) => {}
             _ => ensure_clean_state(&repo, "reset")?,
         }
         let commit = resolve_commit(&repo, to_sha)?;
@@ -2144,8 +2695,11 @@ impl GitEngine {
         keep_index: bool,
     ) -> GitResult<()> {
         let mut repo = Repository::open(repo_path)?;
-        let sig = signature(&repo)?;
         let msg = message.unwrap_or("WIP stash");
+        if lfs::stash_through_cli(&repo) {
+            return lfs::stash_push(&repo, msg, include_untracked, keep_index);
+        }
+        let sig = signature(&repo)?;
         let mut flags = git2::StashFlags::DEFAULT;
         if include_untracked {
             flags |= git2::StashFlags::INCLUDE_UNTRACKED;
@@ -2163,9 +2717,20 @@ impl GitEngine {
         Ok(())
     }
 
-    pub fn stash_apply(repo_path: &str, index: usize) -> GitResult<()> {
+    /// Applies stash `index`, through the Git CLI when the repository uses LFS (see
+    /// `lfs::stash_through_cli`). Returns the repository reopened, with a fresh index.
+    fn apply_stash(repo_path: &str, index: usize) -> GitResult<Repository> {
         let mut repo = Repository::open(repo_path)?;
+        if lfs::stash_through_cli(&repo) {
+            lfs::stash_apply(&repo, index)?;
+            return Ok(Repository::open(repo_path)?);
+        }
         repo.stash_apply(index, None).map_err(Self::stash_error)?;
+        Ok(repo)
+    }
+
+    pub fn stash_apply(repo_path: &str, index: usize) -> GitResult<()> {
+        let repo = Self::apply_stash(repo_path, index)?;
         let conflicts = conflicted_paths(&repo)?;
         if !conflicts.is_empty() {
             return Err(git_err(format!(
@@ -2179,8 +2744,7 @@ impl GitEngine {
     /// Applies then drops a stash, like `git stash pop`: when applying leaves conflicts
     /// the stash is kept, since it is then the only intact copy of that work.
     pub fn stash_pop(repo_path: &str, index: usize) -> GitResult<()> {
-        let mut repo = Repository::open(repo_path)?;
-        repo.stash_apply(index, None).map_err(Self::stash_error)?;
+        let mut repo = Self::apply_stash(repo_path, index)?;
         let conflicts = conflicted_paths(&repo)?;
         if !conflicts.is_empty() {
             return Err(git_err(format!(
@@ -2209,19 +2773,32 @@ impl GitEngine {
 
     // ── Task 10: Tags, Diff, File-at-commit, Reflog, Undo ───────────────────
 
+    /// Lightweight tag without a message, annotated tag with one. `sign`: `Some(true)` signs
+    /// (annotated only), `Some(false)` never signs, `None` follows `tag.gpgSign`.
     pub fn create_tag(
         repo_path: &str,
         name: &str,
         sha: &str,
         message: Option<&str>,
+        sign: Option<bool>,
     ) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
         let commit = resolve_commit(&repo, sha)?;
         let obj = commit.as_object();
         let result = match message.filter(|m| !m.trim().is_empty()) {
+            Some(msg) if sign.unwrap_or_else(|| tag_sign_configured(&repo)) => {
+                let sig = signature(&repo)?;
+                create_signed_tag(&repo, name, obj, &sig, msg)?;
+                return Ok(());
+            }
             Some(msg) => {
                 let sig = signature(&repo)?;
                 repo.tag(name, obj, &sig, msg, false)
+            }
+            None if sign == Some(true) => {
+                return Err(git_err(
+                    "A lightweight tag is only a name for a commit and cannot be signed: add a message to create a signed annotated tag.",
+                ))
             }
             None => repo.tag_lightweight(name, obj, false),
         };
@@ -2280,13 +2857,60 @@ impl GitEngine {
     fn push_refspecs(repo: &Repository, remote_name: &str, refspecs: &[String]) -> GitResult<()> {
         network::begin_operation(repo);
         let mut resolved = ResolvedRemote::open(repo, remote_name, true)?;
-        Self::push_with(repo, &mut resolved, refspecs)
+        Self::push_with(repo, &mut resolved, refspecs, None)
     }
 
-    fn push_with(repo: &Repository, resolved: &mut ResolvedRemote<'_>, refspecs: &[String]) -> GitResult<()> {
+    /// pre-push stdin, like `git push`: one `<local ref> <local sha> <remote ref> <remote sha>`
+    /// line per ref to update. The remote values come from the server's advertisement: a stale
+    /// remote-tracking ref would let a hook such as git-lfs skip objects the server lacks.
+    fn pre_push_input(updates: &[git2::PushUpdate<'_>]) -> String {
+        let mut stdin = String::new();
+        for u in updates.iter().filter(|u| u.src() != u.dst()) {
+            let local_ref = if u.dst().is_zero() { "(delete)" } else { u.src_refname().unwrap_or("") };
+            stdin.push_str(&format!("{} {} {} {}\n", local_ref, u.dst(), u.dst_refname().unwrap_or(""), u.src()));
+        }
+        stdin
+    }
+
+    /// Pushes, running pre-push and the force-with-lease check once libgit2 knows what the
+    /// server has (its push negotiation), so either can still stop the push. Listing the
+    /// remote's refs beforehand is not an option: git2's `list()` aborts the process on a
+    /// remote without refs.
+    fn push_with(repo: &Repository, resolved: &mut ResolvedRemote<'_>, refspecs: &[String], lease: Option<&Lease>) -> GitResult<()> {
         let rejected: RefCell<Vec<(String, String)>> = RefCell::new(Vec::new());
-        {
-            let mut callbacks = network::callbacks(repo);
+        let stopped: RefCell<Option<GitError>> = RefCell::new(None);
+        let has_hook = hooks::find_hook(repo, "pre-push").is_some();
+        let name = resolved.name.clone();
+        let url = resolved.remote.pushurl().or_else(|| resolved.remote.url()).unwrap_or("").to_string();
+        let key = network::cancel_key(repo);
+        let session = network::session(repo, &url);
+        let pushed = session.run(|| {
+            // Attempts are only retried when the connection failed before negotiation.
+            rejected.borrow_mut().clear();
+            let mut callbacks = network::callbacks(&session, repo);
+            callbacks.push_negotiation(|updates| {
+                if network::is_cancelled(&key) {
+                    return Err(git2::Error::from_str("Operation cancelled"));
+                }
+                let check = || -> GitResult<()> {
+                    if let Some(lease) = lease {
+                        lease.check(updates)?;
+                    }
+                    if has_hook {
+                        let cancelled = || network::is_cancelled(&key);
+                        let credentials = session.cli_credentials();
+                        let credentials = hooks::pre_push_credentials(repo, credentials.as_ref());
+                        let env = hooks::HookEnv { cancelled: &cancelled, transfer: true, credentials };
+                        hooks::run_pre_with(repo, "pre-push", &[&name, &url], Some(&Self::pre_push_input(updates)), &env)?;
+                    }
+                    Ok(())
+                };
+                check().map_err(|e| {
+                    let msg = e.to_string();
+                    *stopped.borrow_mut() = Some(e);
+                    git2::Error::from_str(&msg)
+                })
+            });
             callbacks.push_update_reference(|refname, status| {
                 if let Some(msg) = status {
                     rejected.borrow_mut().push((refname.to_string(), msg.to_string()));
@@ -2295,11 +2919,15 @@ impl GitEngine {
             });
             let mut push_opts = git2::PushOptions::new();
             push_opts.remote_callbacks(callbacks);
-            resolved
-                .remote
-                .push(refspecs, Some(&mut push_opts))
-                .map_err(|e| Self::network_error("Push to", &resolved.name, repo, e))?;
+            resolved.remote.push(refspecs, Some(&mut push_opts))
+        });
+        if let Some(e) = stopped.into_inner() {
+            if network::is_cancelled(&key) {
+                return Err(git_err(format!("Push to '{}' was cancelled", resolved.name)));
+            }
+            return Err(e);
         }
+        pushed.map_err(|e| Self::network_error("Push to", &resolved.name, repo, e))?;
         let rejected = rejected.into_inner();
         let accepted: Vec<(Option<Oid>, String)> = refspecs
             .iter()
@@ -2373,23 +3001,95 @@ impl GitEngine {
         if name.is_empty() {
             return Err(git_err("No branch specified"));
         }
-        Self::push_refspecs(&repo, remote, &[format!(":refs/heads/{}", name)])?;
+        network::begin_operation(&repo);
+        let mut resolved = ResolvedRemote::open(&repo, remote, true)?;
+        // Delete with a lease: only the commit we last fetched may go. A commit someone else
+        // pushed since would be lost for everyone.
+        let remote_ref = format!("refs/heads/{}", name);
+        let lease = Lease {
+            expected: resolved.tracking_ref(&remote_ref).and_then(|t| repo.refname_to_id(&t).ok()),
+            local: None,
+            refused: format!(
+                "Not deleted: '{}' on '{}' has commits you have not fetched (someone else pushed). Fetch and review them first.",
+                name, remote
+            ),
+            remote_ref: remote_ref.clone(),
+        };
+        Self::push_with(&repo, &mut resolved, &[format!(":{}", remote_ref)], Some(&lease))?;
         if let Ok(mut tracking) = repo.find_reference(&format!("refs/remotes/{}/{}", remote, name)) {
             let _ = tracking.delete();
         }
         Ok(())
     }
 
-    fn fetch_remote(repo: &Repository, remote_name: &str) -> GitResult<()> {
+    /// `prune`: `None` follows `remote.<name>.prune` / `fetch.prune`.
+    fn fetch_remote(repo: &Repository, remote_name: &str, prune: Option<bool>) -> GitResult<()> {
         network::begin_operation(repo);
         let mut resolved = ResolvedRemote::open(repo, remote_name, false)?;
         let specs = resolved.fetch_refspecs()?;
-        let mut fetch_opts = git2::FetchOptions::new();
-        fetch_opts.remote_callbacks(network::callbacks(repo));
-        resolved
-            .remote
-            .fetch(&specs, Some(&mut fetch_opts), Some(&format!("fetch {}", remote_name)))
+        let url = resolved.remote.url().unwrap_or("").to_string();
+        let prune = if super::remotes::effective_prune(repo, remote_name, prune)? {
+            git2::FetchPrune::On
+        } else {
+            git2::FetchPrune::Off
+        };
+        let session = network::session(repo, &url);
+        session
+            .run(|| {
+                let mut fetch_opts = git2::FetchOptions::new();
+                fetch_opts.remote_callbacks(network::callbacks(&session, repo));
+                fetch_opts.prune(prune);
+                resolved.remote.fetch(&specs, Some(&mut fetch_opts), Some(&format!("fetch {}", remote_name)))
+            })
             .map_err(|e| Self::network_error("Fetch from", remote_name, repo, e))?;
+        Ok(())
+    }
+
+    /// Fetches every remote, going on after a failure; the error lists the remotes that
+    /// failed. Stops at once when the user cancels.
+    fn fetch_all_remotes(repo: &Repository, prune: Option<bool>) -> GitResult<()> {
+        let names: Vec<String> = repo.remotes()?.iter().flatten().map(str::to_string).collect();
+        if names.is_empty() {
+            return Err(git_err("This repository has no remotes"));
+        }
+        let key = network::cancel_key(repo);
+        let mut failed = Vec::new();
+        network::as_one_operation(repo, || {
+            for name in &names {
+                if network::is_cancelled(&key) {
+                    return Err(git_err(format!("Fetch from '{}' was cancelled", name)));
+                }
+                if let Err(e) = Self::fetch_remote(repo, name, prune) {
+                    if network::is_cancelled(&key) {
+                        return Err(e);
+                    }
+                    failed.push(e.to_string());
+                }
+            }
+            Ok(())
+        })?;
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(git_err(failed.join("\n")))
+        }
+    }
+
+    /// Fetches only `refspecs` (`+src:dst`) from `remote_name`, with the usual authentication
+    /// (pull request heads such as `refs/pull/12/head`).
+    pub fn fetch_refspecs(repo_path: &str, remote_name: &str, refspecs: &[String]) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        network::begin_operation(&repo);
+        let mut resolved = ResolvedRemote::open(&repo, remote_name, false)?;
+        let url = resolved.remote.url().unwrap_or("").to_string();
+        let session = network::session(&repo, &url);
+        session
+            .run(|| {
+                let mut fetch_opts = git2::FetchOptions::new();
+                fetch_opts.remote_callbacks(network::callbacks(&session, &repo));
+                resolved.remote.fetch(refspecs, Some(&mut fetch_opts), Some(&format!("fetch {}", remote_name)))
+            })
+            .map_err(|e| Self::network_error("Fetch from", remote_name, &repo, e))?;
         Ok(())
     }
 
@@ -2402,14 +3102,70 @@ impl GitEngine {
     }
 
     pub fn fetch(repo_path: &str, remote: Option<&str>) -> GitResult<()> {
+        Self::fetch_with(repo_path, remote, false, None)
+    }
+
+    /// Fetches `remote` (default: the current branch's upstream remote, else `origin`), or
+    /// every remote with `all`. `prune`: `None` follows the Git configuration.
+    pub fn fetch_with(repo_path: &str, remote: Option<&str>, all: bool, prune: Option<bool>) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
+        if all {
+            return Self::fetch_all_remotes(&repo, prune);
+        }
         let remote_name = remote.map(str::to_string).unwrap_or_else(|| Self::default_remote(&repo));
-        Self::fetch_remote(&repo, &remote_name)
+        Self::fetch_remote(&repo, &remote_name, prune)
     }
 
     /// Fetches then integrates the branch's upstream (fast-forward, merge or rebase).
     /// Conflicts leave the repository in the merge/rebase state and return an error describing them.
-    pub fn pull(repo_path: &str, remote: Option<&str>, rebase: bool) -> GitResult<()> {
+    /// `skip_hooks` is `--no-verify` for the merge commit.
+    #[cfg(test)]
+    pub fn pull(repo_path: &str, remote: Option<&str>, rebase: bool, skip_hooks: bool) -> GitResult<()> {
+        let mode = if rebase { PullMode::Rebase } else { PullMode::Merge };
+        Self::pull_with(repo_path, remote, &PullOptions { mode, skip_hooks, ..Default::default() }).map(|_| ())
+    }
+
+    /// Pull with its options: mode, fetching every remote, prune, and autostash (tracked
+    /// changes stashed before and restored after; the stash is never dropped unless restored
+    /// cleanly). Ok carries a warning for the user (other remotes that failed to fetch, a stash
+    /// left to apply by hand).
+    pub fn pull_with(repo_path: &str, remote: Option<&str>, opts: &PullOptions) -> GitResult<Option<String>> {
+        {
+            let repo = Repository::open(repo_path)?;
+            ensure_clean_state(&repo, "pull")?;
+            current_branch(&repo).map_err(|_| git_err("Cannot pull: HEAD is detached. Check out a branch first."))?;
+        }
+        let stashed = opts.autostash && local_changes(&Repository::open(repo_path)?)?.has_tracked_changes();
+        if stashed {
+            Self::stash_create(repo_path, Some(AUTOSTASH_MESSAGE), false, false)?;
+        }
+        // The upstream's remote, then the others with "fetch all": Cancel stops them all.
+        let pulled = network::as_one_operation(&Repository::open(repo_path)?, || Self::pull_inner(repo_path, remote, opts));
+        if !stashed {
+            return pulled;
+        }
+        let in_progress = Repository::open(repo_path).map(|r| r.state() != RepositoryState::Clean).unwrap_or(false);
+        let kept = format!("Your local changes are kept in the stash \"{}\" (stash@{{0}})", AUTOSTASH_MESSAGE);
+        match pulled {
+            // Conflicts to resolve first: the changes wait in the stash.
+            Err(e) if in_progress => Err(git_err(format!("{}\n\n{}: apply it once the pull is completed or aborted.", e, kept))),
+            // Nothing was integrated (or it completed): put the changes back.
+            result => match Self::stash_pop(repo_path, 0) {
+                Ok(()) => result,
+                Err(pop) => {
+                    let warning = format!("{}: restoring them failed ({}). Resolve the conflicts, then drop the stash.", kept, pop);
+                    match result {
+                        Ok(w) => Ok(Some(w.map(|w| format!("{}\n{}", w, warning)).unwrap_or(warning))),
+                        Err(e) => Err(git_err(format!("{}\n\n{}", e, warning))),
+                    }
+                }
+            },
+        }
+    }
+
+    fn pull_inner(repo_path: &str, remote: Option<&str>, opts: &PullOptions) -> GitResult<Option<String>> {
+        let rebase = opts.mode == PullMode::Rebase;
+        let skip_hooks = opts.skip_hooks;
         let repo = Repository::open(repo_path)?;
         ensure_clean_state(&repo, "pull")?;
         let (branch_ref, branch_name) = current_branch(&repo)
@@ -2424,7 +3180,28 @@ impl GitEngine {
             .or_else(|| upstream_remote.clone())
             .unwrap_or_else(|| "origin".to_string());
 
-        Self::fetch_remote(&repo, &remote_name)?;
+        Self::fetch_remote(&repo, &remote_name, opts.prune)?;
+        // The other remotes: their failures do not stop the pull.
+        let mut warning = None;
+        if opts.fetch_all {
+            let key = network::cancel_key(&repo);
+            let others: Vec<String> = repo.remotes()?.iter().flatten().filter(|r| *r != remote_name).map(str::to_string).collect();
+            let mut failed = Vec::new();
+            for other in others {
+                if network::is_cancelled(&key) {
+                    return Err(git_err(format!("Fetch from '{}' was cancelled", other)));
+                }
+                if let Err(e) = Self::fetch_remote(&repo, &other, opts.prune) {
+                    if network::is_cancelled(&key) {
+                        return Err(e);
+                    }
+                    failed.push(e.to_string());
+                }
+            }
+            if !failed.is_empty() {
+                warning = Some(failed.join("\n"));
+            }
+        }
 
         let configured = repo
             .branch_upstream_name(&branch_ref)
@@ -2445,11 +3222,20 @@ impl GitEngine {
         let (analysis, _) = repo.merge_analysis(&[&remote_annotated])?;
 
         if analysis.is_up_to_date() {
-            return Ok(());
+            return Ok(warning);
         }
 
         if analysis.is_unborn() || analysis.is_fast_forward() {
-            return fast_forward(&repo, Some(&branch_ref), remote_commit.id(), "pull", "pull: Fast-forward");
+            fast_forward(&repo, Some(&branch_ref), remote_commit.id(), "pull", "pull: Fast-forward")?;
+            run_post_merge(&repo);
+            return Ok(warning);
+        }
+
+        if opts.mode == PullMode::FastForwardOnly {
+            return Err(git_err(format!(
+                "Not possible to fast-forward: '{}' and {} have diverged. Pull with merge or rebase instead.",
+                branch_name, upstream_short
+            )));
         }
 
         if rebase {
@@ -2458,7 +3244,7 @@ impl GitEngine {
             if !result.success {
                 return Err(git_err(format!("Pull (rebase) stopped. {}", result.message)));
             }
-            return Ok(());
+            return Ok(warning);
         }
 
         let head_commit = repo.head()?.peel_to_commit()?;
@@ -2479,18 +3265,69 @@ impl GitEngine {
         }
 
         let msg = format!("Merge remote-tracking branch '{}'", upstream_short);
-        let mut index = repo.index()?;
-        let tree = repo.find_tree(index.write_tree()?)?;
-        let sig = signature(&repo)?;
-        commit_on_head(&repo, &sig, &sig, &msg, &tree, &[&head_commit, &remote_commit], false)?;
-        repo.cleanup_state()?;
-        Ok(())
+        commit_clean_merge(&repo, &[&head_commit, &remote_commit], &msg, !skip_hooks)?;
+        run_post_merge(&repo);
+        Ok(warning)
+    }
+
+    /// Fetches, then moves the current branch to its upstream only when that is a fast-forward
+    /// (bulk "Pull all"). Anything else — diverged, no upstream, detached HEAD, an operation in
+    /// progress — is refused without touching the working tree. Ok(true) when it moved.
+    pub fn pull_fast_forward(repo_path: &str) -> GitResult<bool> {
+        let repo = Repository::open(repo_path)?;
+        ensure_clean_state(&repo, "pull")?;
+        let (branch_ref, branch_name) = current_branch(&repo)
+            .map_err(|_| git_err("Cannot pull: HEAD is detached. Check out a branch first."))?;
+        let remote_name = repo
+            .branch_upstream_remote(&branch_ref)
+            .ok()
+            .and_then(|b| b.as_str().map(str::to_string))
+            .ok_or_else(|| git_err(format!("'{}' has no upstream branch", branch_name)))?;
+        Self::fetch_remote(&repo, &remote_name, None)?;
+        let upstream_ref = repo
+            .branch_upstream_name(&branch_ref)
+            .ok()
+            .and_then(|b| b.as_str().map(str::to_string))
+            .ok_or_else(|| git_err(format!("'{}' has no upstream branch", branch_name)))?;
+        let remote_ref = repo
+            .find_reference(&upstream_ref)
+            .map_err(|_| git_err(format!("The upstream of '{}' was not fetched", branch_name)))?;
+        let remote_annotated = repo.reference_to_annotated_commit(&remote_ref)?;
+        let (analysis, _) = repo.merge_analysis(&[&remote_annotated])?;
+        if analysis.is_up_to_date() {
+            return Ok(false);
+        }
+        if !(analysis.is_fast_forward() || analysis.is_unborn()) {
+            return Err(git_err(format!(
+                "'{}' has diverged from {}: not a fast-forward. Open the repository to merge or rebase.",
+                branch_name,
+                remote_ref.shorthand().unwrap_or(&upstream_ref)
+            )));
+        }
+        fast_forward(&repo, Some(&branch_ref), remote_annotated.id(), "pull", "pull: Fast-forward")?;
+        run_post_merge(&repo);
+        Ok(true)
     }
 
     pub fn push(
         repo_path: &str,
         remote: Option<&str>,
         branch: Option<&str>,
+        force: bool,
+    ) -> GitResult<()> {
+        Self::push_to(repo_path, branch, remote, None, false, force)
+    }
+
+    /// Pushes local `branch` (default: the checked-out one) to `remote` (default: its upstream
+    /// remote, else `origin`) as `remote_branch` (default: the upstream's name on that remote,
+    /// else the same name). The upstream is set when `set_upstream` or when the branch had none
+    /// (like `git push -u` on a first push).
+    pub fn push_to(
+        repo_path: &str,
+        branch: Option<&str>,
+        remote: Option<&str>,
+        remote_branch: Option<&str>,
+        set_upstream: bool,
         force: bool,
     ) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
@@ -2518,7 +3355,7 @@ impl GitEngine {
             .unwrap_or_else(|| "origin".to_string());
 
         // Push to the configured upstream branch name when it lives on this remote.
-        let remote_branch = repo
+        let configured = repo
             .branch_upstream_name(&local_ref)
             .ok()
             .and_then(|b| b.as_str().map(str::to_string))
@@ -2526,8 +3363,17 @@ impl GitEngine {
             .and_then(|up| {
                 up.strip_prefix(&format!("refs/remotes/{}/", remote_name))
                     .map(str::to_string)
-            })
-            .unwrap_or_else(|| branch_name.clone());
+            });
+        let remote_branch = match remote_branch.map(str::trim).filter(|b| !b.is_empty()) {
+            Some(b) => {
+                let b = b.trim_start_matches("refs/heads/");
+                if !git2::Reference::is_valid_name(&format!("refs/heads/{}", b)) {
+                    return Err(git_err(format!("'{}' is not a valid branch name", b)));
+                }
+                b.to_string()
+            }
+            None => configured.unwrap_or_else(|| branch_name.clone()),
+        };
 
         let refspec = format!(
             "{}{}:refs/heads/{}",
@@ -2537,30 +3383,66 @@ impl GitEngine {
         );
         network::begin_operation(&repo);
         let mut resolved = ResolvedRemote::open(&repo, &remote_name, true)?;
-        if force {
-            // Force-with-lease: only overwrite what we last fetched, never commits pushed
-            // by someone else in the meantime.
+        // Force-with-lease: only overwrite what we last fetched, never commits pushed by
+        // someone else in the meantime.
+        let lease = force.then(|| {
             let remote_ref = format!("refs/heads/{}", remote_branch);
-            let expected = resolved
-                .tracking_ref(&remote_ref)
-                .and_then(|t| repo.refname_to_id(&t).ok());
-            let actual = resolved.remote_ref_oid(&repo, &remote_ref)?;
-            if actual.is_some() && actual != expected && actual != local.get().target() {
-                return Err(git_err(format!(
+            Lease {
+                expected: resolved.tracking_ref(&remote_ref).and_then(|t| repo.refname_to_id(&t).ok()),
+                local: local.get().target(),
+                refused: format!(
                     "Force push refused: '{}' on '{}' has commits you have not fetched (someone else pushed). Fetch and review them first.",
                     remote_branch, remote_name
-                )));
+                ),
+                remote_ref,
             }
-        }
-        Self::push_with(&repo, &mut resolved, &[refspec])?;
+        });
+        Self::push_with(&repo, &mut resolved, &[refspec], lease.as_ref())?;
 
         // Like `git push -u` on first push: track the branch we just created.
-        if upstream_remote.is_none() {
-            if let Ok(mut b) = repo.find_branch(&branch_name, BranchType::Local) {
-                let _ = b.set_upstream(Some(&format!("{}/{}", remote_name, remote_branch)));
-            }
+        if set_upstream || upstream_remote.is_none() {
+            let _ = super::branches::set_upstream(repo_path, &branch_name, Some(&format!("{}/{}", remote_name, remote_branch)));
         }
         Ok(())
+    }
+
+    /// Pushes local `branch` (default: the checked-out one) to every remote, under its upstream
+    /// name on the upstream remote and its own name elsewhere. Goes on after a failure; stops
+    /// when the user cancels. The upstream is left as it was.
+    pub fn push_all_remotes(repo_path: &str, branch: Option<&str>) -> GitResult<Vec<super::remotes::RemoteOutcome>> {
+        let repo = Repository::open(repo_path)?;
+        let branch_name = match branch {
+            Some(b) => b.to_string(),
+            None => current_branch(&repo)
+                .map_err(|_| git_err("Cannot push: HEAD is detached. Check out a branch first."))?
+                .1,
+        };
+        let had_upstream = repo.branch_upstream_remote(&format!("refs/heads/{}", branch_name)).is_ok();
+        let names: Vec<String> = repo.remotes()?.iter().flatten().map(str::to_string).collect();
+        if names.is_empty() {
+            return Err(git_err("This repository has no remotes"));
+        }
+        let key = network::cancel_key(&repo);
+        let mut outcomes = Vec::new();
+        network::as_one_operation(&repo, || {
+            for name in names {
+                if network::is_cancelled(&key) {
+                    outcomes.push(super::remotes::RemoteOutcome { error: Some(format!("Push to '{}' was cancelled", name)), remote: name });
+                    break;
+                }
+                let result = Self::push_to(repo_path, Some(&branch_name), Some(&name), None, false, false);
+                if !had_upstream {
+                    // Pushing everywhere picks no remote to track.
+                    let _ = super::branches::set_upstream(repo_path, &branch_name, None);
+                }
+                let cancelled = result.is_err() && network::is_cancelled(&key);
+                outcomes.push(super::remotes::RemoteOutcome { remote: name, error: result.err().map(|e| e.to_string()) });
+                if cancelled {
+                    break;
+                }
+            }
+        });
+        Ok(outcomes)
     }
 
     pub fn get_diff(
@@ -2568,6 +3450,16 @@ impl GitEngine {
         from_sha: &str,
         to_sha: &str,
         path: Option<&str>,
+    ) -> GitResult<String> {
+        Self::get_diff_with(repo_path, from_sha, to_sha, path, DiffView::default())
+    }
+
+    pub fn get_diff_with(
+        repo_path: &str,
+        from_sha: &str,
+        to_sha: &str,
+        path: Option<&str>,
+        view: DiffView,
     ) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
 
@@ -2580,15 +3472,23 @@ impl GitEngine {
             }
         };
 
-        let to_obj = repo.revparse_single(to_sha)?;
-        let to_tree = to_obj.peel_to_commit()?.tree()?;
-
         let mut opts = DiffOptions::new();
         if let Some(p) = path {
             opts.pathspec(p.replace('\\', "/")).disable_pathspec_match(true);
         }
+        view.apply(&mut opts);
 
-        let mut diff = repo.diff_tree_to_tree(from_tree.as_ref(), Some(&to_tree), Some(&mut opts))?;
+        // "WIP" compares `from_sha` with the working copy (staged, unstaged and untracked).
+        let mut diff = if to_sha == WIP_SHA {
+            opts.include_untracked(true)
+                .recurse_untracked_dirs(true)
+                .show_untracked_content(true)
+                .ignore_submodules(true);
+            repo.diff_tree_to_workdir_with_index(from_tree.as_ref(), Some(&mut opts))?
+        } else {
+            let to_tree = repo.revparse_single(to_sha)?.peel_to_commit()?.tree()?;
+            repo.diff_tree_to_tree(from_tree.as_ref(), Some(&to_tree), Some(&mut opts))?
+        };
         // With a single-path pathspec the other side of a rename is filtered out anyway.
         if path.is_none() {
             detect_renames(&mut diff)?;
@@ -2596,7 +3496,12 @@ impl GitEngine {
         patch_text(&diff)
     }
 
+    #[cfg(test)]
     pub fn get_workdir_diff(repo_path: &str) -> GitResult<String> {
+        Self::get_workdir_diff_with(repo_path, DiffView::default())
+    }
+
+    pub fn get_workdir_diff_with(repo_path: &str, view: DiffView) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
         let head_tree = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
         let mut opts = DiffOptions::new();
@@ -2604,6 +3509,7 @@ impl GitEngine {
             .recurse_untracked_dirs(true)
             .show_untracked_content(true)
             .ignore_submodules(true);
+        view.apply(&mut opts);
         let diff = repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))?;
         patch_text(&diff)
     }
@@ -2634,25 +3540,6 @@ impl GitEngine {
         Ok(commits)
     }
 
-    pub fn get_file_at_commit(repo_path: &str, sha: &str, path: &str) -> GitResult<String> {
-        let repo = Repository::open(repo_path)?;
-        let commit = resolve_commit(&repo, sha)?;
-        let tree = commit.tree()?;
-        let entry = tree.get_path(std::path::Path::new(&path.replace('\\', "/")))?;
-        let blob = repo.find_blob(entry.id())?;
-        if blob.is_binary() {
-            return Err(git_err(format!("'{}' is a binary file and cannot be displayed", path)));
-        }
-        if blob.size() > MAX_FILE_DIFF_BYTES {
-            return Err(git_err(format!(
-                "'{}' is too large to display ({} MB)",
-                path,
-                blob.size() / (1024 * 1024)
-            )));
-        }
-        Ok(String::from_utf8_lossy(blob.content()).to_string())
-    }
-
     pub fn get_reflog(repo_path: &str, limit: usize) -> GitResult<Vec<ReflogEntry>> {
         let repo = Repository::open(repo_path)?;
         let reflog = repo.reflog("HEAD")?;
@@ -2675,21 +3562,32 @@ impl GitEngine {
     pub fn undo_last_operation(repo_path: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
         let (plan, action) = undo_plan(&repo)?;
-        match action {
-            UndoAction::None => Err(git_err(plan.description)),
-            UndoAction::CheckoutBranch(branch) => Self::checkout(repo_path, &branch),
+        // What Redo needs to come back here.
+        let (before_head, before_branch) = super::redo::head_state(&repo)?;
+        let redo = match action {
+            UndoAction::None => return Err(git_err(plan.description)),
+            UndoAction::CheckoutBranch(branch) => {
+                Self::checkout(repo_path, &branch)?;
+                super::redo::RedoStep::Checkout { branch: before_branch, oid: before_head }
+            }
             UndoAction::CheckoutDetached(oid) => {
                 let commit = repo.find_commit(oid)?;
                 safe_checkout(&repo, commit.as_object(), "undo")?;
                 repo.set_head_detached(oid)?;
-                Ok(())
+                super::redo::RedoStep::Checkout { branch: before_branch, oid: before_head }
             }
             UndoAction::Reset(oid, kind) => {
                 let commit = repo.find_commit(oid)?;
                 repo.reset(commit.as_object(), kind, None)?;
-                Ok(())
+                super::redo::RedoStep::Reset { oid: before_head, soft: kind == git2::ResetType::Soft }
             }
-        }
+            UndoAction::Restore(oid) => {
+                restore_tip(&repo, oid, "undo")?;
+                super::redo::RedoStep::Restore { oid: before_head }
+            }
+        };
+        super::redo::remember(repo_path, redo, &plan.operation);
+        Ok(())
     }
 
     /// What `undo_last_operation` would do right now, without changing anything.
@@ -2868,17 +3766,6 @@ mod tests {
     }
 
     #[test]
-    fn test_repo_info() {
-        let (_dir, path) = init_test_repo();
-        make_commit(&path, "x.txt", "x");
-
-        let engine = GitEngine::open_repo(&path).unwrap();
-        let info = engine.get_repo_info().unwrap();
-        assert!(!info.name.is_empty());
-        assert!(!info.branch.is_empty());
-    }
-
-    #[test]
     fn test_get_status_clean_repo() {
         let (_dir, path) = init_test_repo();
         make_commit(&path, "a.txt", "hello");
@@ -2967,7 +3854,7 @@ mod tests {
         // Stage a file, then commit
         std::fs::write(format!("{}/a.txt", path), "hello").unwrap();
         GitEngine::stage_file(&path, "a.txt").unwrap();
-        let sha = GitEngine::create_commit(&path, "first commit", false, false).unwrap();
+        let sha = GitEngine::create_commit(&path, "first commit", false, false, false).unwrap();
         assert_eq!(sha.len(), 40, "SHA should be 40 chars");
 
         let repo = git2::Repository::open(&path).unwrap();
@@ -2981,7 +3868,7 @@ mod tests {
         make_commit(&path, "a.txt", "hello");
 
         // Amend with new message
-        let _sha = GitEngine::create_commit(&path, "amended message", true, false).unwrap();
+        let _sha = GitEngine::create_commit(&path, "amended message", true, false, false).unwrap();
 
         let repo = git2::Repository::open(&path).unwrap();
         let msg = repo.head().unwrap().peel_to_commit().unwrap().message().unwrap().to_string();
@@ -3035,7 +3922,7 @@ mod tests {
         };
         std::process::Command::new("git").args(["-C", &path, "checkout", main_branch]).output().unwrap();
 
-        let result = GitEngine::merge(&path, "feature", None).unwrap();
+        let result = GitEngine::merge(&path, "feature", None, false).unwrap();
         assert!(result.success, "merge should succeed");
         assert!(result.conflicts.is_empty(), "should have no conflicts");
     }
@@ -3096,7 +3983,7 @@ mod tests {
             .output().unwrap();
         let sha = String::from_utf8_lossy(&sha_out.stdout).trim().to_string();
 
-        GitEngine::create_tag(&path, "v1.0.0", &sha, Some("Release 1.0")).unwrap();
+        GitEngine::create_tag(&path, "v1.0.0", &sha, Some("Release 1.0"), None).unwrap();
         let repo = git2::Repository::open(&path).unwrap();
         assert!(repo.find_reference("refs/tags/v1.0.0").is_ok(), "tag should exist");
 
@@ -3205,7 +4092,7 @@ mod tests {
         git(&path, &["checkout", "main"]);
         std::fs::write(format!("{}/a.txt", path), "local edit\n").unwrap();
 
-        let err = GitEngine::merge(&path, "feature", None).unwrap_err().to_string();
+        let err = GitEngine::merge(&path, "feature", None, false).unwrap_err().to_string();
         assert!(err.contains("would be overwritten") && err.contains("a.txt"), "{}", err);
         assert_eq!(read(&path, "a.txt"), "local edit\n", "local work must survive");
         assert_eq!(head_sha(&path), base, "branch must not move");
@@ -3222,7 +4109,7 @@ mod tests {
         git(&path, &["checkout", "main"]);
         std::fs::write(format!("{}/b.txt", path), "local b\n").unwrap();
 
-        let result = GitEngine::merge(&path, "feature", None).unwrap();
+        let result = GitEngine::merge(&path, "feature", None, false).unwrap();
         assert!(result.success);
         assert_eq!(head_sha(&path), feature);
         assert_eq!(read(&path, "a.txt"), "feature\n");
@@ -3232,7 +4119,7 @@ mod tests {
     #[test]
     fn test_merge_conflict_status_then_complete() {
         let (_dir, path) = diverged_repo();
-        let result = GitEngine::merge(&path, "feature", None).unwrap();
+        let result = GitEngine::merge(&path, "feature", None, false).unwrap();
         assert!(!result.success);
         assert_eq!(result.conflicts.len(), 1);
         assert_eq!(result.message, "Merge conflict in 1 file: file.txt");
@@ -3242,10 +4129,10 @@ mod tests {
         assert!(!status.staged.iter().any(|f| f.path == "file.txt"));
         assert!(!status.unstaged.iter().any(|f| f.path == "file.txt"));
         assert!(GitEngine::is_in_merge_state(&path).unwrap());
-        assert!(GitEngine::complete_merge(&path, None).is_err(), "unresolved conflicts must block");
+        assert!(GitEngine::complete_merge(&path, None, false).is_err(), "unresolved conflicts must block");
 
         GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Theirs).unwrap();
-        GitEngine::complete_merge(&path, None).unwrap();
+        GitEngine::complete_merge(&path, None, false).unwrap();
 
         let repo = Repository::open(&path).unwrap();
         assert_eq!(repo.state(), RepositoryState::Clean, "MERGE_HEAD must be cleaned up");
@@ -3258,10 +4145,10 @@ mod tests {
     #[test]
     fn test_create_commit_concludes_merge() {
         let (_dir, path) = diverged_repo();
-        GitEngine::merge(&path, "feature", None).unwrap();
+        GitEngine::merge(&path, "feature", None, false).unwrap();
         GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Both).unwrap();
         assert_eq!(read(&path, "file.txt"), "main\nfeature\n");
-        GitEngine::create_commit(&path, "merged by hand", false, false).unwrap();
+        GitEngine::create_commit(&path, "merged by hand", false, false, false).unwrap();
         let repo = Repository::open(&path).unwrap();
         assert_eq!(repo.state(), RepositoryState::Clean);
         assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().parent_count(), 2);
@@ -3271,7 +4158,7 @@ mod tests {
     fn test_merge_abort_keeps_unrelated_changes() {
         let (_dir, path) = diverged_repo();
         std::fs::write(format!("{}/other.txt", path), "local other\n").unwrap();
-        let result = GitEngine::merge(&path, "feature", None).unwrap();
+        let result = GitEngine::merge(&path, "feature", None, false).unwrap();
         assert!(!result.success);
         GitEngine::abort_merge(&path).unwrap();
 
@@ -3303,7 +4190,7 @@ mod tests {
         assert!(GitEngine::is_in_merge_state(&path).unwrap());
 
         GitEngine::resolve_conflict(&path, "f.txt", ConflictStrategy::Theirs).unwrap();
-        GitEngine::create_commit(&path, "side change", false, false).unwrap();
+        GitEngine::create_commit(&path, "side change", false, false, false).unwrap();
 
         let repo = Repository::open(&path).unwrap();
         assert_eq!(repo.state(), RepositoryState::Clean);
@@ -3453,7 +4340,7 @@ mod tests {
         let b_head = head_sha(&b);
 
         std::fs::write(format!("{}/untracked.txt", a), "keep\n").unwrap();
-        GitEngine::pull(&a, None, false).unwrap();
+        GitEngine::pull(&a, None, false, false).unwrap();
         assert_eq!(head_sha(&a), b_head);
         assert_eq!(read(&a, "b.txt"), "from b\n");
         assert_eq!(read(&a, "untracked.txt"), "keep\n");
@@ -3466,11 +4353,11 @@ mod tests {
         GitEngine::push(&b, None, None, false).unwrap();
         make_commit(&a, "a.txt", "a version\n");
 
-        let err = GitEngine::pull(&a, None, false).unwrap_err().to_string();
+        let err = GitEngine::pull(&a, None, false, false).unwrap_err().to_string();
         assert!(err.contains("Merge conflict in 1 file: a.txt"), "{}", err);
         assert!(GitEngine::is_in_merge_state(&a).unwrap());
         GitEngine::resolve_conflict(&a, "a.txt", ConflictStrategy::Ours).unwrap();
-        GitEngine::complete_merge(&a, None).unwrap();
+        GitEngine::complete_merge(&a, None, false).unwrap();
         let repo = Repository::open(&a).unwrap();
         assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().parent_count(), 2);
     }
@@ -3483,7 +4370,7 @@ mod tests {
         let b_head = head_sha(&b);
         make_commit(&a, "c.txt", "c\n");
 
-        GitEngine::pull(&a, None, true).unwrap();
+        GitEngine::pull(&a, None, true, false).unwrap();
         let repo = Repository::open(&a).unwrap();
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(head.parent_id(0).unwrap().to_string(), b_head);
@@ -3535,7 +4422,6 @@ mod tests {
         assert!(commits[0].parents.is_empty());
         let status = GitEngine::get_status(&path).unwrap();
         assert_eq!(status.untracked, vec!["a.txt".to_string()]);
-        assert!(engine.get_repo_info().is_ok());
     }
 
     #[test]
@@ -3567,7 +4453,7 @@ mod tests {
         git(&path, &["add", "."]);
         git(&path, &["-c", "user.name=Original", "-c", "user.email=orig@x.com", "commit", "-m", "first"]);
 
-        GitEngine::create_commit(&path, "reworded", true, false).unwrap();
+        GitEngine::create_commit(&path, "reworded", true, false, false).unwrap();
         let repo = Repository::open(&path).unwrap();
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(head.message(), Some("reworded"));
@@ -3580,7 +4466,7 @@ mod tests {
         let (_dir, path) = init_main_repo();
         make_commit(&path, "a.txt", "a");
         make_commit(&path, "b.txt", "b");
-        GitEngine::create_tag(&path, "v1", "HEAD", None).unwrap();
+        GitEngine::create_tag(&path, "v1", "HEAD", None, None).unwrap();
         GitEngine::create_branch(&path, "prev", Some("HEAD~1")).unwrap();
         assert_eq!(git(&path, &["rev-parse", "v1"]), head_sha(&path));
         assert_eq!(git(&path, &["rev-parse", "prev"]), git(&path, &["rev-parse", "HEAD~1"]));
@@ -3710,7 +4596,7 @@ mod tests {
         }
         std::fs::write(dir.path().join("a.txt"), "a").unwrap();
         GitEngine::stage_file(&path, "a.txt").unwrap();
-        let sha = GitEngine::create_commit(&path, "signed", false, true).unwrap();
+        let sha = GitEngine::create_commit(&path, "signed", false, true, false).unwrap();
 
         let repo = Repository::open(&path).unwrap();
         assert_eq!(repo.head().unwrap().name(), Some("refs/heads/main"));
@@ -3719,7 +4605,7 @@ mod tests {
         assert!(signature.as_str().unwrap().contains("BEGIN PGP SIGNATURE"));
         assert!(!repo.reflog("HEAD").unwrap().is_empty(), "HEAD reflog updated");
 
-        let amended = GitEngine::create_commit(&path, "signed amend", true, true).unwrap();
+        let amended = GitEngine::create_commit(&path, "signed amend", true, true, false).unwrap();
         let commit = repo.find_commit(Oid::from_str(&amended).unwrap()).unwrap();
         assert_eq!(commit.parent_count(), 0);
         assert_eq!(commit.message(), Some("signed amend"));
@@ -3740,9 +4626,51 @@ mod tests {
         }
         std::fs::write(dir.path().join("b.txt"), "b").unwrap();
         GitEngine::stage_file(&path, "b.txt").unwrap();
-        let err = GitEngine::create_commit(&path, "will fail", false, false).unwrap_err().to_string();
+        let err = GitEngine::create_commit(&path, "will fail", false, false, false).unwrap_err().to_string();
         assert!(err.contains("not found"), "{}", err);
         assert_eq!(head_sha(&path), before, "HEAD must not move");
+    }
+
+    #[test]
+    fn test_tag_signing_follows_request_and_tag_gpgsign() {
+        let (_dir, path) = init_main_repo();
+        let tools = TempDir::new().unwrap();
+        let program = fake_gpg(tools.path());
+        make_commit(&path, "a.txt", "a");
+        {
+            let repo = Repository::open(&path).unwrap();
+            let mut cfg = repo.config().unwrap();
+            cfg.set_str("gpg.program", &program).unwrap();
+            cfg.set_str("user.signingkey", "TESTKEY").unwrap();
+        }
+        let raw = |name: &str| {
+            let repo = Repository::open(&path).unwrap();
+            let oid = repo.find_reference(&format!("refs/tags/{}", name)).unwrap().target().unwrap();
+            let odb = repo.odb().unwrap();
+            let obj = odb.read(oid).unwrap();
+            (obj.kind(), String::from_utf8_lossy(obj.data()).into_owned())
+        };
+        let err = GitEngine::create_tag(&path, "light", "HEAD", None, Some(true)).unwrap_err().to_string();
+        assert!(err.contains("cannot be signed"), "{}", err);
+
+        GitEngine::create_tag(&path, "requested", "HEAD", Some("Release"), Some(true)).unwrap();
+        let (kind, text) = raw("requested");
+        assert_eq!(kind, git2::ObjectType::Tag);
+        assert!(text.contains("
+tag requested
+") && text.contains("Release
+-----BEGIN PGP SIGNATURE-----"), "{}", text);
+
+        GitEngine::create_tag(&path, "plain", "HEAD", Some("Release"), None).unwrap();
+        assert!(!raw("plain").1.contains("SIGNATURE"));
+
+        git(&path, &["config", "tag.gpgSign", "true"]);
+        GitEngine::create_tag(&path, "configured", "HEAD", Some("Release"), None).unwrap();
+        assert!(raw("configured").1.contains("BEGIN PGP SIGNATURE"));
+        GitEngine::create_tag(&path, "opted-out", "HEAD", Some("Release"), Some(false)).unwrap();
+        assert!(!raw("opted-out").1.contains("SIGNATURE"));
+        GitEngine::create_tag(&path, "light2", "HEAD", None, None).unwrap();
+        assert_eq!(raw("light2").0, git2::ObjectType::Commit, "lightweight tags stay lightweight");
     }
 
     // ── Follow-ups: status, branches, remotes ───────────────────────────────
@@ -3793,13 +4721,13 @@ mod tests {
     #[test]
     fn test_push_tags_individually_and_delete_remote_tag() {
         let (_root, remote, a, _b) = remote_setup();
-        GitEngine::create_tag(&a, "v1", "HEAD", None).unwrap();
-        GitEngine::create_tag(&a, "v2", "HEAD", Some("annotated")).unwrap();
+        GitEngine::create_tag(&a, "v1", "HEAD", None, None).unwrap();
+        GitEngine::create_tag(&a, "v2", "HEAD", Some("annotated"), None).unwrap();
         GitEngine::push_tags(&a, "origin").unwrap();
         let tags = git(&remote, &["tag", "--list"]);
         assert!(tags.contains("v1") && tags.contains("v2"), "{}", tags);
 
-        GitEngine::create_tag(&a, "v3", "HEAD", None).unwrap();
+        GitEngine::create_tag(&a, "v3", "HEAD", None, None).unwrap();
         GitEngine::push_tag(&a, "origin", "v3").unwrap();
         assert!(git(&remote, &["tag", "--list"]).contains("v3"));
         assert!(GitEngine::push_tag(&a, "origin", "missing").is_err());
@@ -3821,7 +4749,7 @@ mod tests {
 
         GitEngine::fetch(&a, None).unwrap();
         assert_eq!(git(&a, &["rev-parse", "origin/main"]), head_sha(&b), "tracking ref updated by fetch");
-        GitEngine::pull(&a, None, false).unwrap();
+        GitEngine::pull(&a, None, false, false).unwrap();
         assert_eq!(head_sha(&a), head_sha(&b));
         assert_eq!(git(&a, &["remote", "get-url", "origin"]), "../remote.git", "config untouched");
     }
@@ -3835,6 +4763,43 @@ mod tests {
         network::request_cancel(&a).unwrap();
         GitEngine::fetch(&a, None).unwrap();
         assert_eq!(git(&a, &["rev-parse", "origin/main"]), head_sha(&b));
+    }
+
+    #[test]
+    fn cancel_between_remotes_stops_every_remote_left() {
+        let (root, remote, a, b) = remote_setup();
+        let second = format!("{}/second.git", root.path().to_string_lossy());
+        git(&root.path().to_string_lossy(), &["clone", "-q", "--bare", &remote, &second]);
+        git(&a, &["remote", "add", "second", &second]);
+        make_commit(&b, "b.txt", "b\n");
+        GitEngine::push(&b, None, None, false).unwrap();
+        let repo = Repository::open(&a).unwrap();
+
+        // Cancel arrives while the operation runs (here: right after it started).
+        let fetched = network::as_one_operation(&repo, || {
+            network::request_cancel(&a).unwrap();
+            GitEngine::fetch_with(&a, None, true, None)
+        });
+        assert!(fetched.unwrap_err().to_string().contains("was cancelled"));
+        assert!(repo.find_reference("refs/remotes/second/main").is_err(), "the second remote is not fetched");
+        assert_ne!(git(&a, &["rev-parse", "origin/main"]), head_sha(&b));
+
+        let outcomes = network::as_one_operation(&repo, || {
+            network::request_cancel(&a).unwrap();
+            GitEngine::push_all_remotes(&a, None).unwrap()
+        });
+        assert_eq!(outcomes.len(), 1, "stops at the first remote: {:?}", outcomes);
+        assert!(outcomes[0].error.as_deref().is_some_and(|e| e.contains("cancelled")));
+
+        let pulled = network::as_one_operation(&repo, || {
+            network::request_cancel(&a).unwrap();
+            GitEngine::pull_with(&a, None, &PullOptions { fetch_all: true, ..Default::default() })
+        });
+        assert!(pulled.is_err());
+
+        // A new operation starts clean again.
+        GitEngine::fetch_with(&a, None, true, None).unwrap();
+        assert!(repo.find_reference("refs/remotes/second/main").is_ok());
     }
 
     #[test]
@@ -3928,6 +4893,42 @@ mod tests {
     }
 
     #[test]
+    fn batch_stage_unstage_and_discard_of_a_folder() {
+        let (dir, path) = init_main_repo();
+        std::fs::create_dir_all(dir.path().join("d")).unwrap();
+        make_commit(&path, "d/a.txt", "a\n");
+        make_commit(&path, "d/[b].txt", "b\n");
+        make_commit(&path, "other.txt", "o\n");
+        for f in ["d/a.txt", "d/[b].txt", "other.txt"] {
+            std::fs::write(dir.path().join(f), "edited\n").unwrap();
+        }
+        std::fs::write(dir.path().join("d/new.txt"), "new\n").unwrap();
+        std::fs::remove_file(dir.path().join("d/a.txt")).unwrap();
+        let folder: Vec<String> = ["d/a.txt", "d/[b].txt", "d/new.txt"].iter().map(|s| s.to_string()).collect();
+
+        GitEngine::stage_files(&path, &folder).unwrap();
+        assert_eq!(git(&path, &["status", "--porcelain"]), "M  d/[b].txt\nD  d/a.txt\nA  d/new.txt\n M other.txt");
+        GitEngine::unstage_files(&path, &folder).unwrap();
+        assert_eq!(git(&path, &["status", "--porcelain"]), "M d/[b].txt\n D d/a.txt\n M other.txt\n?? d/new.txt");
+
+        GitEngine::discard_files(&path, &folder, false).unwrap();
+        assert_eq!(read(&path, "d/a.txt"), "a\n");
+        assert_eq!(read(&path, "d/[b].txt"), "b\n");
+        assert!(!dir.path().join("d/new.txt").exists());
+        assert_eq!(read(&path, "other.txt"), "edited\n", "outside the folder: untouched");
+
+        std::fs::write(dir.path().join("d/a.txt"), "staged\n").unwrap();
+        std::fs::write(dir.path().join("d/n2.txt"), "n2\n").unwrap();
+        git(&path, &["add", "d"]);
+        let staged: Vec<String> = ["d/a.txt", "d/n2.txt"].iter().map(|s| s.to_string()).collect();
+        GitEngine::discard_files(&path, &staged, true).unwrap();
+        assert_eq!(read(&path, "d/a.txt"), "a\n");
+        assert!(!dir.path().join("d/n2.txt").exists());
+        assert_eq!(git(&path, &["status", "--porcelain"]), "M other.txt");
+        assert!(GitEngine::discard_files(&path, &["d".to_string()], false).is_err(), "a folder is refused");
+    }
+
+    #[test]
     fn test_stage_lines_with_separate_added_and_removed_ranges() {
         let (_dir, path) = init_main_repo();
         // Line 3 is removed (index line 3) and "X" added at working line 3: the same
@@ -4001,8 +5002,6 @@ mod tests {
         let engine = GitEngine::open_repo(&path).unwrap();
         let hunks = engine.get_commit_hunks(WIP_SHA, "bin.dat").unwrap();
         assert!(hunks.iter().all(|h| h.binary) && !hunks.is_empty(), "{:?}", hunks);
-        let err = GitEngine::get_file_at_commit(&path, "HEAD", "bin.dat").unwrap_err().to_string();
-        assert!(err.contains("binary"), "{}", err);
 
         let big: String = (0..(MAX_FILE_DIFF_BYTES / 10 + 10)).map(|i| format!("{:09}\n", i)).collect();
         std::fs::write(dir.path().join("big.txt"), &big).unwrap();
@@ -4053,7 +5052,7 @@ mod tests {
         let before = head_sha(&path);
         std::fs::write(dir.path().join("b.txt"), "b\n").unwrap();
         GitEngine::stage_file(&path, "b.txt").unwrap();
-        GitEngine::create_commit(&path, "add b", false, false).unwrap();
+        GitEngine::create_commit(&path, "add b", false, false, false).unwrap();
 
         let plan = GitEngine::describe_undo(&path).unwrap();
         assert!(plan.can_undo);
@@ -4097,7 +5096,7 @@ mod tests {
     #[test]
     fn test_checkout_refused_with_resolved_merge_pending() {
         let (_dir, path) = diverged_repo();
-        GitEngine::merge(&path, "feature", None).unwrap();
+        GitEngine::merge(&path, "feature", None, false).unwrap();
         GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Theirs).unwrap();
         let err = GitEngine::checkout(&path, "feature").unwrap_err().to_string();
         assert!(err.contains("merge is in progress"), "{}", err);
@@ -4112,10 +5111,10 @@ mod tests {
         crate::git::bisect::start_bisect(&path, "HEAD", "HEAD~3").unwrap();
         std::fs::write(format!("{}/x.txt", path), "x").unwrap();
         GitEngine::stage_file(&path, "x.txt").unwrap();
-        let err = GitEngine::create_commit(&path, "during bisect", false, false).unwrap_err().to_string();
+        let err = GitEngine::create_commit(&path, "during bisect", false, false, false).unwrap_err().to_string();
         assert!(err.contains("bisect"), "{}", err);
         GitEngine::unstage_file(&path, "x.txt").unwrap();
-        assert!(GitEngine::merge(&path, "main", None).unwrap_err().to_string().contains("bisect"));
+        assert!(GitEngine::merge(&path, "main", None, false).unwrap_err().to_string().contains("bisect"));
         crate::git::bisect::abort_bisect(&path).unwrap();
     }
 
@@ -4134,7 +5133,7 @@ mod tests {
 
         assert!(GitEngine::cherry_pick(&path, &side).is_err());
         GitEngine::resolve_conflict(&path, "f.txt", ConflictStrategy::Ours).unwrap();
-        let err = GitEngine::complete_merge(&path, None).unwrap_err().to_string();
+        let err = GitEngine::complete_merge(&path, None, false).unwrap_err().to_string();
         assert!(err.contains("Nothing to commit"), "{}", err);
         assert_eq!(head_sha(&path), main, "no empty commit created");
 
@@ -4156,7 +5155,7 @@ mod tests {
         git(&path, &["cherry-pick", "side~1", "side"]);
         assert_eq!(Repository::open(&path).unwrap().state(), RepositoryState::CherryPickSequence);
         GitEngine::resolve_conflict(&path, "f.txt", ConflictStrategy::Theirs).unwrap();
-        GitEngine::complete_merge(&path, None).unwrap();
+        GitEngine::complete_merge(&path, None, false).unwrap();
 
         let repo = Repository::open(&path).unwrap();
         assert_eq!(repo.state(), RepositoryState::Clean);
@@ -4275,12 +5274,654 @@ mod tests {
     fn test_resolve_conflict_side_applies_crlf_filter() {
         let (_dir, path) = diverged_repo();
         git(&path, &["config", "core.autocrlf", "true"]);
-        GitEngine::merge(&path, "feature", None).unwrap();
+        GitEngine::merge(&path, "feature", None, false).unwrap();
         GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Theirs).unwrap();
         assert_eq!(read(&path, "file.txt"), "feature\r\n", "checked out like git would");
         assert_eq!(git(&path, &["show", ":file.txt"]), "feature");
         let status = GitEngine::get_status(&path).unwrap();
         assert!(status.conflicted.is_empty());
         assert!(!status.unstaged.iter().any(|f| f.path == "file.txt"), "no phantom modification");
+    }
+
+    // ── Git hooks ───────────────────────────────────────────────────────────
+
+    use crate::git::hooks::tests::write_hook;
+
+    fn hooks_dir(path: &str) -> std::path::PathBuf {
+        std::path::Path::new(path).join(".git").join("hooks")
+    }
+
+    #[test]
+    fn push_to_an_empty_remote() {
+        let (dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a\n");
+        let remote = dir.path().join("empty.git").to_string_lossy().to_string();
+        git(&path, &["init", "-q", "--bare", &remote]);
+        git(&path, &["remote", "add", "origin", &remote]);
+        GitEngine::push(&path, None, None, false).unwrap();
+        assert_eq!(git(&remote, &["rev-parse", "main"]), head_sha(&path));
+        // Force push to a branch the remote does not have yet: the lease expects nothing there.
+        git(&path, &["checkout", "-q", "-b", "other"]);
+        GitEngine::push(&path, None, None, true).unwrap();
+        assert_eq!(git(&remote, &["rev-parse", "other"]), head_sha(&path));
+    }
+
+    #[test]
+    fn lease_is_checked_before_the_pre_push_hook() {
+        let (_root, remote, a, b) = remote_setup();
+        make_commit(&a, "x.txt", "x\n");
+        GitEngine::push(&a, None, None, false).unwrap();
+        make_commit(&b, "y.txt", "y\n");
+        write_hook(&hooks_dir(&b), "pre-push", "touch pre-push-ran");
+        let err = GitEngine::push(&b, None, None, true).unwrap_err().to_string();
+        assert!(err.contains("Force push refused"), "{err}");
+        assert!(!std::path::Path::new(&b).join("pre-push-ran").exists(), "refused before running pre-push");
+        assert_eq!(git(&remote, &["rev-parse", "main"]), head_sha(&a));
+    }
+
+    #[test]
+    fn pre_push_hook_is_cancellable() {
+        let (_root, remote, a, _b) = remote_setup();
+        let before = git(&remote, &["rev-parse", "main"]);
+        make_commit(&a, "x.txt", "x\n");
+        write_hook(&hooks_dir(&a), "pre-push", "sleep 30");
+        let path = a.clone();
+        let canceller = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            network::request_cancel(&path).unwrap();
+        });
+        let start = std::time::Instant::now();
+        let err = GitEngine::push(&a, None, None, false).unwrap_err().to_string();
+        canceller.join().unwrap();
+        assert!(err.contains("was cancelled"), "{err}");
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "{:?}", start.elapsed());
+        assert_eq!(git(&remote, &["rev-parse", "main"]), before, "nothing pushed");
+    }
+
+    /// A repository with one commit and `b.txt` staged; hooks are installed by each test
+    /// (after the setup commit, which goes through the git CLI).
+    fn repo_with_staged_change() -> (TempDir, String) {
+        let (dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a\n");
+        std::fs::write(format!("{}/b.txt", path), "b\n").unwrap();
+        git(&path, &["add", "b.txt"]);
+        (dir, path)
+    }
+
+    #[test]
+    fn test_failing_pre_commit_blocks_commit_unless_skipped() {
+        let (_dir, path) = repo_with_staged_change();
+        let before = head_sha(&path);
+        write_hook(&hooks_dir(&path), "pre-commit", "echo 'lint: 2 problems' >&2\nexit 1");
+        let err = GitEngine::create_commit(&path, "add b", false, false, false).unwrap_err().to_string();
+        assert!(err.starts_with("The pre-commit hook failed (exit code 1)"), "{err}");
+        assert!(err.contains("lint: 2 problems"), "{err}");
+        assert_eq!(head_sha(&path), before, "HEAD unchanged");
+
+        GitEngine::create_commit(&path, "add b", false, false, true).unwrap();
+        assert_ne!(head_sha(&path), before, "skip_hooks bypasses the hook");
+    }
+
+    #[test]
+    fn test_pre_commit_restaged_file_is_committed() {
+        let (_dir, path) = repo_with_staged_change();
+        write_hook(&hooks_dir(&path), "pre-commit", "echo generated > gen.txt\ngit add gen.txt");
+        GitEngine::create_commit(&path, "add b", false, false, false).unwrap();
+        let files = git(&path, &["show", "--name-only", "--format=", "HEAD"]);
+        assert!(files.lines().any(|l| l == "gen.txt"), "{files}");
+        assert!(files.lines().any(|l| l == "b.txt"), "{files}");
+    }
+
+    #[test]
+    fn test_pre_commit_that_unstages_everything_is_refused() {
+        let (_dir, path) = repo_with_staged_change();
+        let before = head_sha(&path);
+        write_hook(&hooks_dir(&path), "pre-commit", "git reset -q");
+        let err = GitEngine::create_commit(&path, "add b", false, false, false).unwrap_err().to_string();
+        assert!(err.starts_with("Nothing to commit"), "{err}");
+        assert_eq!(head_sha(&path), before);
+    }
+
+    #[test]
+    fn test_message_hooks_rewrite_and_receive_their_arguments() {
+        let (_dir, path) = repo_with_staged_change();
+        let dir = hooks_dir(&path);
+        write_hook(&dir, "prepare-commit-msg", "echo \"$2 $3\" > .git/source.txt");
+        write_hook(&dir, "commit-msg", "printf 'rewritten   \\n\\n\\n\\nbody  \\n' > \"$1\"");
+        let sha = GitEngine::create_commit(&path, "add b", false, false, false).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        let commit = repo.find_commit(Oid::from_str(&sha).unwrap()).unwrap();
+        assert_eq!(commit.message(), Some("rewritten\n\nbody\n"), "whitespace cleanup applied");
+        assert_eq!(read(&path, ".git/source.txt").trim(), "message");
+
+        GitEngine::create_commit(&path, "amended", true, false, false).unwrap();
+        assert_eq!(read(&path, ".git/source.txt").trim(), "message", "like git commit --amend -m");
+    }
+
+    #[test]
+    fn test_unchanged_message_is_kept_byte_for_byte() {
+        let (_dir, path) = repo_with_staged_change();
+        write_hook(&hooks_dir(&path), "commit-msg", "test -s \"$1\"");
+        let message = "subject  \n\n\nbody with trailing spaces  ";
+        let sha = GitEngine::create_commit(&path, message, false, false, false).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.find_commit(Oid::from_str(&sha).unwrap()).unwrap().message(), Some(message));
+        assert_eq!(read(&path, ".git/COMMIT_EDITMSG"), message);
+    }
+
+    #[test]
+    fn test_failing_post_commit_keeps_the_commit_and_is_logged() {
+        let (_dir, path) = repo_with_staged_change();
+        let before = head_sha(&path);
+        write_hook(&hooks_dir(&path), "post-commit", "echo 'notify failed'\nexit 2");
+        let sha = GitEngine::create_commit(&path, "add b", false, false, false).unwrap();
+        assert_eq!(head_sha(&path), sha);
+        assert_ne!(sha, before);
+        let log = hooks::hook_log(&path).unwrap();
+        let run = log.iter().find(|r| r.hook == "post-commit").expect("post-commit logged");
+        assert_eq!(run.exit_code, Some(2));
+        assert!(!run.success && !run.blocking);
+        assert_eq!(run.output, "notify failed");
+    }
+
+    #[test]
+    fn test_amend_runs_post_rewrite_with_old_and_new_sha() {
+        let (_dir, path) = repo_with_staged_change();
+        let old = head_sha(&path);
+        write_hook(&hooks_dir(&path), "post-rewrite", "echo \"$1\" > .git/rewrite-kind.txt\ncat > .git/rewrite.txt");
+        let new = GitEngine::create_commit(&path, "amended", true, false, false).unwrap();
+        assert_eq!(read(&path, ".git/rewrite-kind.txt").trim(), "amend");
+        assert_eq!(read(&path, ".git/rewrite.txt").trim(), format!("{} {}", old, new));
+    }
+
+    #[test]
+    fn test_no_hook_installed_runs_nothing() {
+        let (_dir, path) = repo_with_staged_change();
+        GitEngine::create_commit(&path, "add b", false, false, false).unwrap();
+        assert!(hooks::hook_log(&path).unwrap().is_empty(), "samples are ignored, nothing spawned");
+    }
+
+    #[test]
+    fn test_relative_core_hooks_path_is_used() {
+        let (_dir, path) = repo_with_staged_change();
+        git(&path, &["config", "core.hooksPath", ".githooks"]);
+        write_hook(&std::path::Path::new(&path).join(".githooks"), "pre-commit", "exit 7");
+        let err = GitEngine::create_commit(&path, "add b", false, false, false).unwrap_err().to_string();
+        assert!(err.starts_with("The pre-commit hook failed (exit code 7)"), "{err}");
+    }
+
+    #[test]
+    fn test_failing_pre_push_blocks_push_and_receives_refs() {
+        let (_root, remote, a, _b) = remote_setup();
+        let remote_before = git(&remote, &["rev-parse", "main"]);
+        make_commit(&a, "x.txt", "x\n");
+        write_hook(&hooks_dir(&a), "pre-push", "echo \"$1\" > ../args.txt\ncat > ../refs.txt\nexit 1");
+        let err = GitEngine::push(&a, None, None, false).unwrap_err().to_string();
+        assert!(err.starts_with("The pre-push hook failed (exit code 1)"), "{err}");
+        assert_eq!(git(&remote, &["rev-parse", "main"]), remote_before, "remote unchanged");
+        let root = std::path::Path::new(&a).parent().unwrap().to_string_lossy().to_string();
+        assert_eq!(read(&root, "args.txt").trim(), "origin");
+        assert_eq!(
+            read(&root, "refs.txt").trim(),
+            format!("refs/heads/main {} refs/heads/main {}", head_sha(&a), remote_before)
+        );
+
+        write_hook(&hooks_dir(&a), "pre-push", "cat > ../refs.txt");
+        GitEngine::push(&a, None, None, false).unwrap();
+        assert_eq!(git(&remote, &["rev-parse", "main"]), head_sha(&a));
+
+        let feature = git(&remote, &["rev-parse", "feature"]);
+        GitEngine::delete_remote_branch(&a, "origin", "feature").unwrap();
+        assert_eq!(
+            read(&root, "refs.txt").trim(),
+            format!("(delete) {} refs/heads/feature {}", hooks::zero_oid(), feature)
+        );
+    }
+
+    #[test]
+    fn test_post_checkout_and_post_merge_receive_their_arguments() {
+        let (_dir, path) = diverged_repo();
+        git(&path, &["checkout", "-b", "behind", "main~1"]);
+        let main = git(&path, &["rev-parse", "main"]);
+        let behind = head_sha(&path);
+        let dir = hooks_dir(&path);
+        write_hook(&dir, "post-checkout", "echo \"$1 $2 $3\" > .git/checkout.txt");
+        write_hook(&dir, "post-merge", "echo \"$1\" > .git/merge.txt");
+
+        GitEngine::checkout(&path, "main").unwrap();
+        assert_eq!(read(&path, ".git/checkout.txt").trim(), format!("{} {} 1", behind, main));
+
+        GitEngine::checkout(&path, "behind").unwrap();
+        GitEngine::merge(&path, "main", None, false).unwrap();
+        assert_eq!(head_sha(&path), main, "fast-forward");
+        assert_eq!(read(&path, ".git/merge.txt").trim(), "0");
+    }
+
+    #[test]
+    fn test_skip_hooks_matches_no_verify() {
+        let (_dir, path) = repo_with_staged_change();
+        let dir = hooks_dir(&path);
+        write_hook(&dir, "pre-commit", "exit 1");
+        write_hook(&dir, "commit-msg", "exit 1");
+        write_hook(&dir, "prepare-commit-msg", "echo prepared > .git/prepared.txt");
+        write_hook(&dir, "post-commit", "echo done > .git/post.txt");
+        GitEngine::create_commit(&path, "add b", false, false, true).unwrap();
+        assert_eq!(read(&path, ".git/prepared.txt").trim(), "prepared", "prepare-commit-msg still runs");
+        assert_eq!(read(&path, ".git/post.txt").trim(), "done", "post-commit still runs");
+
+        write_hook(&dir, "post-rewrite", "echo \"$1\" > .git/rewrite.txt");
+        GitEngine::create_commit(&path, "amended", true, false, true).unwrap();
+        assert_eq!(read(&path, ".git/rewrite.txt").trim(), "amend", "post-rewrite still runs");
+    }
+
+    #[test]
+    fn test_rewritten_message_follows_commit_cleanup() {
+        let (_dir, path) = repo_with_staged_change();
+        write_hook(
+            &hooks_dir(&path),
+            "commit-msg",
+            "printf 'subject  \\n# note\\n\\nbody  \\n# ------------------------ >8 ------------------------\\ndiff\\n' > \"$1\"",
+        );
+        let message_of = |sha: &str| {
+            let repo = Repository::open(&path).unwrap();
+            let msg = repo.find_commit(Oid::from_str(sha).unwrap()).unwrap().message().unwrap().to_string();
+            msg
+        };
+        let sha = GitEngine::create_commit(&path, "x", true, false, false).unwrap();
+        assert_eq!(
+            message_of(&sha),
+            "subject\n# note\n\nbody\n# ------------------------ >8 ------------------------\ndiff\n",
+            "default: whitespace"
+        );
+        git(&path, &["config", "commit.cleanup", "strip"]);
+        let sha = GitEngine::create_commit(&path, "x", true, false, false).unwrap();
+        assert_eq!(message_of(&sha), "subject\n\nbody\ndiff\n");
+        git(&path, &["config", "commit.cleanup", "scissors"]);
+        let sha = GitEngine::create_commit(&path, "x", true, false, false).unwrap();
+        assert_eq!(message_of(&sha), "subject\n# note\n\nbody\n");
+        git(&path, &["config", "commit.cleanup", "verbatim"]);
+        let sha = GitEngine::create_commit(&path, "x", true, false, false).unwrap();
+        assert!(message_of(&sha).starts_with("subject  \n# note\n\nbody  \n"));
+    }
+
+    /// main and feature changed different files since their base.
+    fn mergeable_repo() -> (TempDir, String) {
+        let (dir, path) = init_main_repo();
+        make_commit(&path, "base.txt", "base\n");
+        git(&path, &["checkout", "-b", "feature"]);
+        make_commit(&path, "f.txt", "f\n");
+        git(&path, &["checkout", "main"]);
+        make_commit(&path, "m.txt", "m\n");
+        (dir, path)
+    }
+
+    #[test]
+    fn test_non_ff_merge_runs_merge_commit_hooks() {
+        let (_dir, path) = mergeable_repo();
+        let dir = hooks_dir(&path);
+        write_hook(&dir, "pre-merge-commit", "echo ran > .git/pre-merge.txt");
+        write_hook(&dir, "prepare-commit-msg", "echo \"$2\" > .git/source.txt");
+        write_hook(&dir, "commit-msg", "printf '\nReviewed-by: hook\n' >> \"$1\"");
+        write_hook(&dir, "post-merge", "echo \"$1\" > .git/post-merge.txt");
+        GitEngine::merge(&path, "feature", None, false).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_count(), 2);
+        assert_eq!(head.message(), Some("Merge branch 'feature'\nReviewed-by: hook\n"));
+        assert_eq!(read(&path, ".git/pre-merge.txt").trim(), "ran");
+        assert_eq!(read(&path, ".git/source.txt").trim(), "merge");
+        assert_eq!(read(&path, ".git/post-merge.txt").trim(), "0");
+    }
+
+    #[test]
+    fn test_failing_pre_merge_commit_leaves_the_merge_in_progress_unless_skipped() {
+        let (_dir, path) = mergeable_repo();
+        let before = head_sha(&path);
+        write_hook(&hooks_dir(&path), "pre-merge-commit", "echo 'tests failed' >&2\nexit 1");
+        let err = GitEngine::merge(&path, "feature", None, false).unwrap_err().to_string();
+        assert!(err.starts_with("The pre-merge-commit hook failed (exit code 1)"), "{err}");
+        assert!(err.contains("left in progress"), "{err}");
+        assert_eq!(head_sha(&path), before);
+        assert_eq!(Repository::open(&path).unwrap().state(), RepositoryState::Merge);
+        GitEngine::abort_merge(&path).unwrap();
+
+        GitEngine::merge(&path, "feature", None, true).unwrap();
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.head().unwrap().peel_to_commit().unwrap().parent_count(), 2);
+    }
+
+    #[test]
+    fn test_pull_merge_runs_merge_hooks_and_post_merge() {
+        let (_root, _remote, a, b) = remote_setup();
+        make_commit(&b, "b.txt", "b\n");
+        git(&b, &["push", "origin", "main"]);
+        make_commit(&a, "x.txt", "x\n");
+        let dir = hooks_dir(&a);
+        write_hook(&dir, "prepare-commit-msg", "echo \"$2\" > .git/source.txt");
+        write_hook(&dir, "post-merge", "echo \"$1\" > .git/post-merge.txt");
+        GitEngine::pull(&a, None, false, false).unwrap();
+        assert_eq!(read(&a, ".git/source.txt").trim(), "merge");
+        assert_eq!(read(&a, ".git/post-merge.txt").trim(), "0");
+    }
+
+    #[test]
+    fn test_pull_rebase_runs_post_rewrite() {
+        let (_root, _remote, a, b) = remote_setup();
+        make_commit(&b, "b.txt", "b\n");
+        git(&b, &["push", "origin", "main"]);
+        make_commit(&a, "x.txt", "x\n");
+        let old = head_sha(&a);
+        write_hook(&hooks_dir(&a), "post-rewrite", "echo \"$1\" > .git/kind.txt\ncat > .git/pairs.txt");
+        GitEngine::pull(&a, None, true, false).unwrap();
+        assert_eq!(read(&a, ".git/kind.txt").trim(), "rebase");
+        assert_eq!(read(&a, ".git/pairs.txt").trim(), format!("{} {}", old, head_sha(&a)));
+    }
+
+    #[test]
+    fn test_concluding_merge_cherry_pick_and_revert_runs_commit_hooks() {
+        let install = |path: &str| {
+            let dir = hooks_dir(path);
+            write_hook(&dir, "pre-commit", "echo ran > .git/pre-commit.txt");
+            write_hook(&dir, "prepare-commit-msg", "echo \"$2\" > .git/source.txt");
+            write_hook(&dir, "post-commit", "echo ran > .git/post-commit.txt");
+        };
+        let check = |path: &str, what: &str| {
+            assert_eq!(Repository::open(path).unwrap().state(), RepositoryState::Clean, "{what}");
+            assert_eq!(read(path, ".git/pre-commit.txt").trim(), "ran", "{what}");
+            assert_eq!(read(path, ".git/source.txt").trim(), "merge", "{what}");
+            assert_eq!(read(path, ".git/post-commit.txt").trim(), "ran", "{what}");
+        };
+
+        let (_d1, path) = diverged_repo();
+        assert!(!GitEngine::merge(&path, "feature", None, false).unwrap().success);
+        install(&path);
+        GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Theirs).unwrap();
+        GitEngine::complete_merge(&path, None, false).unwrap();
+        check(&path, "merge");
+
+        let (_d2, path) = diverged_repo();
+        assert!(GitEngine::cherry_pick(&path, "feature").is_err());
+        install(&path);
+        GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Theirs).unwrap();
+        GitEngine::complete_merge(&path, None, false).unwrap();
+        check(&path, "cherry-pick");
+
+        let (_d3, path) = diverged_repo();
+        assert!(GitEngine::revert(&path, "main~1").is_err());
+        install(&path);
+        GitEngine::resolve_conflict(&path, "file.txt", ConflictStrategy::Ours).unwrap();
+        GitEngine::complete_merge(&path, None, false).unwrap();
+        check(&path, "revert");
+    }
+
+    #[test]
+    fn test_post_checkout_after_new_branch_and_clone() {
+        let (_root, _remote, a, _b) = remote_setup();
+        let head = head_sha(&a);
+        write_hook(&hooks_dir(&a), "post-checkout", "echo \"$1 $2 $3\" > .git/checkout.txt");
+        GitEngine::create_branch(&a, "topic", None).unwrap();
+        GitEngine::checkout(&a, "topic").unwrap();
+        assert_eq!(read(&a, ".git/checkout.txt").trim(), format!("{} {} 1", head, head));
+
+        GitEngine::after_clone(&a).unwrap();
+        assert_eq!(read(&a, ".git/checkout.txt").trim(), format!("{} {} 1", hooks::zero_oid(), head));
+    }
+
+    // ── Branches, remotes and tags (B7) ─────────────────────────────────────
+
+    fn has_ref(path: &str, name: &str) -> bool {
+        Repository::open(path).unwrap().find_reference(name).is_ok()
+    }
+
+    #[test]
+    fn test_fetch_single_remote_all_remotes_and_prune() {
+        let (root, remote, a, b) = remote_setup();
+        let other = format!("{}/other.git", root.path().to_string_lossy());
+        git(&root.path().to_string_lossy(), &["clone", "--bare", &remote, &other]);
+        crate::git::remotes::add_remote(&a, "other", &other, None).unwrap();
+
+        GitEngine::fetch_with(&a, Some("other"), false, None).unwrap();
+        assert!(has_ref(&a, "refs/remotes/other/feature"));
+
+        // The branch disappears from origin: kept without prune, removed with it.
+        GitEngine::delete_remote_branch(&b, "origin", "feature").unwrap();
+        GitEngine::fetch_with(&a, Some("origin"), false, Some(false)).unwrap();
+        assert!(has_ref(&a, "refs/remotes/origin/feature"));
+        git(&a, &["config", "fetch.prune", "true"]);
+        GitEngine::fetch_with(&a, Some("origin"), false, None).unwrap();
+        assert!(!has_ref(&a, "refs/remotes/origin/feature"), "fetch.prune is followed");
+        assert!(has_ref(&a, "refs/remotes/other/feature"), "other remotes are untouched");
+
+        // All remotes: one failing remote does not stop the others.
+        crate::git::remotes::add_remote(&a, "broken", &format!("{}/missing.git", root.path().to_string_lossy()), None).unwrap();
+        git(&b, &["checkout", "-b", "late"]);
+        make_commit(&b, "late.txt", "late\n");
+        GitEngine::push(&b, None, None, false).unwrap();
+        let err = GitEngine::fetch_with(&a, None, true, Some(false)).unwrap_err().to_string();
+        assert!(err.contains("broken"), "{err}");
+        assert!(has_ref(&a, "refs/remotes/origin/late"));
+    }
+
+    #[test]
+    fn test_push_to_chosen_remote_and_all_remotes() {
+        let (root, remote, a, _b) = remote_setup();
+        let r = root.path().to_string_lossy().to_string();
+        let second = format!("{}/second.git", r);
+        git(&r, &["clone", "--bare", &remote, &second]);
+        crate::git::remotes::add_remote(&a, "second", &second, None).unwrap();
+        git(&a, &["checkout", "-b", "topic"]);
+        make_commit(&a, "t.txt", "t");
+
+        // Chosen remote and name, upstream set on request.
+        GitEngine::push_to(&a, Some("topic"), Some("second"), Some("review/topic"), true, false).unwrap();
+        assert_eq!(git(&second, &["rev-parse", "refs/heads/review/topic"]), head_sha(&a));
+        assert_eq!(git(&a, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]), "second/review/topic");
+        assert!(GitEngine::push_to(&a, Some("topic"), Some("second"), Some("bad..name"), false, false).is_err());
+
+        // All remotes: the branch's own name elsewhere, failures reported per remote.
+        crate::git::remotes::add_remote(&a, "broken", &format!("{}/missing.git", r), None).unwrap();
+        make_commit(&a, "t.txt", "t2");
+        let outcomes = GitEngine::push_all_remotes(&a, None).unwrap();
+        let by = |n: &str| outcomes.iter().find(|o| o.remote == n).unwrap().clone();
+        assert!(by("origin").error.is_none() && by("second").error.is_none(), "{outcomes:?}");
+        assert!(by("broken").error.is_some());
+        assert_eq!(git(&remote, &["rev-parse", "refs/heads/topic"]), head_sha(&a));
+        assert_eq!(git(&second, &["rev-parse", "refs/heads/review/topic"]), head_sha(&a), "the upstream name on its remote");
+        assert_eq!(git(&a, &["rev-parse", "--abbrev-ref", "topic@{upstream}"]), "second/review/topic", "upstream unchanged");
+    }
+
+    #[test]
+    fn test_squash_merge_stages_changes_without_merge_head() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "base\n");
+        git(&path, &["checkout", "-b", "feature"]);
+        make_commit(&path, "b.txt", "one\n");
+        make_commit(&path, "c.txt", "two\n");
+        git(&path, &["checkout", "main"]);
+        make_commit(&path, "a.txt", "main\n");
+        let head = head_sha(&path);
+        write_hook(&hooks_dir(&path), "post-merge", "echo \"$1\" > .git/post-merge.txt");
+
+        let r = GitEngine::merge_squash(&path, "feature").unwrap();
+        assert!(!r.up_to_date && r.conflicts.is_empty());
+        assert_eq!(r.commits, 2);
+        assert!(r.message.starts_with("Squash commit of 'feature'\n\n* "), "{}", r.message);
+        assert!(r.message.contains("add b.txt") && r.message.contains("add c.txt"));
+        assert_eq!(head_sha(&path), head, "nothing committed");
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Clean, "no MERGE_HEAD");
+        assert!(!repo.path().join("MERGE_HEAD").exists());
+        assert_eq!(read(&path, ".git/SQUASH_MSG"), r.message);
+        let status = GitEngine::get_status(&path).unwrap();
+        assert_eq!(status.staged.len(), 2, "both files staged");
+        assert_eq!(read(&path, ".git/post-merge.txt").trim(), "1");
+
+        let sha = GitEngine::create_commit(&path, &r.message, false, false, false).unwrap();
+        let commit = repo.find_commit(Oid::from_str(&sha).unwrap()).unwrap();
+        assert_eq!(commit.parent_count(), 1, "a squash commit has one parent");
+        assert!(!repo.path().join("SQUASH_MSG").exists(), "used up by the commit");
+    }
+
+    #[test]
+    fn test_squash_merge_conflicts_stay_in_the_index_and_refuses_staged_changes() {
+        let (_d, path) = diverged_repo();
+        let r = GitEngine::merge_squash(&path, "feature").unwrap();
+        assert_eq!(r.conflicts, vec!["file.txt".to_string()]);
+        let repo = Repository::open(&path).unwrap();
+        assert_eq!(repo.state(), RepositoryState::Clean);
+        assert!(repo.index().unwrap().has_conflicts());
+
+        let (_d2, path) = diverged_repo();
+        std::fs::write(format!("{}/other.txt", path), "staged\n").unwrap();
+        GitEngine::stage_file(&path, "other.txt").unwrap();
+        assert!(GitEngine::merge_squash(&path, "feature").unwrap_err().to_string().contains("staged"));
+    }
+
+    fn pull_setup() -> (TempDir, String, String, String) {
+        let (root, remote, a, b) = remote_setup();
+        make_commit(&b, "a.txt", "remote\n");
+        GitEngine::push(&b, None, None, false).unwrap();
+        (root, remote, a, b)
+    }
+
+    #[test]
+    fn test_pull_modes() {
+        // Fast-forward only: a fast-forward goes through, a divergence is refused untouched.
+        let (_r, _remote, a, b) = pull_setup();
+        let opts = |mode| PullOptions { mode, ..Default::default() };
+        GitEngine::pull_with(&a, None, &opts(PullMode::FastForwardOnly)).unwrap();
+        assert_eq!(read(&a, "a.txt"), "remote\n");
+        make_commit(&a, "mine.txt", "mine\n");
+        make_commit(&b, "theirs.txt", "theirs\n");
+        GitEngine::push(&b, None, None, false).unwrap();
+        let head = head_sha(&a);
+        let err = GitEngine::pull_with(&a, None, &opts(PullMode::FastForwardOnly)).unwrap_err().to_string();
+        assert!(err.contains("Not possible to fast-forward"), "{err}");
+        assert_eq!(head_sha(&a), head);
+        // Merge creates a merge commit, rebase replays on top.
+        GitEngine::pull_with(&a, None, &opts(PullMode::Merge)).unwrap();
+        assert_eq!(git(&a, &["rev-list", "--parents", "-n", "1", "HEAD"]).split(' ').count(), 3);
+        make_commit(&a, "mine2.txt", "2\n");
+        make_commit(&b, "theirs2.txt", "2\n");
+        GitEngine::push(&b, None, None, false).unwrap();
+        GitEngine::pull_with(&a, None, &opts(PullMode::Rebase)).unwrap();
+        assert_eq!(git(&a, &["rev-list", "--parents", "-n", "1", "HEAD"]).split(' ').count(), 2, "rebased, no merge");
+        assert_eq!(PullMode::parse("ff-only"), PullMode::FastForwardOnly);
+        assert_eq!(PullMode::parse("rebase"), PullMode::Rebase);
+        assert_eq!(PullMode::parse("anything"), PullMode::Merge);
+    }
+
+    #[test]
+    fn test_pull_autostash_restores_changes() {
+        let (_r, _remote, a, _b) = pull_setup();
+        std::fs::write(format!("{}/a.txt", a), "local edit\n").unwrap();
+        // Without autostash the touched file blocks the pull.
+        assert!(GitEngine::pull_with(&a, None, &PullOptions::default()).is_err());
+        assert_eq!(read(&a, "a.txt"), "local edit\n");
+        // With it: stashed, pulled, popped; the local edit conflicts with the pulled one.
+        std::fs::write(format!("{}/a.txt", a), "a\nlocal edit\n").unwrap();
+        let opts = PullOptions { autostash: true, ..Default::default() };
+        let warning = GitEngine::pull_with(&a, None, &opts).unwrap();
+        let repo = Repository::open(&a).unwrap();
+        let stash_count = || { let mut r = Repository::open(&a).unwrap(); let mut n = 0; r.stash_foreach(|_, _, _| { n += 1; true }).unwrap(); n };
+        match warning {
+            None => {
+                assert_eq!(stash_count(), 0, "restored cleanly: no stash left");
+                assert!(read(&a, "a.txt").contains("local edit"));
+            }
+            Some(w) => {
+                assert!(w.contains(AUTOSTASH_MESSAGE), "{w}");
+                assert_eq!(stash_count(), 1, "pop conflict keeps the stash");
+            }
+        }
+        assert_eq!(git(&a, &["log", "-1", "--format=%s", "origin/main"]), git(&a, &["log", "-1", "--format=%s", "HEAD"]));
+        drop(repo);
+    }
+
+    #[test]
+    fn test_pull_autostash_keeps_the_stash_when_restoring_conflicts() {
+        let (_r, _remote, a, _b) = pull_setup();
+        // Same line changed locally and remotely: the pull fast-forwards, the pop conflicts.
+        std::fs::write(format!("{}/a.txt", a), "local\n").unwrap();
+        let opts = PullOptions { autostash: true, ..Default::default() };
+        let warning = GitEngine::pull_with(&a, None, &opts).unwrap().expect("a warning about the kept stash");
+        assert!(warning.contains("kept in the stash"), "{warning}");
+        let mut repo = Repository::open(&a).unwrap();
+        let mut messages = Vec::new();
+        repo.stash_foreach(|_, m, _| { messages.push(m.to_string()); true }).unwrap();
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains(AUTOSTASH_MESSAGE));
+        assert_eq!(head_sha(&a), git(&a, &["rev-parse", "origin/main"]), "the pull itself went through");
+
+        // A pull that fails before integrating restores the changes at once.
+        let (_r2, _remote2, c, _d) = pull_setup();
+        git(&c, &["remote", "set-url", "origin", "/nonexistent/remote.git"]);
+        std::fs::write(format!("{}/a.txt", c), "kept\n").unwrap();
+        assert!(GitEngine::pull_with(&c, None, &opts).is_err());
+        assert_eq!(read(&c, "a.txt"), "kept\n");
+        let mut repo = Repository::open(&c).unwrap();
+        let mut n = 0;
+        repo.stash_foreach(|_, _, _| { n += 1; true }).unwrap();
+        assert_eq!(n, 0, "nothing left in the stash");
+    }
+
+    #[test]
+    fn test_pull_autostash_keeps_the_stash_when_the_pull_conflicts() {
+        for mode in [PullMode::Merge, PullMode::Rebase] {
+            let (_r, _remote, a, _b) = pull_setup();
+            make_commit(&a, "other.txt", "committed
+");
+            make_commit(&a, "a.txt", "mine
+");
+            std::fs::write(format!("{}/other.txt", a), "uncommitted
+").unwrap();
+            let opts = PullOptions { mode, autostash: true, ..Default::default() };
+            let err = GitEngine::pull_with(&a, None, &opts).unwrap_err().to_string();
+            assert!(err.contains("kept in the stash"), "{mode:?}: {err}");
+            let repo = Repository::open(&a).unwrap();
+            assert_ne!(repo.state(), RepositoryState::Clean, "{mode:?}: conflicts to resolve");
+            let mut repo = repo;
+            let mut messages = Vec::new();
+            repo.stash_foreach(|_, m, _| { messages.push(m.to_string()); true }).unwrap();
+            assert_eq!(messages.len(), 1, "{mode:?}");
+            assert!(messages[0].contains(AUTOSTASH_MESSAGE));
+            assert_eq!(read(&a, "other.txt"), "committed
+", "{mode:?}: the local change waits in the stash");
+        }
+    }
+
+    #[test]
+    fn test_pull_fetch_all_remotes_warns_about_the_others() {
+        let (root, _remote, a, _b) = pull_setup();
+        crate::git::remotes::add_remote(&a, "broken", &format!("{}/missing.git", root.path().to_string_lossy()), None).unwrap();
+        let opts = PullOptions { fetch_all: true, ..Default::default() };
+        let warning = GitEngine::pull_with(&a, None, &opts).unwrap().unwrap();
+        assert!(warning.contains("broken"), "{warning}");
+        assert_eq!(read(&a, "a.txt"), "remote\n");
+    }
+
+    #[test]
+    fn diff_view_ignores_whitespace_and_shows_full_file() {
+        let (_dir, path) = init_test_repo();
+        make_commit(&path, "a.txt", "fn a() {\n    one();\n}\nkeep\nlast\n");
+        make_commit(&path, "a.txt", "fn a() {\n\tone();\n}\nkeep\nlast changed\n");
+        let ws = DiffView { ignore_whitespace: true, full_file: false };
+        let plain = GitEngine::get_diff(&path, "HEAD~1", "HEAD", Some("a.txt")).unwrap();
+        assert!(plain.contains("-    one();"));
+        let ignored = GitEngine::get_diff_with(&path, "HEAD~1", "HEAD", Some("a.txt"), ws).unwrap();
+        assert!(!ignored.contains("one();\n-") && !ignored.contains("-    one();"), "{ignored}");
+        assert!(ignored.contains("+last changed"));
+
+        // Working tree: an indentation-only edit disappears with -w.
+        std::fs::write(std::path::Path::new(&path).join("a.txt"), "fn a() {\n        one();\n}\nkeep\nlast changed\n").unwrap();
+        let engine = GitEngine::open_repo(&path).unwrap();
+        assert_eq!(engine.get_commit_hunks(WIP_SHA, "a.txt").unwrap().len(), 1);
+        assert!(engine.get_commit_hunks_with(WIP_SHA, "a.txt", ws).unwrap().is_empty());
+        assert!(!GitEngine::get_workdir_diff_with(&path, ws).unwrap().contains("a.txt"));
+
+        let full = DiffView { ignore_whitespace: false, full_file: true };
+        let hunks = engine.get_commit_hunks_with(WIP_SHA, "a.txt", full).unwrap();
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].lines.len(), 6, "every line of the file plus the replaced one");
     }
 }

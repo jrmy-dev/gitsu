@@ -7,12 +7,14 @@ import { getActiveRepo, setBisect, selectedCommitSha } from '../../stores/repoSt
 import { asCommitSha } from '../graph/graphStore';
 import { toastError } from '../../utils/errorHandler';
 import { applyBisectStatus, type BisectStatusDTO } from '../BisectBanner';
+import { runBisectCommand } from '../../repoTools/bisectRun';
 
 export function BisectModal() {
   // Typical flow: select an old commit known to work, current HEAD is broken.
   const [good, setGood] = createSignal(asCommitSha(selectedCommitSha()) ?? '');
   const [bad,  setBad]  = createSignal('HEAD');
   const [loading, setLoading] = createSignal(false);
+  const [command, setCommand] = createSignal('');
 
   const canStart = () => !!good().trim() && !!bad().trim() && !loading();
 
@@ -20,6 +22,7 @@ export function BisectModal() {
     const repo = getActiveRepo();
     if (!repo || !canStart()) return;
     setLoading(true);
+    let started = false;
     try {
       await exclusive(repo.id, 'bisect', async () => {
         try {
@@ -29,6 +32,7 @@ export function BisectModal() {
           setBisect({ active: true, good: goodSha, bad: badSha, current: '', total: 0, remaining: 0, result: null });
           applyBisectStatus(status, true);
           closeModal();
+          started = true;
         } catch (e) {
           toastError(e, 'Could not start bisect');
         }
@@ -36,6 +40,7 @@ export function BisectModal() {
     } finally {
       setLoading(false);
     }
+    if (started && command().trim()) void runBisectCommand(repo.id, command().trim());
   }
 
   return (
@@ -59,6 +64,9 @@ export function BisectModal() {
         <input class="form-input mono" autofocus placeholder="abc1234" value={good()} onInput={e => setGood(e.currentTarget.value)} />
         <label class="form-label" style="margin-top:12px">Known-bad commit (SHA, branch or tag)</label>
         <input class="form-input mono" placeholder="HEAD" value={bad()} onInput={e => setBad(e.currentTarget.value)} />
+        <label class="form-label" style="margin-top:12px">Test command (optional: run the bisect automatically)</label>
+        <input class="form-input mono" placeholder="npm test" value={command()} onInput={e => setCommand(e.currentTarget.value)} />
+        <p class="settings-hint">Run in the working tree on each commit: exit code 0 marks it good, 125 skips it, 1–127 mark it bad, anything else stops the run.</p>
         <div class="bisect-tip">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path d="M7 3v5M7 10v1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>

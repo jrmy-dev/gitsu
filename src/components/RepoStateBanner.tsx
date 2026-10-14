@@ -1,20 +1,21 @@
 import { createResource, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { activeRepoId, repoVersion } from '../stores/repoStore';
+import { activeRepoId, getActiveRepo, repoVersion } from '../stores/repoStore';
 import { activeModal, openModal } from '../stores/appStore';
 import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { exclusive } from '../gitActions';
-import type { ConflictFile, RebaseResult } from '../types';
+import type { ConflictFile, RebaseProgress, RebaseResult } from '../types';
 
-export type RepoOpState = 'merge' | 'cherry-pick' | 'revert' | 'rebase' | 'none';
+export type RepoOpState = 'merge' | 'cherry-pick' | 'revert' | 'rebase' | 'am' | 'none';
 
 const OP_LABEL: Record<Exclude<RepoOpState, 'none'>, string> = {
   'merge': 'Merge',
   'cherry-pick': 'Cherry-pick',
   'revert': 'Revert',
   'rebase': 'Rebase',
+  'am': 'Patch application',
 };
 
 export const opLabel = (kind: RepoOpState) => (kind === 'none' ? 'Operation' : OP_LABEL[kind]);
@@ -22,8 +23,7 @@ export const opLabel = (kind: RepoOpState) => (kind === 'none' ? 'Operation' : O
 /** Maps cmd_get_operation_state to the states this UI handles (bisect has its own banner). */
 export function toOpState(raw: string): RepoOpState {
   switch (raw) {
-    case 'merge': case 'cherry-pick': case 'revert': case 'rebase': return raw;
-    case 'am': return 'rebase';
+    case 'merge': case 'cherry-pick': case 'revert': case 'rebase': case 'am': return raw;
     default: return 'none';
   }
 }
@@ -41,11 +41,49 @@ export async function detectRepoState(repoId: string): Promise<RepoStateInfo> {
   return { kind: toOpState(raw), conflicts: conflicts.length };
 }
 
-/** cmd_abort_merge resets merge / cherry-pick / revert (like `reset --merge`); rebase has its own abort. */
-export const abortCommand = (kind: RepoOpState) => (kind === 'rebase' ? 'cmd_abort_rebase' : 'cmd_abort_merge');
+/** cmd_abort_merge resets merge / cherry-pick / revert (like `reset --merge`); rebase and `git am` have their own abort. */
+export const abortCommand = (kind: RepoOpState) => (continuesWithSequencer(kind) ? 'cmd_abort_rebase' : 'cmd_abort_merge');
 
 /** Operations replaying commits one by one, where the current commit can be skipped. */
-export const canSkipStep = (kind: RepoOpState) => kind === 'rebase' || kind === 'cherry-pick' || kind === 'revert';
+export const canSkipStep = (kind: RepoOpState) => kind === 'rebase' || kind === 'am' || kind === 'cherry-pick' || kind === 'revert';
+
+/** Rebase and `git am` go on with cmd_continue_rebase (no commit of their own to write). */
+export const continuesWithSequencer = (kind: RepoOpState) => kind === 'rebase' || kind === 'am';
+
+/**
+ * Banner text for a paused rebase / `git am`: why it stopped and where. `nothingStaged`: the
+ * index has no change, so a stopped `git am` cannot continue (its patch did not apply and
+ * left no conflict to resolve, e.g. `--3way` without the blobs it needs).
+ */
+export function progressLabel(kind: RepoOpState, conflicts: number, p: RebaseProgress | null, nothingStaged = false): string {
+  const step = p?.step && p.total ? ` (${p.step}/${p.total})` : '';
+  const at = p?.commit ? ` at ${p.commit}` : '';
+  if (conflicts) return `${conflicts} conflicted file${conflicts === 1 ? '' : 's'}${at}${step}`;
+  if (p?.kind === 'edit') return `stopped to edit${at}${step} — amend or split it, then continue`;
+  if (kind === 'am' && nothingStaged) return `the patch${at}${step} could not be applied — skip it or abort`;
+  if (continuesWithSequencer(kind)) return `stopped${at}${step} — ready to continue`;
+  return 'ready to commit';
+}
+
+/**
+ * Continues a paused rebase or `git am`. When it stops again on conflicts the resolver
+ * opens. Resolves true when the operation finished.
+ */
+export async function continueSequencer(repoId: string, kind: RepoOpState): Promise<boolean> {
+  let done = false;
+  await exclusive(repoId, 'continue', async () => {
+    try {
+      const res = await invoke<RebaseResult>('cmd_continue_rebase', { repoId });
+      done = res.success;
+      if (res.success) showToast(`${opLabel(kind)} completed`, 'success', res.message || undefined);
+      else if (res.conflicts.length) { showToast(`${opLabel(kind)} stopped on conflicts`, 'warn', res.message); openModal('conflicts'); }
+      else showToast(`${opLabel(kind)} paused`, 'info', res.message);
+    } catch (e) {
+      toastError(e, `Could not continue the ${opLabel(kind).toLowerCase()}`);
+    }
+  });
+  return done;
+}
 
 /**
  * Drops the commit the paused rebase / cherry-pick / revert is applying and goes on.
@@ -81,10 +119,13 @@ export function RepoStateBanner() {
       // Re-check after every repo mutation and when the conflict modal closes.
       return id ? { id, v: repoVersion(), modal: activeModal()?.name } : null;
     },
-    async ({ id }) => ({
-      repoId: id,
-      ...await detectRepoState(id).catch(() => ({ kind: 'none', conflicts: 0 }) as RepoStateInfo),
-    }),
+    async ({ id }) => {
+      const st = await detectRepoState(id).catch(() => ({ kind: 'none', conflicts: 0 }) as RepoStateInfo);
+      const progress = continuesWithSequencer(st.kind)
+        ? await invoke<RebaseProgress | null>('cmd_get_rebase_progress', { repoId: id }).catch(() => null)
+        : null;
+      return { repoId: id, ...st, progress };
+    },
   );
 
   // `latest` survives a repo switch: never show the previous repository's operation.
@@ -96,8 +137,7 @@ export function RepoStateBanner() {
   const label = () => {
     const s = state.latest!;
     const what = s.kind === 'none' ? 'Unresolved conflicts' : `${opLabel(s.kind)} in progress`;
-    if (!s.conflicts) return { what, meta: s.kind === 'rebase' ? 'ready to continue' : 'ready to commit' };
-    return { what, meta: `${s.conflicts} conflicted file${s.conflicts === 1 ? '' : 's'}` };
+    return { what, meta: progressLabel(s.kind, s.conflicts, s.progress, (getActiveRepo()?.staged_count ?? 0) === 0) };
   };
 
   async function abort() {
@@ -125,6 +165,16 @@ export function RepoStateBanner() {
     }
   }
 
+  /** Without conflicts a rebase / `git am` continues right away (e.g. after an edit stop). */
+  async function primary() {
+    const s = state.latest;
+    const id = activeRepoId();
+    if (!s || !id) return;
+    if (s.conflicts || !continuesWithSequencer(s.kind)) { openModal('conflicts'); return; }
+    await continueSequencer(id, s.kind);
+    refetch();
+  }
+
   async function skip() {
     const id = activeRepoId();
     const kind = state.latest?.kind;
@@ -142,8 +192,8 @@ export function RepoStateBanner() {
         <span class="repo-state-title">{label().what}</span>
         <span class="repo-state-meta">{label().meta}</span>
         <div style="flex:1" />
-        <button class="btn-feat" onClick={() => openModal('conflicts')}>
-          {state.latest!.conflicts ? 'Resolve conflicts' : state.latest!.kind === 'rebase' ? 'Continue' : 'Commit'}
+        <button class="btn-feat" onClick={primary}>
+          {state.latest!.conflicts ? 'Resolve conflicts' : continuesWithSequencer(state.latest!.kind) ? 'Continue' : 'Commit'}
         </button>
         <Show when={canSkipStep(state.latest!.kind)}>
           <button class="btn-secondary repo-state-abort" title="Drop the commit being applied and continue" onClick={skip}>Skip commit</button>

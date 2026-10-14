@@ -2,8 +2,21 @@
 // scope filtering, ref grouping and search matching. Kept free of Solid and
 // Tauri so it can be unit-tested.
 import type { CommitInfo, RefLabel, StashInfo } from '../../types';
+import type { DragRef } from '../../utils/dropPlan';
 
-export type RowKind = 'commit' | 'wip' | 'stash';
+export type RowKind = 'commit' | 'wip' | 'stash' | 'worktree';
+
+/** Uncommitted changes of another worktree of the repository (`cmd_worktree_wips`). */
+export interface WorktreeWip {
+  path:       string;
+  /** Short branch name; empty when detached. */
+  branch:     string;
+  head_sha:   string;
+  staged:     number;
+  unstaged:   number;
+  untracked:  number;
+  conflicted: number;
+}
 
 export interface GraphRow {
   sha:        string;
@@ -11,21 +24,66 @@ export interface GraphRow {
   kind:       RowKind;
   commit:     CommitInfo;
   stashIndex?: number;
+  worktree?:  WorktreeWip;
 }
 
 export const WIP_SHA = 'WIP';
+/** Row ids of other worktrees' WIP rows: `WT:<path>`. */
+export const WORKTREE_WIP_PREFIX = 'WT:';
+
+export const isWorktreeWipSha = (sha: string | null | undefined): boolean => !!sha && sha.startsWith(WORKTREE_WIP_PREFIX);
+
+export function worktreeLabel(w: WorktreeWip): string {
+  const folder = w.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || w.path;
+  return w.branch ? `${folder} (${w.branch})` : `${folder} (detached)`;
+}
+
+export function worktreeSummary(w: WorktreeWip): string {
+  const parts: string[] = [];
+  if (w.staged) parts.push(`${w.staged} staged`);
+  if (w.unstaged) parts.push(`${w.unstaged} changed`);
+  if (w.untracked) parts.push(`${w.untracked} untracked`);
+  if (w.conflicted) parts.push(`${w.conflicted} conflicted`);
+  return parts.join(' · ') || 'No changes';
+}
 
 const stashLabel = (index: number) => `stash@{${index}}`;
 
 /**
  * Turns the backend commit list (which may start with a WIP pseudo-commit)
  * plus the stash list into display rows. Each stash is placed right above its
- * parent commit so its lane is one row long, like GitKraken.
+ * parent commit so its lane is one row long; so is the WIP row
+ * of every other worktree, above its HEAD commit. A row whose parent is not loaded goes to
+ * the top; once the whole history is loaded (`complete`) such a parent is outside the
+ * visible walk (hidden or soloed refs), so the link is dropped instead of leaving a lane open
+ * down to the last row.
  */
-export function buildGraphRows(commits: CommitInfo[], stashes: StashInfo[]): GraphRow[] {
+export function buildGraphRows(
+  commits: CommitInfo[], stashes: StashInfo[], worktrees: readonly WorktreeWip[] = [], complete = false,
+): GraphRow[] {
   const loaded = new Set(commits.map(c => c.sha));
+  const unlinked = (row: GraphRow): GraphRow => (complete ? { ...row, parents: [] } : row);
   const byParent = new Map<string, GraphRow[]>();
   const detached: GraphRow[] = [];
+
+  for (const w of worktrees) {
+    const sha = `${WORKTREE_WIP_PREFIX}${w.path}`;
+    const parents = w.head_sha ? [w.head_sha] : [];
+    const label = worktreeLabel(w);
+    const row: GraphRow = {
+      sha, parents, kind: 'worktree', worktree: w,
+      commit: {
+        sha, parents, author: '', author_email: '', date: 0,
+        message: `WIP in ${label}`, message_short: `WIP in ${label}`, refs: [],
+      },
+    };
+    if (w.head_sha && loaded.has(w.head_sha)) {
+      const list = byParent.get(w.head_sha);
+      if (list) list.push(row); else byParent.set(w.head_sha, [row]);
+    } else {
+      detached.push(unlinked(row));
+    }
+  }
 
   for (const s of stashes) {
     const row: GraphRow = {
@@ -48,7 +106,7 @@ export function buildGraphRows(commits: CommitInfo[], stashes: StashInfo[]): Gra
       const list = byParent.get(s.parent_sha);
       if (list) list.push(row); else byParent.set(s.parent_sha, [row]);
     } else {
-      detached.push(row);
+      detached.push(unlinked(row));
     }
   }
 
@@ -138,7 +196,7 @@ const remoteParts = (name: string) => {
 
 /**
  * Merges a local branch and its remote counterparts pointing at the same
- * commit into one pill (GitKraken style). Remote-only pills keep the remote
+ * commit into one pill. Remote-only pills keep the remote
  * prefix so they never look like duplicates of a local branch.
  */
 export function groupRefs(refs: RefLabel[]): RefGroup[] {
@@ -169,6 +227,13 @@ export function groupRefs(refs: RefLabel[]): RefGroup[] {
   }
   branches.sort((a, b) => Number(b.isHead) - Number(a.isHead));
   return [...stashes, ...branches, ...remotes, ...tags];
+}
+
+/** The branch a pill stands for when it is dragged or dropped on (tags and stashes: none). */
+export function refSubject(g: RefGroup, sha: string): DragRef | null {
+  if (g.kind === 'branch') return { kind: 'ref', name: g.local ?? g.label, local: true, current: g.isHead, sha };
+  if (g.kind === 'remote') return { kind: 'ref', name: g.label, local: false, current: false, sha, remote: remoteParts(g.label).remote };
+  return null;
 }
 
 export function describeRefGroup(g: RefGroup): string {
@@ -214,6 +279,14 @@ export function stepMatch(matches: number[], current: number, dir: 1 | -1): numb
   return matches[matches.length - 1];
 }
 
+/** Body of a commit message on one line (the subject excluded), for the description column. */
+export function commitDescription(message: string): string {
+  const nl = message.indexOf('\n');
+  if (nl < 0) return '';
+  const body = message.slice(nl + 1).replace(/\s+/g, ' ').trim();
+  return body.length > 240 ? `${body.slice(0, 240)}…` : body;
+}
+
 export function authorInitials(name: string): string {
   const parts = name.trim().split(/[\s._-]+/).filter(Boolean);
   if (!parts.length) return '?';
@@ -225,4 +298,62 @@ export function authorHue(name: string): number {
   let h = 0;
   for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
   return h % 360;
+}
+
+export interface Reachable {
+  /** Rows reachable from the start row (itself included). */
+  all:         Set<number>;
+  /** Its first-parent chain. */
+  firstParent: Set<number>;
+}
+
+/**
+ * Rows reachable from row `start` among the loaded rows, looking no further than row
+ * `maxIndex`: ancestors are always below their descendants, so every path to a row up to
+ * `maxIndex` stays above it and the result is exact for those rows (the visible window).
+ */
+export function reachableRows(rows: readonly GraphRow[], indexBySha: ReadonlyMap<string, number>, start: number, maxIndex: number): Reachable {
+  const all = new Set<number>();
+  const firstParent = new Set<number>();
+  if (!rows[start]) return { all, firstParent };
+  for (let i: number | undefined = start; i !== undefined && i <= maxIndex && !firstParent.has(i);) {
+    firstParent.add(i);
+    const p: string | undefined = rows[i].parents[0];
+    i = p ? indexBySha.get(p) : undefined;
+  }
+  const stack = [start];
+  while (stack.length) {
+    const i = stack.pop()!;
+    if (all.has(i)) continue;
+    all.add(i);
+    for (const p of rows[i].parents) {
+      const j = indexBySha.get(p);
+      if (j !== undefined && j <= maxIndex && !all.has(j)) stack.push(j);
+    }
+  }
+  return { all, firstParent };
+}
+
+/** Row of the first parent of row `idx` (the commit below it on its line), or -1 when not loaded. */
+export function firstParentIndex(rows: readonly GraphRow[], idx: number): number {
+  const parent = rows[idx]?.parents[0];
+  if (!parent) return -1;
+  for (let i = idx + 1; i < rows.length; i++) if (rows[i].sha === parent) return i;
+  return -1;
+}
+
+/**
+ * Nearest row above `idx` that has it as first parent (its continuation on the same line),
+ * else the nearest row that has it as any parent (a merge); -1 at a branch tip.
+ */
+export function firstChildIndex(rows: readonly GraphRow[], idx: number): number {
+  const sha = rows[idx]?.sha;
+  if (!sha) return -1;
+  let mergeChild = -1;
+  for (let i = idx - 1; i >= 0; i--) {
+    const p = rows[i].parents;
+    if (p[0] === sha) return i;
+    if (mergeChild < 0 && p.includes(sha)) mergeChild = i;
+  }
+  return mergeChild;
 }

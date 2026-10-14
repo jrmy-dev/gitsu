@@ -11,6 +11,10 @@ export interface WorkdirEntry {
   path:   string;
   side:   WorkdirSide;
   status: WorkdirStatus;
+  /** Stored through Git LFS. */
+  lfs?:   boolean;
+  /** Executable-bit change on this side: old and new mode (octal 100644 / 100755). */
+  mode?:  { old: number; new: number };
 }
 
 export interface WorkdirSnapshot {
@@ -18,6 +22,8 @@ export interface WorkdirSnapshot {
   /** Tracked modifications followed by untracked files. */
   unstaged:   WorkdirEntry[];
   conflicted: WorkdirEntry[];
+  /** Mode changes listed on Windows with core.fileMode on: probably spurious. */
+  filemodeWarning?: boolean;
 }
 
 /** Which list the selected working-tree file was picked from (drives stage vs unstage actions). */
@@ -36,19 +42,25 @@ export function toSnapshot(status: StatusInfo): WorkdirSnapshot {
     .map(c => (typeof c === 'string' ? c : c?.path))
     .filter((p): p is string => !!p);
   const conflictSet = new Set(conflictedPaths);
+  const lfs = new Set(status.lfs ?? []);
+  const modes = new Map((status.mode_changes ?? []).map(m => [`${m.staged ? 'staged' : 'unstaged'}:${m.path}`, { old: m.old_mode, new: m.new_mode }]));
   const tracked = (list: FileChange[] | undefined, side: WorkdirSide): WorkdirEntry[] =>
     (list ?? [])
       .filter(f => !conflictSet.has(f.path))
-      .map(f => ({ path: f.path, side, status: f.status }));
+      .map(f => {
+        const mode = modes.get(`${side}:${f.path}`);
+        return { path: f.path, side, status: f.status, lfs: lfs.has(f.path), ...(mode ? { mode } : {}) };
+      });
   return {
     staged: tracked(status.staged, 'staged'),
     unstaged: [
       ...tracked(status.unstaged, 'unstaged'),
       ...(status.untracked ?? [])
         .filter(p => !conflictSet.has(p))
-        .map(p => ({ path: p, side: 'unstaged' as const, status: 'Untracked' as const })),
+        .map(p => ({ path: p, side: 'unstaged' as const, status: 'Untracked' as const, lfs: lfs.has(p) })),
     ],
-    conflicted: conflictedPaths.map(p => ({ path: p, side: 'conflicted' as const, status: 'Conflicted' as const })),
+    conflicted: conflictedPaths.map(p => ({ path: p, side: 'conflicted' as const, status: 'Conflicted' as const, lfs: lfs.has(p) })),
+    ...(status.filemode_warning ? { filemodeWarning: true } : {}),
   };
 }
 

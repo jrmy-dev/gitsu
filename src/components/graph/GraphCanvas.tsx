@@ -1,6 +1,7 @@
 import { createMemo, Index, Show } from 'solid-js';
 import type { RowLayout } from './laneLayout';
-import { authorHue, authorInitials, type GraphRow } from './graphModel';
+import { authorInitials, type GraphRow } from './graphModel';
+import { avatarFill, avatarUrl } from './avatars';
 
 export const LANE_PALETTE_SIZE = 10;
 
@@ -26,7 +27,9 @@ interface NodeDesc {
   lane:     number;
   kind:     'commit' | 'merge' | 'wip' | 'stash';
   initials: string;
-  hue:      number;
+  fill:     string;
+  email:    string;
+  name:     string;
   selected: boolean;
   dimmed:   boolean;
   head:     boolean;
@@ -41,8 +44,10 @@ export interface GraphCanvasProps {
   end:        number;            // last rendered row index (inclusive)
   geo:        GraphGeometry;
   width:      number;
-  selected:   number;            // selected row index or -1
+  selected:   Set<number>;       // selected row indices
   matches:    Set<number> | null;
+  /** Rows of the hovered branch: the others are dimmed. */
+  highlight?: Set<number> | null;
   headSha:    string | null;
   refRows:    Set<number>;       // rows that show ref pills (draw connector)
   /** History continues below the last loaded row: fade its lines out. */
@@ -80,7 +85,7 @@ export function GraphCanvas(props: GraphCanvasProps) {
       const ym = y0 + half;
       const y1 = y0 + rowH;
       const xn = x(r.lane);
-      const hollow = row.kind === 'wip';
+      const hollow = row.kind === 'wip' || row.kind === 'worktree';
       const nodeEdge = row.kind === 'stash' ? nodeR * 0.8 : nodeR;
       const target = props.dangling && i === lastRow ? tail : lines;
       if (target === tail) tailY = y0;
@@ -111,11 +116,13 @@ export function GraphCanvas(props: GraphCanvasProps) {
         y:        ym,
         x:        xn,
         lane:     r.lane,
-        kind:     row.kind === 'commit' ? (row.parents.length > 1 ? 'merge' : 'commit') : row.kind,
+        kind:     row.kind === 'commit' ? (row.parents.length > 1 ? 'merge' : 'commit') : row.kind === 'worktree' ? 'wip' : row.kind,
         initials: authorInitials(c.author),
-        hue:      authorHue(c.author || c.author_email),
-        selected: i === props.selected,
-        dimmed:   !!props.matches && !props.matches.has(i),
+        fill:     avatarFill(c.author || c.author_email),
+        email:    c.author_email,
+        name:     c.author,
+        selected: props.selected.has(i),
+        dimmed:   (!!props.matches && !props.matches.has(i)) || (!!props.highlight && !props.highlight.has(i)),
         head:     row.sha === props.headSha,
         overflow: r.lane > lastLane,
       });
@@ -174,11 +181,24 @@ export function GraphCanvas(props: GraphCanvasProps) {
                 <circle
                   class="graph-node-avatar"
                   cx={n().x} cy={n().y} r={r()}
-                  style={`fill:hsl(${n().hue} 42% 32%);stroke:${color()}`}
+                  style={`fill:${n().fill};stroke:${color()}`}
                 />
-                <text class="graph-node-initials" x={n().x} y={n().y} style={`font-size:${Math.max(9, Math.round(r() * 0.95))}px`}>
-                  {n().initials}
-                </text>
+                <Show when={avatarUrl(n().email, n().name)} fallback={
+                  <text class="graph-node-initials" x={n().x} y={n().y} style={`font-size:${Math.max(9, Math.round(r() * 0.95))}px`}>
+                    {n().initials}
+                  </text>
+                }>
+                  {(url) => (
+                    <>
+                      <clipPath id={`graph-av-${n().index}`}><circle cx={n().x} cy={n().y} r={r() - 1} /></clipPath>
+                      <image
+                        href={url()}
+                        x={n().x - r() + 1} y={n().y - r() + 1} width={2 * r() - 2} height={2 * r() - 2}
+                        clip-path={`url(#graph-av-${n().index})`}
+                      />
+                    </>
+                  )}
+                </Show>
               </Show>
               <Show when={n().kind === 'merge'}>
                 <circle class="graph-node-merge" cx={n().x} cy={n().y} r={Math.max(3.5, r() * 0.48)} style={`fill:${color()}`} />

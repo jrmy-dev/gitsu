@@ -5,8 +5,9 @@ import type { BranchInfo } from '../types';
 import { getActiveRepo } from '../stores/repoStore';
 import { openModal } from '../stores/appStore';
 import { runRepoAction } from '../gitActions';
+import { checkoutRemoteBranch } from '../utils/refActions';
 import { errorMessage } from '../utils/errorHandler';
-import { matchesFilter, splitRemoteBranch } from '../utils/shellUtils';
+import { matchesFilter } from '../utils/shellUtils';
 import { nextIndex } from '../utils/a11y';
 import { Icon } from '../icons';
 
@@ -23,7 +24,16 @@ export function branchEntries(branches: BranchInfo[], query: string): Entry[] {
   return [{ kind: 'new' }, ...local.map(b => ({ kind: 'branch' as const, branch: b })), ...remote.map(b => ({ kind: 'branch' as const, branch: b }))];
 }
 
-/** Toolbar branch pill: a filterable checkout dropdown (GitKraken-style). */
+/**
+ * Checks out `b`. A remote branch goes through its local counterpart; when they differ the
+ * user chooses how to reconcile them.
+ */
+export async function checkoutBranch(repoId: string, b: BranchInfo, all: BranchInfo[]): Promise<boolean> {
+  if (!b.is_local) return checkoutRemoteBranch(repoId, b.name, all.filter(x => x.is_local).map(x => x.name));
+  return runRepoAction(repoId, () => invoke('cmd_checkout', { repoId, refName: b.name }), `Checked out ${b.name}`, 'Checkout failed');
+}
+
+/** Toolbar branch pill: a filterable checkout dropdown. */
 export function BranchSwitcher() {
   const repo = () => getActiveRepo();
   const [open, setOpen] = createSignal(false);
@@ -71,15 +81,7 @@ export function BranchSwitcher() {
     const id = repo()?.id;
     if (!id) return;
     hide();
-    // A remote branch is checked out through its local counterpart when one exists.
-    let refName = b.name;
-    let label = b.name;
-    if (!b.is_local) {
-      const { branch: short } = splitRemoteBranch(b.name);
-      label = short;
-      if (branches().some(x => x.is_local && x.name === short)) refName = short;
-    }
-    await runRepoAction(id, () => invoke('cmd_checkout', { repoId: id, refName }), `Checked out ${label}`, 'Checkout failed');
+    await checkoutBranch(id, b, branches());
   }
 
   function scrollActiveIntoView() {

@@ -159,6 +159,26 @@ export const Icon = {
       <path d="M2 6l3-3 3 3M14 10l-3 3-3-3"/>
     </svg>
   ),
+  eye: (s = 12): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M1.5 8S4 3.5 8 3.5 14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8Z"/><circle cx="8" cy="8" r="2"/>
+    </svg>
+  ),
+  eyeOff: (s = 12): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M6.2 4A6.8 6.8 0 0 1 8 3.5C12 3.5 14.5 8 14.5 8a12 12 0 0 1-1.9 2.4M10.4 11.9A6.5 6.5 0 0 1 8 12.5C4 12.5 1.5 8 1.5 8a12.3 12.3 0 0 1 2.6-3.1M6.6 6.6a2 2 0 0 0 2.8 2.8M2 2l12 12"/>
+    </svg>
+  ),
+  pin: (s = 12): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M6 2h4M7 2v4L4.5 9h7L9 6V2M8 9v5"/>
+    </svg>
+  ),
+  target: (s = 12): JSX.Element => (
+    <svg {...S(s)}>
+      <circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/>
+    </svg>
+  ),
 };
 
 export function GitsuMark(props: { size?: number; accent?: string }): JSX.Element {
@@ -180,21 +200,3 @@ export function GitsuMark(props: { size?: number; accent?: string }): JSX.Elemen
   );
 }
 
-// Avatar — colored circle with initials
-export function Avatar(props: { name: string; col?: number; size?: number }): JSX.Element {
-  const col = props.col ?? 0;
-  const size = props.size ?? 16;
-  const initials = props.name
-    .split(/\s+/).filter(Boolean).slice(0, 2)
-    .map(p => p[0].toUpperCase()).join('');
-  return (
-    <span
-      class="avatar"
-      style={{
-        width: `${size}px`, height: `${size}px`,
-        "font-size": `${Math.round(size * 0.5)}px`,
-        background: `var(--br-${col % 6})`,
-      }}
-    >{initials}</span>
-  );
-}

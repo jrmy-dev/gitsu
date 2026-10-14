@@ -1,34 +1,166 @@
+pub mod agents;
+pub mod ai;
+pub mod hosting;
+pub mod library;
+pub mod lifecycle;
+pub mod refs;
 pub mod repo;
+pub mod repo_settings;
+pub mod notifications;
+pub mod signing;
+pub mod updates;
+pub mod repo_tools;
+
+use crate::git::prompt::with_prompter;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// Serializes the writers of one repository and records when the last write finished, so
+/// the file watcher can tell a Gitsu operation's own changes from external ones.
+#[derive(Default)]
+pub struct RepoLock {
+    mutex: Mutex<()>,
+    last_write: Mutex<(u64, Option<std::time::Instant>)>,
+}
+
+impl RepoLock {
+    /// Runs `f` as the only writer, then records the write (before releasing the lock).
+    pub fn run<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _guard = crate::util::lock(&self.mutex);
+        let result = f();
+        let mut last = crate::util::lock(&self.last_write);
+        last.0 += 1;
+        last.1 = Some(std::time::Instant::now());
+        result
+    }
+
+    /// An operation is running.
+    pub fn is_busy(&self) -> bool {
+        matches!(self.mutex.try_lock(), Err(std::sync::TryLockError::WouldBlock))
+    }
+
+    /// Number of writes so far and when the last one finished.
+    pub fn last_write(&self) -> (u64, Option<std::time::Instant>) {
+        *crate::util::lock(&self.last_write)
+    }
+}
+
+/// A repository's write lock, with the repository for the activity log.
+pub struct WriteLock {
+    path: String,
+    lock: Arc<RepoLock>,
+}
+
+impl std::ops::Deref for WriteLock {
+    type Target = RepoLock;
+
+    fn deref(&self) -> &RepoLock {
+        &self.lock
+    }
+}
+
 /// One lock per repository (by normalized path): commands run concurrently on the
 /// blocking pool, and two writers of the same index or refs (e.g. two quick Stage clicks)
 /// would otherwise overwrite each other's result.
-fn write_lock(repo_path: &str) -> Arc<Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
-    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
-    crate::util::lock(locks)
+pub(crate) fn write_lock(repo_path: &str) -> WriteLock {
+    let lock = crate::util::lock(repo_locks())
         .entry(crate::repo_manager::path_key(repo_path))
         .or_default()
-        .clone()
+        .clone();
+    WriteLock { path: repo_path.to_string(), lock }
 }
 
-/// `blocking` for commands that modify the repository: serialized per repository.
-pub async fn blocking_write<T, F>(lock: Arc<Mutex<()>>, f: F) -> Result<T, String>
+fn repo_locks() -> &'static Mutex<HashMap<String, Arc<RepoLock>>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<RepoLock>>>> = OnceLock::new();
+    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Some repository-modifying operation (push, rebase, merge…) is running.
+pub(crate) fn any_repo_busy() -> bool {
+    crate::util::lock(repo_locks()).values().any(|l| l.is_busy())
+}
+
+/// `blocking` for commands that modify the repository: serialized per repository, and
+/// recorded in the activity log (named after the command, with its duration and error).
+pub async fn blocking_write<T, F>(lock: WriteLock, f: F) -> Result<T, String>
 where
     F: FnOnce() -> Result<T, String> + Send + 'static,
     T: Send + 'static,
 {
+    let name = crate::activity::operation_name(std::any::type_name::<F>());
     blocking(move || {
-        let _guard = crate::util::lock(&lock);
-        f()
+        lock.run(|| {
+            let entry = crate::activity::start(&lock.path, "operation", &name, String::new());
+            let result = f();
+            match &result {
+                Ok(_) => entry.finish(true, None, ""),
+                Err(e) => entry.finish(false, None, e),
+            }
+            result
+        })
     })
     .await
 }
 
+/// Prompter for operations the user started; background ones (auto-fetch) never prompt.
+pub(crate) fn prompter_for(interactive: Option<bool>) -> Option<std::sync::Arc<dyn crate::git::prompt::Prompter>> {
+    if interactive.unwrap_or(false) {
+        crate::git::prompt::broker()
+    } else {
+        None
+    }
+}
+
+/// The UI's answer to a `credential-request` event; `answer: null` cancels. Unknown or
+/// expired ids are ignored. Never takes the repository lock, which the waiting operation holds.
+#[tauri::command]
+pub async fn cmd_answer_credential_request(id: String, answer: Option<crate::git::prompt::PromptAnswer>) -> Result<(), String> {
+    crate::git::prompt::answer(&id, answer);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn cmd_get_activity_log() -> Result<Vec<crate::activity::ActivityEntry>, String> {
+    Ok(crate::activity::entries())
+}
+
+#[tauri::command]
+pub async fn cmd_clear_activity_log() -> Result<(), String> {
+    crate::activity::clear();
+    Ok(())
+}
+
 // ── Terminal ──────────────────────────────────────────────────────────────────
+
+/// A started terminal: its id and how its shell quotes text.
+#[derive(serde::Serialize)]
+pub struct TerminalStarted {
+    pub id: String,
+    pub shell_kind: crate::terminal::shell::ShellKind,
+}
+
+/// The shell for new terminals: the user's setting, else the platform default.
+fn terminal_shell() -> String {
+    crate::settings_manager::SettingsManager::load()
+        .ok()
+        .and_then(|s| s.terminal_shell)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(crate::terminal::default_shell)
+}
+
+/// `cwd` (optional) must be the repository or one of its worktrees.
+fn terminal_cwd(repo_path: &str, cwd: Option<&str>) -> Result<String, String> {
+    let needs_list = cwd
+        .map(str::trim)
+        .is_some_and(|c| !c.is_empty() && crate::repo_manager::path_key(c) != crate::repo_manager::path_key(repo_path));
+    let worktrees: Vec<String> = if needs_list {
+        crate::git::worktrees::WorktreeEngine::list_worktrees(repo_path)?.into_iter().map(|w| w.path).collect()
+    } else {
+        Vec::new()
+    };
+    crate::terminal::resolve_cwd(repo_path, cwd, &worktrees)
+}
 
 #[tauri::command]
 pub async fn cmd_create_terminal(
@@ -36,16 +168,34 @@ pub async fn cmd_create_terminal(
     state: tauri::State<'_, crate::AppState>,
     repo_id: String,
     session_id: Option<String>,
-) -> Result<String, String> {
+    cwd: Option<String>,
+    startup: Option<crate::terminal::shell::TerminalStartup>,
+) -> Result<TerminalStarted, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     let manager = state.terminal_manager.clone();
     // Spawning a shell (and reading settings) is blocking work.
     blocking(move || {
-        let shell = crate::settings_manager::SettingsManager::load()
-            .ok()
-            .and_then(|s| s.terminal_shell)
-            .filter(|s| !s.trim().is_empty());
-        manager.create_session(session_id, repo_path, shell, app)
+        let cwd = terminal_cwd(&repo_path, cwd.as_deref())?;
+        let shell = terminal_shell();
+        let shell_kind = crate::terminal::shell::ShellKind::of(&shell);
+        let input = startup.map(|s| crate::terminal::shell::startup_input(shell_kind, &s)).transpose()?;
+        let id = manager.create_session(session_id, cwd, shell, input, app)?;
+        Ok(TerminalStarted { id, shell_kind })
+    })
+    .await
+}
+
+/// Opens the platform's terminal application in the repository (or one of its worktrees).
+#[tauri::command]
+pub async fn cmd_open_external_terminal(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    cwd: Option<String>,
+) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || {
+        let cwd = terminal_cwd(&repo_path, cwd.as_deref())?;
+        crate::terminal::external::open(&cwd, &terminal_shell())
     })
     .await
 }
@@ -108,17 +258,6 @@ pub async fn cmd_add_worktree(
 }
 
 #[tauri::command]
-pub async fn cmd_remove_worktree(
-    state: tauri::State<'_, crate::AppState>,
-    repo_id: String,
-    path: String,
-    force: bool,
-) -> Result<(), String> {
-    let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || crate::git::worktrees::WorktreeEngine::remove_worktree(&repo_path, &path, force)).await
-}
-
-#[tauri::command]
 pub async fn cmd_prune_worktrees(
     state: tauri::State<'_, crate::AppState>,
     repo_id: String,
@@ -136,16 +275,6 @@ pub async fn cmd_list_submodules(
 ) -> Result<Vec<crate::git::submodules::SubmoduleInfo>, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking(move || crate::git::submodules::SubmoduleEngine::list_submodules(&repo_path)).await
-}
-
-#[tauri::command]
-pub async fn cmd_init_submodules(
-    state: tauri::State<'_, crate::AppState>,
-    repo_id: String,
-    path: Option<String>,
-) -> Result<(), String> {
-    let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || crate::git::submodules::SubmoduleEngine::init_submodules(&repo_path, path.as_deref())).await
 }
 
 #[tauri::command]
@@ -169,20 +298,39 @@ pub async fn cmd_sync_submodules(
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking_write(write_lock(&repo_path), move || crate::git::submodules::SubmoduleEngine::sync_submodules(&repo_path, recursive)).await
 }
+pub use agents::*;
+pub use hosting::*;
+pub use library::*;
+pub use ai::*;
+pub use lifecycle::*;
+pub use refs::*;
 pub use repo::*;
+pub use repo_settings::*;
+pub use self::signing::*;
+pub use notifications::*;
+pub use updates::*;
+pub use repo_tools::*;
 
 use crate::error::user_error;
 
 pub mod settings;
+pub mod files;
+pub mod graph;
+pub mod tools;
+pub mod workfiles;
+pub use files::*;
+pub use tools::*;
+pub use workfiles::*;
+pub use graph::*;
 pub use settings::*;
 
-use crate::git::{layout_dag, GitEngine, *};
-use crate::workspace::{WorkspaceEngine, Workspace, AggregatedCommit, WorkspaceStats};
+use crate::git::{GitEngine, *};
+use crate::workspace::{WorkspaceEngine, Workspace};
 use crate::ai::{
     cache as ai_cache,
     client::AIClient,
     config::{AIProvider, AIConfigFile, load_config, save_config, store_key, get_key, resolve_key},
-    prompts::{CommitTemplate, commit_prompt, pr_summary_prompt, changelog_prompt},
+    prompts::changelog_prompt,
 };
 use serde::{Deserialize, Serialize};
 
@@ -198,35 +346,12 @@ pub struct AISettingsInfo {
 const DEFAULT_MAX_COMMITS: usize = 10_000;
 
 #[tauri::command]
-pub async fn cmd_open_repo(path: String) -> Result<RepoInfo, String> {
-    blocking(move || {
-        let engine = GitEngine::open_repo(&path).map_err(user_error)?;
-        engine.get_repo_info().map_err(user_error)
-    })
-    .await
-}
-
-#[tauri::command]
 pub async fn cmd_list_commits(state: tauri::State<'_, crate::AppState>, repo_id: String, max_count: Option<u32>) -> Result<Vec<CommitInfo>, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     let limit = max_count.map(|n| n as usize).unwrap_or(DEFAULT_MAX_COMMITS);
     blocking(move || {
         let engine = GitEngine::open_repo(&repo_path).map_err(user_error)?;
         engine.walk_commits(limit).map_err(user_error)
-    })
-    .await
-}
-
-/// Returns commits + pre-computed DAG layout in one round-trip.
-#[tauri::command]
-pub async fn cmd_get_commit_graph(state: tauri::State<'_, crate::AppState>, repo_id: String, max_count: Option<u32>) -> Result<CommitGraph, String> {
-    let repo_path = repo_path_of(&state, &repo_id)?;
-    let limit = max_count.map(|n| n as usize).unwrap_or(DEFAULT_MAX_COMMITS);
-    blocking(move || {
-        let engine = GitEngine::open_repo(&repo_path).map_err(user_error)?;
-        let commits = engine.walk_commits(limit).map_err(user_error)?;
-        let layout = layout_dag(&commits);
-        Ok(CommitGraph { commits, layout })
     })
     .await
 }
@@ -278,11 +403,11 @@ pub async fn cmd_get_commit_details(state: tauri::State<'_, crate::AppState>, re
 }
 
 #[tauri::command]
-pub async fn cmd_get_commit_hunks(state: tauri::State<'_, crate::AppState>, repo_id: String, sha: String, path: String) -> Result<Vec<HunkJson>, String> {
+pub async fn cmd_get_commit_hunks(state: tauri::State<'_, crate::AppState>, repo_id: String, sha: String, path: String, view: Option<DiffView>) -> Result<Vec<HunkJson>, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking(move || {
         let engine = GitEngine::open_repo(&repo_path).map_err(user_error)?;
-        engine.get_commit_hunks(&sha, &path).map_err(user_error)
+        engine.get_commit_hunks_with(&sha, &path, view.unwrap_or_default()).map_err(user_error)
     })
     .await
 }
@@ -330,7 +455,34 @@ pub async fn cmd_discard_changes(
 ) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking_write(write_lock(&repo_path), move || {
-        GitEngine::discard_changes(&repo_path, &path, include_staged.unwrap_or(false)).map_err(user_error)
+        lfs_sync(&repo_path, GitEngine::discard_changes(&repo_path, &path, include_staged.unwrap_or(false)).map_err(user_error))
+    })
+    .await
+}
+
+/// Stages several files (a folder of the tree view) in one index write.
+#[tauri::command]
+pub async fn cmd_stage_files(state: tauri::State<'_, crate::AppState>, repo_id: String, paths: Vec<String>) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || GitEngine::stage_files(&repo_path, &paths).map_err(user_error)).await
+}
+
+#[tauri::command]
+pub async fn cmd_unstage_files(state: tauri::State<'_, crate::AppState>, repo_id: String, paths: Vec<String>) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || GitEngine::unstage_files(&repo_path, &paths).map_err(user_error)).await
+}
+
+#[tauri::command]
+pub async fn cmd_discard_files(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    paths: Vec<String>,
+    include_staged: Option<bool>,
+) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || {
+        lfs_sync(&repo_path, GitEngine::discard_files(&repo_path, &paths, include_staged.unwrap_or(false)).map_err(user_error))
     })
     .await
 }
@@ -412,28 +564,171 @@ pub async fn cmd_unstage_hunk(
     .await
 }
 
+/// `skipHooks` is `git commit --no-verify` (pre-commit and commit-msg are skipped; the other
+/// commit hooks still run); omitted means every hook runs.
 #[tauri::command]
-pub async fn cmd_create_commit(state: tauri::State<'_, crate::AppState>, repo_id: String, message: String, amend: bool, sign: bool) -> Result<String, String> {
+pub async fn cmd_create_commit(state: tauri::State<'_, crate::AppState>, repo_id: String, message: String, amend: bool, sign: bool, skip_hooks: Option<bool>) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::create_commit(&repo_path, &message, amend, sign).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || GitEngine::create_commit(&repo_path, &message, amend, sign, skip_hooks.unwrap_or(false)).map_err(user_error)).await
 }
 
 #[tauri::command]
-pub async fn cmd_fetch(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>) -> Result<(), String> {
+pub async fn cmd_get_commit_template(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<crate::git::commit_meta::CommitTemplateInfo, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::fetch(&repo_path, remote.as_deref()).map_err(user_error)).await
+    blocking(move || {
+        let custom = crate::repo_prefs::load(&repo_path).commit_template;
+        crate::git::commit_meta::commit_template(&repo_path, custom.as_deref()).map_err(user_error)
+    })
+    .await
+}
+
+/// Distinct authors of the history reachable from HEAD, most recent first (co-author picker).
+#[tauri::command]
+pub async fn cmd_list_authors(state: tauri::State<'_, crate::AppState>, repo_id: String, limit: Option<usize>) -> Result<Vec<crate::git::commit_meta::AuthorInfo>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let limit = limit.unwrap_or(200).clamp(1, 1000);
+    blocking(move || crate::git::commit_meta::list_authors(&repo_path, limit).map_err(user_error)).await
+}
+
+
+// ── Git LFS ───────────────────────────────────────────────────────────────────
+
+/// After a libgit2 operation that rewrote working-tree files: replaces the LFS pointer files
+/// it wrote with their content. Never changes the outcome of the operation.
+fn lfs_sync<T>(repo_path: &str, result: Result<T, String>) -> Result<T, String> {
+    if let Err(e) = crate::git::lfs::materialize(repo_path) {
+        tracing::warn!(error = %e, "git lfs checkout failed");
+    }
+    result
+}
+
+/// Downloads the LFS objects of the new HEAD after a pull or a clone (both through libgit2,
+/// which never fetches them). A failure is returned as a warning, not an error.
+pub(crate) fn lfs_pull_after(repo_path: &str) -> Option<String> {
+    use crate::git::lfs;
+    let repo = git2::Repository::open(repo_path).ok()?;
+    if repo.workdir().is_none() || !lfs::repo_uses_lfs(&repo) || lfs::lfs_version().is_none() {
+        return None;
+    }
+    lfs::run_action(repo_path, lfs::LfsAction::Pull).err().map(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn cmd_pull(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>, rebase: Option<bool>) -> Result<(), String> {
+/// `details`: tracked patterns and missing objects too (the sidebar section is open).
+pub async fn cmd_lfs_info(state: tauri::State<'_, crate::AppState>, repo_id: String, details: Option<bool>) -> Result<crate::git::lfs::LfsInfo, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::pull(&repo_path, remote.as_deref(), rebase.unwrap_or(false)).map_err(user_error)).await
+    blocking(move || crate::git::lfs::lfs_info(&repo_path, details.unwrap_or(true)).map_err(user_error)).await
+}
+
+/// `git lfs install --local`.
+#[tauri::command]
+pub async fn cmd_lfs_install(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || crate::git::lfs::install(&repo_path).map_err(user_error)).await
+}
+
+/// `literal`: `pattern` is a file name, not a pattern (`git lfs track --filename`).
+#[tauri::command]
+pub async fn cmd_lfs_track(state: tauri::State<'_, crate::AppState>, repo_id: String, pattern: String, literal: Option<bool>) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || {
+        crate::git::lfs::track(&repo_path, &pattern, literal.unwrap_or(false)).map_err(user_error)
+    })
+    .await
 }
 
 #[tauri::command]
-pub async fn cmd_push(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>, branch: Option<String>, force: Option<bool>) -> Result<(), String> {
+pub async fn cmd_lfs_untrack(state: tauri::State<'_, crate::AppState>, repo_id: String, pattern: String) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::push(&repo_path, remote.as_deref(), branch.as_deref(), force.unwrap_or(false)).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || crate::git::lfs::untrack(&repo_path, &pattern).map_err(user_error)).await
+}
+
+/// `action`: "pull" | "push" | "fetch" | "prune" | "checkout". Cancelled by `cmd_cancel_operation`.
+#[tauri::command]
+pub async fn cmd_lfs_run(state: tauri::State<'_, crate::AppState>, repo_id: String, action: String) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let action = crate::git::lfs::LfsAction::parse(&action).ok_or_else(|| format!("Unknown LFS action '{}'", action))?;
+    blocking_write(write_lock(&repo_path), move || crate::git::lfs::run_action(&repo_path, action).map_err(user_error)).await
+}
+
+/// Merges have no "Skip hooks" toggle of their own: they follow the setting (repository's,
+/// else global).
+fn skip_hooks_by_default(repo_path: &str) -> bool {
+    crate::repo_prefs::effective(repo_path).0.skip_hooks_by_default
+}
+
+#[tauri::command]
+/// `all`: every remote (absent: the "Fetch all remotes" setting when no remote is named).
+/// `prune`: absent follows the "Prune on fetch" setting, else `remote.<name>.prune` / `fetch.prune`.
+pub async fn cmd_fetch(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>, all: Option<bool>, prune: Option<bool>, interactive: Option<bool>) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let prompter = prompter_for(interactive);
+    blocking_write(write_lock(&repo_path), move || {
+        let settings = crate::settings_manager::SettingsManager::load().unwrap_or_default();
+        let all = all.unwrap_or(remote.is_none() && settings.fetch_all_remotes);
+        let prune = prune.or(settings.prune_on_fetch);
+        with_prompter(prompter, || GitEngine::fetch_with(&repo_path, remote.as_deref(), all, prune)).map_err(user_error)?;
+        if let Some(e) = crate::git::submodules::fetch_after(&repo_path) {
+            tracing::warn!(error = %e, "submodule fetch failed");
+        }
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct PullReport {
+    /// The pull succeeded but downloading its Git LFS objects failed.
+    pub lfs_warning: Option<String>,
+    /// Other remotes that could not be fetched, or autostashed changes left in the stash.
+    pub warning: Option<String>,
+}
+
+/// `mode`: "ff-only" | "merge" | "rebase"; absent: `rebase: true` means rebase, else the
+/// "Default pull mode" setting. Autostash, fetching every remote and prune follow the settings.
+#[tauri::command]
+pub async fn cmd_pull(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    remote: Option<String>,
+    rebase: Option<bool>,
+    mode: Option<String>,
+    interactive: Option<bool>,
+) -> Result<PullReport, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let prompter = prompter_for(interactive);
+    blocking_write(write_lock(&repo_path), move || {
+        let (settings, repo_settings) = crate::repo_prefs::effective(&repo_path);
+        let mode = match (mode, rebase) {
+            (Some(m), _) => crate::git::engine::PullMode::parse(&m),
+            (None, Some(true)) => crate::git::engine::PullMode::Rebase,
+            _ => crate::git::engine::PullMode::parse(&settings.pull_mode),
+        };
+        let opts = crate::git::engine::PullOptions {
+            mode,
+            autostash: settings.pull_autostash,
+            fetch_all: settings.fetch_all_remotes,
+            prune: settings.prune_on_fetch,
+            skip_hooks: settings.skip_hooks_by_default,
+        };
+        let result = with_prompter(prompter, || GitEngine::pull_with(&repo_path, remote.as_deref(), &opts));
+        let warning = lfs_sync(&repo_path, result.map_err(user_error))?;
+        let lfs_warning = if repo_settings.lfs_auto_pull() { lfs_pull_after(&repo_path) } else { None };
+        let warning = match (warning, crate::git::submodules::update_after(&repo_path)) {
+            (w, None) => w,
+            (None, Some(s)) => Some(s),
+            (Some(w), Some(s)) => Some(format!("{}\n{}", w, s)),
+        };
+        Ok(PullReport { lfs_warning, warning })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_push(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: Option<String>, branch: Option<String>, force: Option<bool>, interactive: Option<bool>) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let prompter = prompter_for(interactive);
+    blocking_write(write_lock(&repo_path), move || with_prompter(prompter, || GitEngine::push(&repo_path, remote.as_deref(), branch.as_deref(), force.unwrap_or(false))).map_err(user_error)).await
 }
 
 #[tauri::command]
@@ -457,31 +752,42 @@ pub async fn cmd_rename_branch(state: tauri::State<'_, crate::AppState>, repo_id
 #[tauri::command]
 pub async fn cmd_checkout(state: tauri::State<'_, crate::AppState>, repo_id: String, ref_name: String) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::checkout(&repo_path, &ref_name).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || {
+        lfs_sync(&repo_path, GitEngine::checkout(&repo_path, &ref_name).map_err(user_error))?;
+        if let Some(e) = crate::git::submodules::update_after(&repo_path) {
+            tracing::warn!(error = %e, "submodule update after checkout failed");
+        }
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn cmd_merge(state: tauri::State<'_, crate::AppState>, repo_id: String, from_branch: String, commit_message: Option<String>) -> Result<MergeResult, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::merge(&repo_path, &from_branch, commit_message.as_deref()).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || {
+        let result = GitEngine::merge(&repo_path, &from_branch, commit_message.as_deref(), skip_hooks_by_default(&repo_path));
+        lfs_sync(&repo_path, result.map_err(user_error))
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn cmd_rebase(state: tauri::State<'_, crate::AppState>, repo_id: String, onto_branch: String) -> Result<RebaseResult, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::rebase(&repo_path, &onto_branch).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::rebase(&repo_path, &onto_branch).map_err(user_error))).await
 }
 
 #[tauri::command]
 pub async fn cmd_cherry_pick(state: tauri::State<'_, crate::AppState>, repo_id: String, commit_sha: String) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::cherry_pick(&repo_path, &commit_sha).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::cherry_pick(&repo_path, &commit_sha).map_err(user_error))).await
 }
 
 #[tauri::command]
 pub async fn cmd_revert(state: tauri::State<'_, crate::AppState>, repo_id: String, commit_sha: String) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::revert(&repo_path, &commit_sha).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::revert(&repo_path, &commit_sha).map_err(user_error))).await
 }
 
 #[tauri::command]
@@ -492,7 +798,7 @@ pub async fn cmd_reset(state: tauri::State<'_, crate::AppState>, repo_id: String
         "hard" => ResetMode::Hard,
         _ => ResetMode::Mixed,
     };
-    blocking_write(write_lock(&repo_path), move || GitEngine::reset(&repo_path, &to_sha, reset_mode).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::reset(&repo_path, &to_sha, reset_mode).map_err(user_error))).await
 }
 
 #[tauri::command]
@@ -504,13 +810,13 @@ pub async fn cmd_stash_create(state: tauri::State<'_, crate::AppState>, repo_id:
 #[tauri::command]
 pub async fn cmd_stash_apply(state: tauri::State<'_, crate::AppState>, repo_id: String, index: usize) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::stash_apply(&repo_path, index).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::stash_apply(&repo_path, index).map_err(user_error))).await
 }
 
 #[tauri::command]
 pub async fn cmd_stash_pop(state: tauri::State<'_, crate::AppState>, repo_id: String, index: usize) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::stash_pop(&repo_path, index).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::stash_pop(&repo_path, index).map_err(user_error))).await
 }
 
 #[tauri::command]
@@ -519,10 +825,22 @@ pub async fn cmd_stash_drop(state: tauri::State<'_, crate::AppState>, repo_id: S
     blocking_write(write_lock(&repo_path), move || GitEngine::stash_drop(&repo_path, index).map_err(user_error)).await
 }
 
+/// `sign`: true / false as chosen in the dialog; absent, the "Sign tags" setting, else `tag.gpgSign`.
 #[tauri::command]
-pub async fn cmd_create_tag(state: tauri::State<'_, crate::AppState>, repo_id: String, name: String, sha: String, message: Option<String>) -> Result<(), String> {
+pub async fn cmd_create_tag(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    name: String,
+    sha: String,
+    message: Option<String>,
+    sign: Option<bool>,
+) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::create_tag(&repo_path, &name, &sha, message.as_deref()).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || {
+        let sign = sign.or_else(|| crate::repo_prefs::effective(&repo_path).0.gpg_sign_tags.then_some(true));
+        GitEngine::create_tag(&repo_path, &name, &sha, message.as_deref(), sign).map_err(user_error)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -532,28 +850,18 @@ pub async fn cmd_delete_tag(state: tauri::State<'_, crate::AppState>, repo_id: S
 }
 
 #[tauri::command]
-pub async fn cmd_push_tags(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: String) -> Result<(), String> {
+pub async fn cmd_push_tags(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: String, interactive: Option<bool>) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::push_tags(&repo_path, &remote).map_err(user_error)).await
-}
-
-#[tauri::command]
-pub async fn cmd_push_tag(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: String, tag: String) -> Result<(), String> {
-    let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::push_tag(&repo_path, &remote, &tag).map_err(user_error)).await
-}
-
-#[tauri::command]
-pub async fn cmd_delete_remote_tag(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: String, tag: String) -> Result<(), String> {
-    let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::delete_remote_tag(&repo_path, &remote, &tag).map_err(user_error)).await
+    let prompter = prompter_for(interactive);
+    blocking_write(write_lock(&repo_path), move || with_prompter(prompter, || GitEngine::push_tags(&repo_path, &remote)).map_err(user_error)).await
 }
 
 /// `branch` is the branch name on the remote ("feature"); "origin/feature" is also accepted.
 #[tauri::command]
-pub async fn cmd_delete_remote_branch(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: String, branch: String) -> Result<(), String> {
+pub async fn cmd_delete_remote_branch(state: tauri::State<'_, crate::AppState>, repo_id: String, remote: String, branch: String, interactive: Option<bool>) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::delete_remote_branch(&repo_path, &remote, &branch).map_err(user_error)).await
+    let prompter = prompter_for(interactive);
+    blocking_write(write_lock(&repo_path), move || with_prompter(prompter, || GitEngine::delete_remote_branch(&repo_path, &remote, &branch)).map_err(user_error)).await
 }
 
 /// Stops the running fetch / pull / push of the repository. Deliberately not serialized
@@ -565,21 +873,15 @@ pub async fn cmd_cancel_operation(state: tauri::State<'_, crate::AppState>, repo
 }
 
 #[tauri::command]
-pub async fn cmd_get_diff(state: tauri::State<'_, crate::AppState>, repo_id: String, from_sha: String, to_sha: String, path: Option<String>) -> Result<String, String> {
+pub async fn cmd_get_diff(state: tauri::State<'_, crate::AppState>, repo_id: String, from_sha: String, to_sha: String, path: Option<String>, view: Option<DiffView>) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking(move || GitEngine::get_diff(&repo_path, &from_sha, &to_sha, path.as_deref()).map_err(user_error)).await
+    blocking(move || GitEngine::get_diff_with(&repo_path, &from_sha, &to_sha, path.as_deref(), view.unwrap_or_default()).map_err(user_error)).await
 }
 
 #[tauri::command]
-pub async fn cmd_get_workdir_diff(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<String, String> {
+pub async fn cmd_get_workdir_diff(state: tauri::State<'_, crate::AppState>, repo_id: String, view: Option<DiffView>) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking(move || GitEngine::get_workdir_diff(&repo_path).map_err(user_error)).await
-}
-
-#[tauri::command]
-pub async fn cmd_get_file_at_commit(state: tauri::State<'_, crate::AppState>, repo_id: String, sha: String, path: String) -> Result<String, String> {
-    let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking(move || GitEngine::get_file_at_commit(&repo_path, &sha, &path).map_err(user_error)).await
+    blocking(move || GitEngine::get_workdir_diff_with(&repo_path, view.unwrap_or_default()).map_err(user_error)).await
 }
 
 #[tauri::command]
@@ -595,10 +897,23 @@ pub async fn cmd_describe_undo(state: tauri::State<'_, crate::AppState>, repo_id
     blocking(move || GitEngine::describe_undo(&repo_path).map_err(user_error)).await
 }
 
+/// What Redo would do now: the state before the last Undo, while nothing moved since.
+#[tauri::command]
+pub async fn cmd_describe_redo(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<crate::git::redo::RedoPlan, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || crate::git::redo::describe_redo(&repo_path).map_err(user_error)).await
+}
+
+#[tauri::command]
+pub async fn cmd_redo(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, crate::git::redo::redo(&repo_path).map_err(user_error))).await
+}
+
 #[tauri::command]
 pub async fn cmd_undo_last_operation(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::undo_last_operation(&repo_path).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::undo_last_operation(&repo_path).map_err(user_error))).await
 }
 
 // ── Pilier 3 — Conflicts ──────────────────────────────────
@@ -607,6 +922,37 @@ pub async fn cmd_undo_last_operation(state: tauri::State<'_, crate::AppState>, r
 pub async fn cmd_get_conflicts(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<Vec<ConflictFile>, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking(move || GitEngine::get_conflicts(&repo_path).map_err(user_error)).await
+}
+
+/// Would merging `target` into HEAD conflict? In-memory merge, nothing is written.
+#[tauri::command]
+pub async fn cmd_predict_conflicts(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    target: String,
+) -> Result<crate::git::conflict_prediction::ConflictPrediction, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || {
+        crate::git::conflict_prediction::predict(&repo_path, &target, "target", crate::git::conflict_prediction::DEFAULT_BUDGET)
+            .map_err(user_error)
+    })
+    .await
+}
+
+/// Predictions for the current branch against its upstream and the configured targets (none:
+/// the remote's default branch, else main / master / develop).
+#[tauri::command]
+pub async fn cmd_predict_branch_conflicts(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    targets: Vec<String>,
+) -> Result<Vec<crate::git::conflict_prediction::ConflictPrediction>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || {
+        crate::git::conflict_prediction::predict_branch(&repo_path, &targets, crate::git::conflict_prediction::DEFAULT_BUDGET)
+            .map_err(user_error)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -642,7 +988,7 @@ pub async fn cmd_resolve_conflict(
 ) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     let s = conflict_strategy(strategy, content)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::resolve_conflict(&repo_path, &path, s).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::resolve_conflict(&repo_path, &path, s).map_err(user_error))).await
 }
 
 #[tauri::command]
@@ -652,46 +998,34 @@ pub async fn cmd_mark_conflict_resolved(state: tauri::State<'_, crate::AppState>
 }
 
 #[tauri::command]
-pub async fn cmd_complete_merge(state: tauri::State<'_, crate::AppState>, repo_id: String, message: Option<String>) -> Result<String, String> {
+pub async fn cmd_complete_merge(state: tauri::State<'_, crate::AppState>, repo_id: String, message: Option<String>, skip_hooks: Option<bool>) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::complete_merge(&repo_path, message.as_deref()).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || GitEngine::complete_merge(&repo_path, message.as_deref(), skip_hooks.unwrap_or(false)).map_err(user_error)).await
 }
 
 #[tauri::command]
 pub async fn cmd_abort_merge(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::abort_merge(&repo_path).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::abort_merge(&repo_path).map_err(user_error))).await
 }
 
 #[tauri::command]
-pub async fn cmd_continue_rebase(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
+pub async fn cmd_continue_rebase(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<RebaseResult, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::continue_rebase(&repo_path).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::continue_rebase(&repo_path).map_err(user_error))).await
 }
 
 /// Drops the commit being applied by the paused rebase (or cherry-pick / revert) and goes on.
 #[tauri::command]
 pub async fn cmd_skip_rebase_step(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<RebaseResult, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::skip_rebase_step(&repo_path).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::skip_rebase_step(&repo_path).map_err(user_error))).await
 }
 
 #[tauri::command]
 pub async fn cmd_abort_rebase(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::abort_rebase(&repo_path).map_err(user_error)).await
-}
-
-#[tauri::command]
-pub async fn cmd_is_in_merge_state(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<bool, String> {
-    let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking(move || GitEngine::is_in_merge_state(&repo_path).map_err(user_error)).await
-}
-
-#[tauri::command]
-pub async fn cmd_get_merge_head(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<Option<String>, String> {
-    let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking(move || GitEngine::get_merge_head(&repo_path).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::abort_rebase(&repo_path).map_err(user_error))).await
 }
 
 // ── Pilier 3 — Git Profiles ───────────────────────────────
@@ -719,87 +1053,125 @@ pub async fn cmd_apply_profile(state: tauri::State<'_, crate::AppState>, repo_id
 }
 
 // ── Pilier 3 — Providers ──────────────────────────────────
-use std::str::FromStr;
 use crate::providers::{self, ProviderType};
+use crate::providers::api::{Account, Api};
+use crate::providers::hosts::{self, HostConfig};
 use crate::providers::types::{CommitStatus, CreatePRData, PR, ProviderUser};
 
+async fn fetch_user(api: &Api) -> Result<ProviderUser, String> {
+    match api.account.provider {
+        ProviderType::GitHub => providers::github::get_user(api).await,
+        ProviderType::GitLab => providers::gitlab::get_user(api).await,
+        ProviderType::Bitbucket => providers::bitbucket::get_user(api).await,
+    }
+}
+
+/// Verifies the token, then stores it. With `host` (an `https://` server address), connects a
+/// GitHub Enterprise Server or GitLab self-managed instance and remembers that host.
 #[tauri::command]
-pub async fn cmd_set_provider_token(provider: String, token: String) -> Result<ProviderUser, String> {
-    let p = ProviderType::from_str(&provider)?;
-    let user = match p {
-        ProviderType::GitHub => providers::github::get_user(&token).await?,
-        ProviderType::GitLab => providers::gitlab::get_user(&token).await?,
-        ProviderType::Bitbucket => providers::bitbucket::get_user(&token).await?,
+pub async fn cmd_set_provider_token(provider: String, token: String, host: Option<String>) -> Result<ProviderUser, String> {
+    let p = <ProviderType as std::str::FromStr>::from_str(&provider)?;
+    let host = match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+        None => None,
+        Some(_) if p == ProviderType::Bitbucket => return Err("Self-hosted servers are supported for GitHub and GitLab".into()),
+        Some(h) => Some(hosts::normalize_host_url(h)?),
     };
-    providers::store_token(&p, &token)?;
+    let account = Account { provider: p.clone(), host: host.clone() };
+    let token = token.trim().to_string();
+    let user = fetch_user(&Api::new(account.clone(), token.clone())).await?;
+    providers::store_token_for(&account.keyring_service(), &token)?;
+    if let Some(h) = host {
+        hosts::add_host(HostConfig { provider: p, host: h })?;
+    }
     Ok(user)
 }
 
 #[tauri::command]
-pub async fn cmd_get_provider_user(provider: String) -> Result<Option<ProviderUser>, String> {
-    let p = ProviderType::from_str(&provider)?;
-    match providers::get_token(&p)? {
+pub async fn cmd_get_provider_user(provider: String, host: Option<String>) -> Result<Option<ProviderUser>, String> {
+    let account = Account::resolve(&provider, host.as_deref())?;
+    match account.token()? {
         None => Ok(None),
-        Some(token) => {
-            let user = match p {
-                ProviderType::GitHub => providers::github::get_user(&token).await?,
-                ProviderType::GitLab => providers::gitlab::get_user(&token).await?,
-                ProviderType::Bitbucket => providers::bitbucket::get_user(&token).await?,
-            };
-            Ok(Some(user))
-        }
+        Some(token) => Ok(Some(fetch_user(&Api::new(account, token)).await?)),
     }
 }
 
 #[tauri::command]
-pub async fn cmd_is_provider_authenticated(provider: String) -> Result<bool, String> {
-    let p = ProviderType::from_str(&provider)?;
-    Ok(providers::get_token(&p)?.is_some())
+pub async fn cmd_is_provider_authenticated(provider: String, host: Option<String>) -> Result<bool, String> {
+    let Ok(account) = Account::resolve(&provider, host.as_deref()) else { return Ok(false) };
+    Ok(account.token()?.is_some())
+}
+
+/// Forgets the token; a self-hosted server is removed from the list as well.
+#[tauri::command]
+pub async fn cmd_provider_logout(provider: String, host: Option<String>) -> Result<(), String> {
+    let account = Account::resolve(&provider, host.as_deref())?;
+    providers::delete_token_for(&account.keyring_service())?;
+    if let Some(h) = &account.host {
+        hosts::remove_host(&account.provider, h)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
-pub async fn cmd_provider_logout(provider: String) -> Result<(), String> {
-    let p = ProviderType::from_str(&provider)?;
-    providers::delete_token(&p)
+pub async fn cmd_list_provider_hosts() -> Result<Vec<HostConfig>, String> {
+    blocking(|| Ok(hosts::load_hosts())).await
 }
 
 #[tauri::command]
-pub async fn cmd_get_provider_settings_url(provider: String) -> Result<String, String> {
-    let p = ProviderType::from_str(&provider)?;
-    Ok(p.settings_page_url().to_string())
-}
-
-#[tauri::command]
-pub async fn cmd_list_prs(provider: String, repo_owner: String, repo_name: String) -> Result<Vec<PR>, String> {
-    let p = ProviderType::from_str(&provider)?;
-    let token = providers::get_token(&p)?.ok_or("Not authenticated")?;
-    match p {
-        ProviderType::GitHub => providers::github::list_prs(&token, &repo_owner, &repo_name).await,
-        ProviderType::GitLab => providers::gitlab::list_prs(&token, &repo_owner, &repo_name).await,
-        ProviderType::Bitbucket => providers::bitbucket::list_prs(&token, &repo_owner, &repo_name).await,
+pub async fn cmd_get_provider_settings_url(provider: String, host: Option<String>) -> Result<String, String> {
+    let p = <ProviderType as std::str::FromStr>::from_str(&provider)?;
+    match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) if p != ProviderType::Bitbucket => Ok(hosts::token_page(&p, &hosts::normalize_host_url(h)?)),
+        _ => Ok(p.settings_page_url().to_string()),
     }
 }
 
+/// `state`: `open` (default), `closed`, `merged` or `all`.
 #[tauri::command]
-pub async fn cmd_create_pr(provider: String, repo_owner: String, repo_name: String, title: String, description: Option<String>, head: String, base: String) -> Result<PR, String> {
-    let p = ProviderType::from_str(&provider)?;
-    let token = providers::get_token(&p)?.ok_or("Not authenticated")?;
-    let data = CreatePRData { title, description, head, base };
-    match p {
-        ProviderType::GitHub => providers::github::create_pr(&token, &repo_owner, &repo_name, &data).await,
-        ProviderType::GitLab => providers::gitlab::create_pr(&token, &repo_owner, &repo_name, &data).await,
-        ProviderType::Bitbucket => providers::bitbucket::create_pr(&token, &repo_owner, &repo_name, &data).await,
-    }
+pub async fn cmd_list_prs(provider: String, repo_owner: String, repo_name: String, host: Option<String>, state: Option<String>) -> Result<Vec<PR>, String> {
+    let api = Account::resolve(&provider, host.as_deref())?.api()?;
+    providers::pulls::list(&api, &repo_owner, &repo_name, state.as_deref().unwrap_or("open")).await
+}
+
+/// Creates a pull request; `extra` carries the richer options (draft, reviewers, assignees,
+/// labels, milestone). A follow-up that failed after creation is reported in `warning`: the
+/// pull request exists either way.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn cmd_create_pr(
+    provider: String,
+    repo_owner: String,
+    repo_name: String,
+    title: String,
+    description: Option<String>,
+    head: String,
+    base: String,
+    host: Option<String>,
+    extra: Option<CreatePRData>,
+) -> Result<CreatedPr, String> {
+    let api = Account::resolve(&provider, host.as_deref())?.api()?;
+    let data = match extra {
+        Some(x) => CreatePRData { title, description, head, base, ..x },
+        None => CreatePRData { title, description, head, base, draft: false, reviewers: vec![], assignees: vec![], labels: vec![], milestone: None },
+    };
+    let (pr, warning) = providers::pulls::create(&api, &repo_owner, &repo_name, &data).await?;
+    Ok(CreatedPr { pr, warning })
+}
+
+#[derive(serde::Serialize)]
+pub struct CreatedPr {
+    #[serde(flatten)]
+    pub pr: PR,
+    pub warning: Option<String>,
 }
 
 #[tauri::command]
-pub async fn cmd_get_commit_status(provider: String, repo_owner: String, repo_name: String, sha: String) -> Result<CommitStatus, String> {
-    let p = ProviderType::from_str(&provider)?;
-    let token = providers::get_token(&p)?.ok_or("Not authenticated")?;
-    match p {
-        ProviderType::GitHub => providers::github::get_commit_status(&token, &repo_owner, &repo_name, &sha).await,
-        ProviderType::GitLab => providers::gitlab::get_commit_status(&token, &repo_owner, &repo_name, &sha).await,
-        ProviderType::Bitbucket => providers::bitbucket::get_commit_status(&token, &repo_owner, &repo_name, &sha).await,
+pub async fn cmd_get_commit_status(provider: String, repo_owner: String, repo_name: String, sha: String, host: Option<String>) -> Result<CommitStatus, String> {
+    let api = Account::resolve(&provider, host.as_deref())?.api()?;
+    match api.account.provider {
+        ProviderType::GitHub => providers::github::get_commit_status(&api, &repo_owner, &repo_name, &sha).await,
+        ProviderType::GitLab => providers::gitlab::get_commit_status(&api, &repo_owner, &repo_name, &sha).await,
+        ProviderType::Bitbucket => providers::bitbucket::get_commit_status(&api, &repo_owner, &repo_name, &sha).await,
     }
 }
 
@@ -816,16 +1188,6 @@ pub async fn cmd_list_workspaces() -> Result<Vec<Workspace>, String> {
 }
 
 #[tauri::command]
-pub async fn cmd_get_workspace(id: String) -> Result<Workspace, String> {
-    blocking(move || WorkspaceEngine::get(&id).map_err(user_error)).await
-}
-
-#[tauri::command]
-pub async fn cmd_rename_workspace(id: String, new_name: String) -> Result<(), String> {
-    blocking(move || WorkspaceEngine::rename(&id, new_name).map_err(user_error)).await
-}
-
-#[tauri::command]
 pub async fn cmd_delete_workspace(id: String) -> Result<(), String> {
     blocking(move || WorkspaceEngine::delete(&id).map_err(user_error)).await
 }
@@ -838,16 +1200,6 @@ pub async fn cmd_add_repo_to_workspace(workspace_id: String, repo_path: String) 
 #[tauri::command]
 pub async fn cmd_remove_repo_from_workspace(workspace_id: String, repo_path: String) -> Result<(), String> {
     blocking(move || WorkspaceEngine::remove_repo(&workspace_id, &repo_path).map_err(user_error)).await
-}
-
-#[tauri::command]
-pub async fn cmd_get_aggregated_commits(workspace_id: String, limit: usize) -> Result<Vec<AggregatedCommit>, String> {
-    blocking(move || WorkspaceEngine::aggregated_commits(&workspace_id, limit).map_err(user_error)).await
-}
-
-#[tauri::command]
-pub async fn cmd_get_workspace_stats(workspace_id: String) -> Result<WorkspaceStats, String> {
-    blocking(move || WorkspaceEngine::stats(&workspace_id).map_err(user_error)).await
 }
 
 // ── Pilier 4 — AI Superpowers ─────────────────────────────────────────────────
@@ -874,7 +1226,7 @@ pub async fn cmd_save_ai_settings(
 pub async fn cmd_get_ai_settings() -> Result<AISettingsInfo, String> {
     let cfg = load_config().unwrap_or(AIConfigFile {
         provider: AIProvider::OpenRouter,
-        model: "openai/gpt-4o-mini".to_string(),
+        model: crate::ai::config::DEFAULT_MODEL.to_string(),
         base_url: None,
         template: "conventional".to_string(),
     });
@@ -891,41 +1243,27 @@ pub async fn cmd_get_ai_settings() -> Result<AISettingsInfo, String> {
 #[tauri::command]
 pub async fn cmd_generate_commit_message(state: tauri::State<'_, crate::AppState>, repo_id: String, template: String) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    let (diff, recent) = blocking(move || {
-        let diff = GitEngine::get_staged_diff(&repo_path).map_err(user_error)?;
-        let recent: Vec<String> = GitEngine::open_repo(&repo_path)
-            .and_then(|engine| engine.walk_commits(5))
-            .unwrap_or_default()
-            .into_iter()
-            .map(|c| c.message_short)
-            .collect();
-        Ok((diff, recent))
-    })
-    .await?;
-    if diff.trim().is_empty() {
-        return Err("No staged changes — stage some files first".to_string());
-    }
-
     let cfg = load_config().ok_or("AI not configured — open Settings · AI first")?;
-    // A digest keeps the key small while every byte of the diff still participates.
-    let diff_digest = {
+    let st = crate::ai::styles::load();
+    // The composer's template wins over the saved one.
+    let req = ai::AiRequest::Commit { template: Some(template.clone()) };
+    let p = blocking(move || ai::build(&repo_path, &req, &st).map(|p| p.into_prompt())).await?;
+    // A digest keeps the key small while every byte of the prompt still participates.
+    let digest = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        diff.hash(&mut h);
-        format!("{:016x}:{}", h.finish(), diff.len())
+        p.0.hash(&mut h);
+        p.1.hash(&mut h);
+        format!("{:016x}", h.finish())
     };
-    let cache_key = format!("commit:{}:{}:{}:{}", cfg.provider.to_str(), cfg.model, template, diff_digest);
+    let cache_key = format!("commit:{}:{}:{}:{}", cfg.provider.to_str(), cfg.model, template, digest);
     if let Some(cached) = ai_cache::get(&cache_key) {
         return Ok(cached);
     }
     ai_cache::check_rate_limit()?;
     let api_key = resolve_key(&cfg.provider)?;
-
-    let tmpl = CommitTemplate::from_str(&template);
-    let (system, user) = commit_prompt(&diff, &recent, tmpl);
-
     let client = AIClient::new(&cfg, api_key);
-    let result = client.complete(&system, &user, 120).await
+    let result = client.complete(&p.0, &p.1, 300).await
         .map_err(|e| format!("AI suggestion failed: {e}"))?;
 
     ai_cache::set(&cache_key, result.clone());
@@ -936,33 +1274,19 @@ pub async fn cmd_generate_commit_message(state: tauri::State<'_, crate::AppState
 pub async fn cmd_generate_pr_summary(state: tauri::State<'_, crate::AppState>, repo_id: String, base_sha: String, head_sha: String) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     let cfg = load_config().ok_or("AI not configured — open Settings · AI first")?;
-    let cache_key = format!("pr:{}:{}:{}:{}", cfg.provider.to_str(), cfg.model, base_sha, head_sha);
+    let st = crate::ai::styles::load();
+    let style_key = format!("{:?}", st.style("pr"));
+    let cache_key = format!("pr:{}:{}:{}:{}:{}:{}", cfg.provider.to_str(), cfg.model, base_sha, head_sha, st.max_input_tokens, style_key);
     if let Some(cached) = ai_cache::get(&cache_key) {
         return Ok(cached);
     }
-
-    let (messages, diff_combined) = blocking(move || {
-        let commits = GitEngine::walk_commits_range(&repo_path, &base_sha, &head_sha)
-            .map_err(user_error)?;
-        if commits.is_empty() {
-            return Err("No commits in range".to_string());
-        }
-        let messages: Vec<String> = commits.iter().map(|c| c.message_short.clone()).collect();
-        let diff_combined: String = commits.iter()
-            .filter_map(|c| c.parents.first().map(|p| (p.clone(), c.sha.clone())))
-            .filter_map(|(from, to)| GitEngine::get_diff(&repo_path, &from, &to, None).ok())
-            .take(5)
-            .collect::<Vec<_>>()
-            .join("\n---\n");
-        Ok((messages, diff_combined))
-    })
-    .await?;
+    let req = ai::AiRequest::Pr { base_sha, head_sha };
+    let p = blocking(move || ai::build(&repo_path, &req, &st).map(|p| p.into_prompt())).await?;
 
     ai_cache::check_rate_limit()?;
     let api_key = resolve_key(&cfg.provider)?;
-    let (system, user) = pr_summary_prompt(&messages, &diff_combined);
     let client = AIClient::new(&cfg, api_key);
-    let result = client.complete(&system, &user, 600).await
+    let result = client.complete(&p.0, &p.1, 800).await
         .map_err(|e| format!("AI failed: {e}"))?;
 
     ai_cache::set(&cache_key, result.clone());
@@ -1012,10 +1336,124 @@ pub async fn cmd_generate_rebase_preview(plan: RebasePlan) -> Result<RebasePrevi
     Ok(RebaseEngine::generate_preview(&plan))
 }
 
+/// Runs the plan with the Git CLI sequencer; `success: false` when it stopped (edit step,
+/// conflicts). Rewritten commits are signed when Gitsu's signing setting is on.
 #[tauri::command]
-pub async fn cmd_apply_rebase(state: tauri::State<'_, crate::AppState>, repo_id: String, plan: RebasePlan) -> Result<(), String> {
+pub async fn cmd_apply_rebase(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    plan: RebasePlan,
+    options: Option<RebaseRunOptions>,
+) -> Result<RebaseResult, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || RebaseEngine::apply_rebase(&repo_path, &plan).map_err(user_error)).await
+    let mut options = options.unwrap_or_default();
+    options.sign |= crate::settings_manager::SettingsManager::load().map(|s| s.gpg_sign_commits).unwrap_or(false);
+    options.skip_hooks |= skip_hooks_by_default(&repo_path);
+    blocking_write(write_lock(&repo_path), move || {
+        lfs_sync(&repo_path, RebaseEngine::apply_rebase(&repo_path, &plan, &options).map_err(user_error))
+    })
+    .await
+}
+
+/// Exports commits (oldest first) with `git format-patch`: a numbered series in the folder
+/// `dest`, or one mbox file. Returns the files written.
+#[tauri::command]
+pub async fn cmd_export_commit_patches(state: tauri::State<'_, crate::AppState>, repo_id: String, shas: Vec<String>, dest: String, mbox: bool) -> Result<Vec<String>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || crate::git::patches::export_commits(&repo_path, &shas, &dest, mbox).map_err(user_error)).await
+}
+
+/// Writes working changes ("staged", "unstaged" or "all") or a stash (`stash_index`) to `dest`.
+#[tauri::command]
+pub async fn cmd_export_changes_patch(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    scope: Option<String>,
+    stash_index: Option<usize>,
+    dest: String,
+) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || {
+        let patch = match stash_index {
+            Some(i) => crate::git::patches::stash_patch(&repo_path, i),
+            None => crate::git::patches::working_patch(&repo_path, scope.as_deref().unwrap_or("all")),
+        }
+        .map_err(user_error)?;
+        crate::git::patches::write_patch(&dest, &patch).map_err(user_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cmd_preview_patch(state: tauri::State<'_, crate::AppState>, repo_id: String, path: String) -> Result<crate::git::patches::PatchPreview, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || crate::git::patches::preview_patch(&repo_path, &path).map_err(user_error)).await
+}
+
+/// Applies a patch file to the working tree (`git apply --3way`) or as commits (`git am --3way`).
+#[tauri::command]
+pub async fn cmd_apply_patch(state: tauri::State<'_, crate::AppState>, repo_id: String, path: String, as_commits: bool) -> Result<RebaseResult, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || {
+        lfs_sync(&repo_path, crate::git::patches::apply_patch(&repo_path, &path, as_commits).map_err(user_error))
+    })
+    .await
+}
+
+/// Interactive cherry-pick: `shas` applied in this order; `success: false` when it paused.
+#[tauri::command]
+pub async fn cmd_cherry_pick_sequence(state: tauri::State<'_, crate::AppState>, repo_id: String, shas: Vec<String>) -> Result<RebaseResult, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let sign = crate::settings_manager::SettingsManager::load().map(|s| s.gpg_sign_commits).unwrap_or(false);
+    blocking_write(write_lock(&repo_path), move || {
+        lfs_sync(&repo_path, crate::git::rebase::cherry_pick_sequence(&repo_path, &shas, sign).map_err(user_error))
+    })
+    .await
+}
+
+/// Commits in `head` but not in `base`, newest first (oldest first with `oldest_first`, so a
+/// limit keeps the commits the others build on), at most `limit` (default 500).
+#[tauri::command]
+pub async fn cmd_commits_between(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    base: String,
+    head: String,
+    limit: Option<usize>,
+    oldest_first: Option<bool>,
+) -> Result<Vec<CommitInfo>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || {
+        let mut commits = GitEngine::walk_commits_range(&repo_path, &base, &head).map_err(user_error)?;
+        if oldest_first.unwrap_or(false) {
+            commits.reverse();
+        }
+        commits.truncate(limit.unwrap_or(500));
+        Ok(commits)
+    })
+    .await
+}
+
+/// Rebase plan for a history rewrite from the graph (reword, drop, move, squash, fixup, edit).
+#[tauri::command]
+pub async fn cmd_plan_rewrite(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    request: crate::git::rewrite::RewriteRequest,
+) -> Result<crate::git::rewrite::RewritePlan, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || crate::git::rewrite::plan_rewrite(&repo_path, &request).map_err(user_error)).await
+}
+
+/// Step, total and reason of the paused rebase or `git am`; None when none is running.
+#[tauri::command]
+pub async fn cmd_get_rebase_progress(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<Option<RebaseProgress>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || {
+        let repo = git2::Repository::open(&repo_path).map_err(|e| e.message().to_string())?;
+        Ok(crate::git::rebase::rebase_progress(&repo))
+    })
+    .await
 }
 
 // ── Phase 3 — Blame & Bisect ──────────────────────────────────────────────────
@@ -1042,7 +1480,7 @@ pub async fn cmd_start_bisect(
     good_sha: String,
 ) -> Result<BisectStatus, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || crate::git::bisect::start_bisect(&repo_path, &bad_sha, &good_sha)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, crate::git::bisect::start_bisect(&repo_path, &bad_sha, &good_sha))).await
 }
 
 #[tauri::command]
@@ -1051,7 +1489,7 @@ pub async fn cmd_bisect_good(
     repo_id: String,
 ) -> Result<BisectStatus, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || crate::git::bisect::bisect_good(&repo_path)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, crate::git::bisect::bisect_good(&repo_path))).await
 }
 
 #[tauri::command]
@@ -1060,7 +1498,7 @@ pub async fn cmd_bisect_bad(
     repo_id: String,
 ) -> Result<BisectStatus, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || crate::git::bisect::bisect_bad(&repo_path)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, crate::git::bisect::bisect_bad(&repo_path))).await
 }
 
 #[tauri::command]
@@ -1069,7 +1507,7 @@ pub async fn cmd_bisect_skip(
     repo_id: String,
 ) -> Result<BisectStatus, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || crate::git::bisect::bisect_skip(&repo_path)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, crate::git::bisect::bisect_skip(&repo_path))).await
 }
 
 /// `None` when no bisect session is running — lets the UI restore the banner after a restart.
@@ -1098,7 +1536,7 @@ pub async fn cmd_abort_bisect(
     repo_id: String,
 ) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || crate::git::bisect::abort_bisect(&repo_path)).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, crate::git::bisect::abort_bisect(&repo_path))).await
 }
 
 #[tauri::command]
@@ -1148,7 +1586,7 @@ pub async fn cmd_test_ai_connection(
         template: "conventional".to_string(),
     };
     let client = AIClient::new(&cfg, api_key);
-    client.complete("You are a test.", "Reply with OK.", 5).await?;
+    client.ping().await?;
     Ok(format!("Connected · {}", model))
 }
 
@@ -1187,15 +1625,60 @@ mod tests {
         assert!(line_selection(None, None, None).is_err());
     }
 
+    fn cmd_demo_operation() -> String {
+        fn name_of<F>(_: &F) -> String {
+            crate::activity::operation_name(std::any::type_name::<F>())
+        }
+        let path = String::new();
+        name_of(&move || path.len())
+    }
+
+    #[test]
+    fn operations_are_named_after_their_command() {
+        assert_eq!(cmd_demo_operation(), "demo_operation");
+    }
+
+    #[tokio::test]
+    async fn blocking_write_records_the_operation() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().to_string_lossy().to_string();
+        let r: Result<(), String> = blocking_write(write_lock(&p), || Err("boom".to_string())).await;
+        assert!(r.is_err());
+        let key = crate::repo_manager::path_key(&p);
+        let e = crate::activity::entries().into_iter().find(|e| e.repo_key == key).expect("recorded");
+        assert_eq!((e.kind.as_str(), e.success, e.output.as_str()), ("operation", false, "boom"));
+    }
+
+    #[test]
+    fn a_running_operation_makes_the_app_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_string_lossy().to_string();
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let lock = write_lock(&path);
+        let worker = std::thread::spawn(move || {
+            lock.run(|| {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })
+        });
+        started_rx.recv().unwrap();
+        assert!(any_repo_busy());
+        assert!(super::updates::refuse_install_while_busy().unwrap_err().contains("running"));
+        release_tx.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(!write_lock(&path).is_busy());
+    }
+
     #[test]
     fn write_lock_is_shared_per_repository() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().to_string_lossy().to_string();
         let a = write_lock(&p);
         let b = write_lock(&format!("{}{}", p, std::path::MAIN_SEPARATOR));
-        assert!(Arc::ptr_eq(&a, &b), "path variants share one lock");
+        assert!(Arc::ptr_eq(&a.lock, &b.lock), "path variants share one lock");
         let other = tempfile::tempdir().unwrap();
-        assert!(!Arc::ptr_eq(&a, &write_lock(&other.path().to_string_lossy())));
+        assert!(!Arc::ptr_eq(&a.lock, &write_lock(&other.path().to_string_lossy()).lock));
     }
 
     #[test]
@@ -1214,15 +1697,15 @@ mod tests {
             .map(|f| {
                 let p = p.clone();
                 let lock = write_lock(&p);
-                std::thread::spawn(move || {
-                    let _g = crate::util::lock(&lock);
-                    GitEngine::stage_file(&p, &f).unwrap();
-                })
+                std::thread::spawn(move || lock.run(|| GitEngine::stage_file(&p, &f).unwrap()))
             })
             .collect();
         for h in handles {
             h.join().unwrap();
         }
         assert_eq!(GitEngine::get_status(&p).unwrap().staged.len(), files.len(), "no staged file lost");
+        let (writes, finished) = write_lock(&p).last_write();
+        assert_eq!(writes, files.len() as u64);
+        assert!(finished.is_some() && !write_lock(&p).is_busy());
     }
 }

@@ -1,0 +1,93 @@
+// Agents panel state, live agent statuses (from the backend's `agent-status` events) and
+// starting agent sessions in new worktrees.
+import { createRoot, createEffect, createSignal } from 'solid-js';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { appSettings, setTerminalOpen } from './appStore';
+import { createSession, setActiveSession, terminalSessions, setTerminalPanelMode, terminalPanelMode, focusSession } from './terminalStore';
+import { reduceStatuses, splitArgs, type AgentState, type StatusMap, type StatusEvent } from '../utils/agentStatus';
+
+export const [agentsPanelOpen, setAgentsPanelOpen] = createSignal(false);
+
+const [statuses, setStatuses] = createSignal<StatusMap>({});
+export const agentStatuses = statuses;
+
+function dispatch(ev: StatusEvent): void {
+  setStatuses(m => reduceStatuses(m, ev));
+}
+
+/** Mirrors Rust `AgentCli`. */
+export interface AgentCli { id: string; name: string; program: string; path: string | null }
+
+export const CUSTOM_AGENT = 'custom';
+
+let listening = false;
+
+/** Subscribes to live statuses (once) and loads the current ones. */
+export async function startAgentStatusFeed(): Promise<void> {
+  if (listening) return;
+  listening = true;
+  try {
+    await listen<AgentState>('agent-status', (e) => dispatch({ type: 'update', state: e.payload }));
+    dispatch({ type: 'snapshot', states: await invoke<AgentState[]>('cmd_agent_statuses') });
+  } catch {
+    // Not running inside Tauri: no live status.
+  }
+}
+
+if (typeof window !== 'undefined') {
+  // Statuses of closed sessions are dropped.
+  createRoot(() => createEffect(() => {
+    const open = new Set(terminalSessions().map(s => s.id));
+    for (const id of Object.keys(statuses())) if (!open.has(id)) dispatch({ type: 'forget', terminal: id });
+  }));
+}
+
+export interface NewAgentSession {
+  repoId: string;
+  base: string;
+  branch: string;
+  /** Folder of the new worktree; empty = next to the repository. */
+  path: string;
+  agent: AgentCli | null;
+  /** Custom command when `agent` is null. */
+  customCommand: string;
+  customArgs: string;
+  setup: string[];
+}
+
+/** Creates the worktree, then starts the agent (after the setup commands) in a new session. */
+export async function startAgentSession(req: NewAgentSession): Promise<{ path: string; sessionId: string | null }> {
+  const program = req.agent ? (req.agent.path ?? req.agent.program) : req.customCommand.trim();
+  if (!program) throw new Error('Choose an agent or enter a command');
+  const args = req.agent ? [] : splitArgs(req.customArgs);
+  const path = await invoke<string>('cmd_create_agent_worktree', {
+    repoId: req.repoId, branch: req.branch.trim(), base: req.base, path: req.path.trim() || null,
+  });
+  const name = req.agent?.name ?? program.split(/[\\/]/).pop() ?? 'Agent';
+  setTerminalOpen(true);
+  if (terminalPanelMode() === 'minimized') setTerminalPanelMode('normal');
+  const sessionId = await createSession(req.repoId, {
+    cwd: path,
+    title: `${name} · ${req.branch.trim()}`,
+    agent: req.agent?.id ?? CUSTOM_AGENT,
+    startup: { setup: req.setup, program, args },
+  });
+  return { path, sessionId };
+}
+
+/** Shows a session in the terminal panel. */
+export function revealSession(repoId: string, sessionId: string): void {
+  setTerminalOpen(true);
+  if (terminalPanelMode() === 'minimized') setTerminalPanelMode('normal');
+  setActiveSession(repoId, sessionId);
+  queueMicrotask(() => focusSession(sessionId));
+}
+
+/** The agent preselected in the new session dialog. */
+export function preferredAgent(found: AgentCli[]): string {
+  const wanted = appSettings().agent_default;
+  if (wanted === CUSTOM_AGENT) return CUSTOM_AGENT;
+  const hit = found.find(a => a.id === wanted && a.path) ?? found.find(a => a.path);
+  return hit?.id ?? (appSettings().agent_custom_command.trim() ? CUSTOM_AGENT : found[0]?.id ?? CUSTOM_AGENT);
+}

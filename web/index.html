@@ -3,13 +3,30 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Gitsu is a free, open-source desktop Git client for Windows, macOS and Linux: commit graph, line-by-line staging, interactive rebase, conflict resolution." />
-    <meta name="theme-color" content="#f3eee6" />
+    <title>Gitsu — free, local-first desktop Git client</title>
+    <meta name="description" content="Gitsu 1.0 is a free, MIT-licensed desktop Git client for Windows, macOS and Linux: a commit graph you can walk with the keyboard, a three-way merge tool, interactive rebase, pull request review, terminal and agent sessions, and optional AI with your own provider. No account." />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="theme-color" content="#f3eee6" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#16130f" media="(prefers-color-scheme: dark)" />
+
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Gitsu" />
     <meta property="og:title" content="Gitsu — your Git history, drawn the way it actually is" />
-    <meta property="og:description" content="A free, MIT-licensed desktop Git client for Windows, macOS and Linux." />
-    <meta property="og:image" content="/shots/graph-dark.png" />
+    <meta property="og:description" content="A free, MIT-licensed, local-first desktop Git client for Windows, macOS and Linux. No account, no subscription." />
+    <meta property="og:image" content="/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Gitsu logo and wordmark next to a commit graph, with the line: your Git history, drawn the way it actually is." />
+    <meta name="twitter:card" content="summary_large_image" />
+
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>Gitsu — free desktop Git client</title>
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <script>
+      // Scroll-reveal hides sections until they enter the viewport; set before the first
+      // paint so nothing already on screen flashes, and never with reduced motion.
+      if (matchMedia("(prefers-reduced-motion: no-preference)").matches && "IntersectionObserver" in window)
+        document.documentElement.classList.add("motion");
+    </script>
   </head>
   <body>
     <div id="root"></div>

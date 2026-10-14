@@ -2,12 +2,13 @@ import { createSignal, createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
-import { activeModal, closeModal, openModal } from '../../stores/appStore';
-import { getActiveRepo, selectedCommitSha } from '../../stores/repoStore';
+import { activeModal, appSettings, closeModal, openModal } from '../../stores/appStore';
+import { commitDraft, getActiveRepo, selectedCommitSha, setCommitDraft } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 import { mergePreview } from '../../utils/mergePreview';
-import type { BranchInfo, CommitInfo, MergeResult } from '../../types';
+import { predictionNote, type ConflictPrediction } from '../../utils/conflictPrediction';
+import type { BranchInfo, CommitInfo, MergeResult, SquashResult } from '../../types';
 
 // Enough history for a preview in most repositories; beyond it the preview is simply omitted.
 const PREVIEW_COMMITS = 3000;
@@ -19,10 +20,12 @@ export interface ConflictModalProps {
 
 export function MergeModal() {
   const repo = () => getActiveRepo();
-  // Callers (graph context menu, drag & drop) may preselect the source branch.
-  const preset = () => (activeModal()?.props as { fromBranch?: string } | undefined)?.fromBranch;
+  // Callers (graph context menu, drag & drop, palette) may preselect the source branch and squash.
+  const presets = activeModal()?.props as { fromBranch?: string; squash?: boolean } | undefined;
+  const preset = () => presets?.fromBranch;
   const [fromBranch, setFromBranch] = createSignal('');
   const [message, setMessage] = createSignal('');
+  const [squash, setSquash] = createSignal(!!presets?.squash);
   const [loading, setLoading] = createSignal(false);
 
   const [branches] = createResource(() => repo()?.id, async (repoId) => {
@@ -55,6 +58,16 @@ export function MergeModal() {
     if (!b?.headSha || !from || !commits?.length) return null;
     return mergePreview(commits, b.headSha, from.target_sha);
   };
+  // In-memory merge of the chosen branch: are conflicts expected?
+  const [prediction] = createResource(
+    () => (repo() && fromBranch() && appSettings().conflict_prediction ? { id: repo()!.id, from: fromBranch() } : undefined),
+    ({ id, from }) => invoke<ConflictPrediction>('cmd_predict_conflicts', { repoId: id, target: from }).catch(() => null),
+  );
+  const predictionText = () => {
+    const p = prediction.latest;
+    return p && p.target === fromBranch() ? predictionNote(p, 'merge') : null;
+  };
+
   const previewText = () => {
     const p = preview();
     if (!p) return null;
@@ -63,11 +76,43 @@ export function MergeModal() {
     return p.fastForward ? `${n} to bring in · fast-forward (no merge commit)` : `${n} to bring in · creates a merge commit`;
   };
 
+  /** Stages the combined changes and prefills an empty commit draft with the prepared message. */
+  async function squashMerge(repoId: string, from: string) {
+    try {
+      const res = await invoke<SquashResult>('cmd_merge_squash', { repoId, fromBranch: from });
+      closeModal();
+      if (res.up_to_date) {
+        showToast(`${from} is already merged`, 'info');
+        return;
+      }
+      const [subject, ...rest] = res.message.trim().split('\n');
+      if (!commitDraft().subject.trim()) {
+        setCommitDraft(d => ({ ...d, type: '', scope: '', emoji: '', breaking: false, subject, body: rest.join('\n').trim() }));
+      }
+      if (res.conflicts.length) {
+        showToast(`Squash merge of ${from} has ${res.conflicts.length} conflicting file${res.conflicts.length === 1 ? '' : 's'}`, 'warn', 'Resolve them, then commit from the commit panel.');
+        openModal('conflicts');
+      } else {
+        showToast(`Staged ${res.commits} commit${res.commits === 1 ? '' : 's'} of ${from} as one change`, 'success', 'Review the message and commit from the commit panel.');
+      }
+    } catch (e) {
+      toastError(e, 'Squash merge failed');
+    }
+  }
+
   async function merge() {
     const r = repo();
     const from = fromBranch();
     if (!r || !from || loading()) return;
     setLoading(true);
+    if (squash()) {
+      try {
+        await exclusive(r.id, 'merge', () => squashMerge(r.id, from));
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
     try {
       await exclusive(r.id, 'merge', async () => {
         try {
@@ -103,7 +148,7 @@ export function MergeModal() {
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
           <button class="btn-primary" disabled={!fromBranch() || loading()} onClick={merge}>
-            {loading() ? 'Merging…' : 'Merge'}
+            {loading() ? 'Merging…' : squash() ? 'Squash and stage' : 'Merge'}
           </button>
         </>
       }
@@ -139,13 +184,20 @@ export function MergeModal() {
         <Show when={previewText()} fallback={<p class="modal-hint">Fast-forwards when possible; otherwise creates a merge commit.</p>}>
           {(t) => <p class="merge-preview" classList={{ 'is-noop': preview()?.incoming === 0 }} role="status">{t()}</p>}
         </Show>
+        <label class="form-checkbox" style="margin-top:12px">
+          <input type="checkbox" checked={squash()} onChange={e => setSquash(e.currentTarget.checked)} />
+          Squash: stage all its changes as one, then commit them yourself (no merge commit)
+        </label>
+        <Show when={predictionText()}>
+          {(t) => <p class="merge-predict" classList={{ bad: prediction.latest?.status === 'conflicts' }} role="status">{t()}</p>}
+        </Show>
         <label class="form-label" style="margin-top:12px">Commit message (optional)</label>
         <input
           class="form-input"
-          placeholder={fromBranch() ? `Merge branch '${fromBranch()}'` : 'Merge branch…'}
+          placeholder={squash() ? `Squash commit of '${fromBranch()}' — prepared in the commit panel` : fromBranch() ? `Merge branch '${fromBranch()}'` : 'Merge branch…'}
           value={message()}
-          disabled={preview()?.fastForward}
-          title={preview()?.fastForward ? 'A fast-forward creates no merge commit' : undefined}
+          disabled={preview()?.fastForward || squash()}
+          title={squash() ? 'The squash message is prepared in the commit panel' : preview()?.fastForward ? 'A fast-forward creates no merge commit' : undefined}
           onInput={e => setMessage(e.currentTarget.value)}
         />
       </div>

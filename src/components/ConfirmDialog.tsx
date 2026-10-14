@@ -18,10 +18,13 @@ export interface ConfirmOptions {
   confirmLabel?: string;
   cancelLabel?: string;
   dangerConfirm?: boolean;
+  /** A third button between Cancel and the confirm button (see `confirmChoice`). */
+  extraLabel?: string;
 }
 
 interface PendingConfirm extends ConfirmOptions {
   resolve: (value: boolean) => void;
+  onExtra?: () => void;
 }
 
 const [pending, setPending] = createSignal<PendingConfirm | null>(null);
@@ -39,6 +42,18 @@ export function confirm(opts: ConfirmOptions): Promise<boolean> {
   // Only one dialog at a time: a second request while one is open is treated as cancelled.
   if (pending()) return Promise.resolve(false);
   return new Promise<boolean>((resolve) => setPending({ ...opts, resolve }));
+}
+
+/** `confirm` with a third button (`extraLabel`): resolves which button was used. */
+export function confirmChoice(opts: ConfirmOptions & { extraLabel: string }): Promise<'confirm' | 'extra' | 'cancel'> {
+  if (!providerMounted || pending()) return confirm(opts).then(ok => (ok ? 'confirm' : 'cancel'));
+  return new Promise((resolve) => {
+    setPending({
+      ...opts,
+      resolve: (ok) => resolve(ok ? 'confirm' : 'cancel'),
+      onExtra: () => resolve('extra'),
+    });
+  });
 }
 
 let providerMounted = false;
@@ -104,6 +119,9 @@ export function ConfirmProvider(props: ParentProps) {
               </Show>
               <div class="confirm-actions">
                 <button class="btn-secondary confirm-cancel" onClick={() => settle(false)}>{p().cancelLabel ?? 'Cancel'}</button>
+                <Show when={p().extraLabel && p().onExtra}>
+                  <button class="btn-secondary confirm-extra" onClick={() => { const extra = p().onExtra; setPending(null); extra?.(); }}>{p().extraLabel}</button>
+                </Show>
                 <button
                   class="btn-primary confirm-ok"
                   classList={{ 'confirm-danger': !!p().dangerConfirm }}
@@ -137,6 +155,8 @@ export interface PromptOptions {
   confirmLabel?: string;
   /** Returns an error message to block submission, or null when the value is acceptable. */
   validate?: (value: string) => string | null;
+  /** A multi-line text area (commit messages): Enter adds a line, Ctrl / ⌘ + Enter submits. */
+  multiline?: boolean;
 }
 
 interface PendingPrompt extends PromptOptions {
@@ -181,7 +201,7 @@ function PromptHost() {
     <Show when={pendingPrompt()}>
       {(p) => {
         let card: HTMLDivElement | undefined;
-        let input: HTMLInputElement | undefined;
+        let input: HTMLInputElement | HTMLTextAreaElement | undefined;
         const titleId = createUniqueId();
         useDialogFocus(() => card, () => input);
         return (
@@ -190,13 +210,31 @@ function PromptHost() {
             <h3 class="confirm-title" id={titleId}>{p().title}</h3>
             <Show when={p().message}><p class="confirm-message">{p().message}</p></Show>
             <Show when={p().label}><label class="form-label" for={`${titleId}-input`}>{p().label}</label></Show>
+            <Show when={p().multiline}>
+              <textarea
+                id={`${titleId}-input`}
+                class="form-input mono prompt-input prompt-textarea"
+                value={value()}
+                rows={8}
+                placeholder={p().placeholder ?? ''}
+                aria-label={p().label ? undefined : p().title}
+                ref={(el) => { input = el; }}
+                onInput={(e) => { setValue(e.currentTarget.value); setError(null); }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); }
+                  else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); submit(); }
+                  else e.stopPropagation();
+                }}
+              />
+            </Show>
+            <Show when={!p().multiline}>
             <input
               id={`${titleId}-input`}
               class="form-input mono prompt-input"
               value={value()}
               placeholder={p().placeholder ?? ''}
               aria-label={p().label ? undefined : p().title}
-              ref={input}
+              ref={(el) => { input = el; }}
               onInput={(e) => { setValue(e.currentTarget.value); setError(null); }}
               onKeyDown={(e) => {
                 // Stop here so an underlying modal / global shortcut doesn't also react.
@@ -204,6 +242,7 @@ function PromptHost() {
                 else if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submit(); }
               }}
             />
+            </Show>
             <Show when={error()}><div class="prompt-error">{error()}</div></Show>
             <div class="confirm-actions">
               <button class="btn-secondary" onClick={() => close(null)}>Cancel</button>

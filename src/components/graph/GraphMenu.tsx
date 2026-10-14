@@ -55,15 +55,18 @@ export function MenuHeader(props: { kind: string; title: string; sub?: string })
   );
 }
 
-export function MenuItem(props: { label: string; hint?: string; onClick: () => void; disabled?: boolean; danger?: boolean }) {
+export function MenuItem(props: { label: string; hint?: string; onClick: () => void; disabled?: boolean; danger?: boolean; checked?: boolean; title?: string }) {
   return (
     <button
       class="gmenu-item"
-      classList={{ danger: props.danger }}
-      role="menuitem"
+      classList={{ danger: props.danger, checkable: props.checked !== undefined }}
+      role={props.checked === undefined ? 'menuitem' : 'menuitemcheckbox'}
+      aria-checked={props.checked}
       disabled={props.disabled}
+      title={props.title}
       onClick={() => props.onClick()}
     >
+      <Show when={props.checked !== undefined}><span class="gmenu-check" aria-hidden="true">{props.checked ? '✓' : ''}</span></Show>
       <span class="gmenu-label">{props.label}</span>
       <Show when={props.hint}><span class="gmenu-hint">{props.hint}</span></Show>
     </button>

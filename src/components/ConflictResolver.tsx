@@ -1,18 +1,26 @@
-import { createSignal, createEffect, createResource, For, Show, on } from 'solid-js';
+import { createSignal, createEffect, createMemo, createResource, For, Show, Suspense, lazy, on } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './modals/ModalFrame';
-import { activeModal, closeModal } from '../stores/appStore';
+import { activeModal, appSettings, closeModal } from '../stores/appStore';
+import { effectiveSettings } from '../stores/repoSettings';
 import { getActiveRepo } from '../stores/repoStore';
 import { showToast } from './Toast';
 import { confirm } from './ConfirmDialog';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { exclusive } from '../gitActions';
-import { abortCommand, canSkipStep, detectRepoState, opLabel, skipCurrentStep, type RepoOpState } from './RepoStateBanner';
-import type { ConflictDetails, ConflictFile } from '../types';
+import { abortCommand, canSkipStep, continuesWithSequencer, detectRepoState, opLabel, skipCurrentStep, type RepoOpState } from './RepoStateBanner';
+import type { ConflictDetails, ConflictFile, RebaseResult } from '../types';
+import { AIConflictAssist } from './ai/AIConflictAssist';
+import { openMergeTool } from '../externalTools';
+import type { MergeSnapshot, MergeToolControl } from './mergetool/MergeTool';
+import { isRegularFileMode } from '../utils/mergeTool';
 
-type Choice = 'ours' | 'theirs' | 'both' | 'manual';
+const MergeTool = lazy(() => import('./mergetool/MergeTool'));
+
+type Choice = 'merge' | 'ours' | 'theirs' | 'both' | 'manual';
 
 const CHOICES: { value: Choice; label: string; hint: string }[] = [
+  { value: 'merge',  label: 'Merge',  hint: 'Built-in 3-way merge: resolve each conflict, edit the result' },
   { value: 'ours',   label: 'Ours',   hint: 'Keep the current branch version' },
   { value: 'theirs', label: 'Theirs', hint: 'Take the incoming version' },
   { value: 'both',   label: 'Both',   hint: 'Ours followed by theirs' },
@@ -30,6 +38,7 @@ export function ConflictResolver() {
   const [manualText, setManualText] = createSignal<Record<string, string>>({});
   const [message, setMessage] = createSignal(fromBranch() ? `Merge branch '${fromBranch()}'` : '');
   const [busy, setBusy] = createSignal<string | null>(null);
+  const [skipHooks, setSkipHooks] = createSignal(effectiveSettings(repoId()).skip_hooks_by_default);
 
   const [conflicts, { refetch }] = createResource(repoId, async (id) => {
     try {
@@ -83,7 +92,28 @@ export function ConflictResolver() {
     return fromBranch() ?? '';
   };
 
-  const choiceFor = (path: string) => choices()[path];
+  // Text files on both sides open in the built-in merge tool; others keep whole-side choices.
+  const mergeable = (path: string) => {
+    const d = detailsFor(path)?.data;
+    return !!d && !d.lfs && !d.binary && !d.ours_missing && !d.theirs_missing
+      && isRegularFileMode(d.ours_mode) && isRegularFileMode(d.theirs_mode);
+  };
+  const choiceFor = (path: string): Choice | undefined => choices()[path] ?? (mergeable(path) ? 'merge' : undefined);
+  const choicesFor = (path: string) => {
+    const d = detailsFor(path)?.data;
+    if (d?.lfs) return CHOICES.filter(c => c.value === 'ours' || c.value === 'theirs');
+    return mergeable(path) ? CHOICES : CHOICES.filter(c => c.value !== 'merge');
+  };
+  const snapshots = new Map<string, MergeSnapshot>();
+  let mergeControl: { path: string; control: MergeToolControl } | null = null;
+  const applyInMergeTool = (path: string, ours: string, theirs: string, resolution: string): true | string =>
+    mergeControl?.path === path ? mergeControl.control.applySuggestion(ours, theirs, resolution) : 'The merge tool is still loading.';
+  // Stable per loaded file, so the merge tool is not rebuilt by unrelated updates.
+  const loadedSource = createMemo(() => {
+    const d = details();
+    return d?.data ? { path: d.path, data: d.data } : null;
+  });
+  const mergeSource = (path: string) => (loadedSource()?.path === path ? loadedSource() : null);
   const setChoice = (path: string, c: Choice) => setChoices(prev => ({ ...prev, [path]: c }));
   // Until edited, the manual editor shows the working-tree file with its conflict markers.
   const manualFor = (path: string) =>
@@ -98,7 +128,7 @@ export function ConflictResolver() {
     const file = active();
     if (!id || !file) return;
     const choice = choiceFor(file.path);
-    if (!choice) return;
+    if (!choice || choice === 'merge') return;
     if (choice === 'manual' && !manualReady(file.path)) return;
     const content = choice === 'manual' ? manualFor(file.path) : null;
     if (content !== null && /^(<{7}|={7}|>{7})/m.test(content)) {
@@ -131,14 +161,17 @@ export function ConflictResolver() {
     await markDone(file.path, () => invoke('cmd_mark_conflict_resolved', { repoId: id, path: file.path }));
   }
 
-  async function markDone(path: string, run: () => Promise<unknown>) {
+  async function markDone(path: string, run: () => Promise<unknown>): Promise<boolean> {
     const id = repoId();
-    if (!id) return;
+    if (!id) return false;
+    let ok = false;
     setBusy('resolve');
     try {
       await exclusive(id, 'conflict resolution', async () => {
         try {
           await run();
+          ok = true;
+          snapshots.delete(path);
           setResolved(prev => [...prev.filter(p => p !== path), path]);
         } catch (e) {
           toastError(e, `Could not resolve ${path}`);
@@ -148,6 +181,14 @@ export function ConflictResolver() {
     } finally {
       setBusy(null);
     }
+    return ok;
+  }
+
+  /** Output of the built-in merge tool, written and staged. */
+  function saveMerged(path: string, content: string): Promise<boolean> {
+    const id = repoId();
+    if (!id) return Promise.resolve(false);
+    return markDone(path, () => invoke('cmd_resolve_conflict', { repoId: id, path, strategy: 'manual', content }));
   }
 
   async function skip() {
@@ -175,17 +216,33 @@ export function ConflictResolver() {
         try {
           if (commitsResult()) {
             // Also concludes cherry-pick / revert (keeping the original author); null message = git's default.
-            const sha = await invoke<string>('cmd_complete_merge', { repoId: id, message: message().trim() || null });
+            const sha = await invoke<string>('cmd_complete_merge', {
+              repoId: id, message: message().trim() || null, skipHooks: skipHooks(),
+            });
             showToast(`${opLabel(opState())} completed`, 'success', typeof sha === 'string' ? sha.slice(0, 7) : undefined);
-          } else if (opState() === 'rebase') {
-            await invoke('cmd_continue_rebase', { repoId: id });
-            showToast('Rebase continued', 'success');
+          } else if (continuesWithSequencer(opState())) {
+            const res = await invoke<RebaseResult>('cmd_continue_rebase', { repoId: id });
+            if (!res.success) {
+              // Stopped again: on the next conflicts stay here; an edit stop goes to the banner.
+              showToast(`${opLabel(opState())} stopped again`, res.conflicts.length ? 'warn' : 'info', res.message);
+              if (res.conflicts.length) { setResolved([]); await refetch(); return; }
+            } else {
+              showToast(`${opLabel(opState())} completed`, 'success', res.message || undefined);
+            }
           } else {
             showToast('Conflicts resolved', 'success', 'Resolved files are staged — commit them from the staging panel.');
           }
           closeModal();
         } catch (e) {
-          toastError(e, opState() === 'rebase' ? 'Could not continue rebase' : `Could not complete ${opLabel(opState()).toLowerCase()}`);
+          // A cherry-pick / revert sequence that stopped on the next commit's conflicts.
+          const st = commitsResult() ? await detectRepoState(id).catch(() => null) : null;
+          if (st && st.kind !== 'none' && st.conflicts > 0) {
+            showToast(`${opLabel(opState())} stopped on the next commit`, 'warn', errorMessage(e));
+            setResolved([]);
+            await refetch();
+            return;
+          }
+          toastError(e, continuesWithSequencer(opState()) ? `Could not continue the ${opLabel(opState()).toLowerCase()}` : `Could not complete ${opLabel(opState()).toLowerCase()}`);
         }
       });
     } finally {
@@ -199,8 +256,8 @@ export function ConflictResolver() {
     if (!id || state === 'none') return;
     const ok = await confirm({
       title: `Abort ${opLabel(state).toLowerCase()}?`,
-      message: state === 'rebase'
-        ? 'The rebase will stop and the branch will be restored to where it was before the rebase.'
+      message: continuesWithSequencer(state)
+        ? `The ${opLabel(state).toLowerCase()} will stop and the branch will be restored to where it was before it started.`
         : `All conflict resolutions will be discarded and the branch restored to its state before the ${opLabel(state).toLowerCase()}.`,
       confirmLabel: 'Abort',
       dangerConfirm: true,
@@ -222,14 +279,14 @@ export function ConflictResolver() {
     }
   }
 
-  const finishLabel = () => opState() === 'rebase' ? 'Continue rebase' : commitsResult() ? `Commit ${opLabel(opState()).toLowerCase()}` : 'Done';
+  const finishLabel = () => continuesWithSequencer(opState()) ? (opState() === 'am' ? 'Continue applying patches' : 'Continue rebase') : commitsResult() ? `Commit ${opLabel(opState()).toLowerCase()}` : 'Done';
   const title = () => opState() === 'none' ? 'Resolve conflicts' : `Resolve ${opLabel(opState()).toLowerCase()} conflicts`;
 
   return (
     <ModalFrame
       title={title()}
       subtitle={fromBranch() ? `Merging ${fromBranch()} into ${getActiveRepo()?.branch ?? 'HEAD'}` : 'Pick a side or edit each conflicted file, then continue'}
-      width="1140px"
+      width="min(1500px, 96vw)"
       busy={busy() !== null}
       footer={
         <>
@@ -293,8 +350,8 @@ export function ConflictResolver() {
                 when={commitsResult()}
                 fallback={
                   <span>
-                    {opState() === 'rebase'
-                      ? 'No conflicts left. Continue the rebase to apply the remaining commits.'
+                    {continuesWithSequencer(opState())
+                      ? `No conflicts left. Continue the ${opLabel(opState()).toLowerCase()} to apply the remaining commits.`
                       : resolved().length ? 'All conflicts resolved.' : 'No conflicted files in this repository.'}
                   </span>
                 }
@@ -304,9 +361,14 @@ export function ConflictResolver() {
                   <textarea
                     class="form-input conflict-commit-msg"
                     placeholder="Commit message (leave empty for git's default)"
+                    spellcheck={appSettings().commit_spellcheck}
                     value={message()}
                     onInput={e => setMessage(e.currentTarget.value)}
                   />
+                  <label class="conflict-skip-hooks" title="Commit without running the pre-commit and commit-msg hooks (like git commit --no-verify)">
+                    <input type="checkbox" checked={skipHooks()} onChange={e => setSkipHooks(e.currentTarget.checked)} />
+                    Skip hooks
+                  </label>
                 </div>
               </Show>
             </div>
@@ -318,7 +380,7 @@ export function ConflictResolver() {
                 <div class="conflict-hunk-header">
                   <span class="conflict-hunk-label" title={file().path}>{file().path}</span>
                   <div class="conflict-chips">
-                    <For each={CHOICES}>
+                    <For each={choicesFor(file().path)}>
                       {(c) => (
                         <button
                           class="conflict-chip"
@@ -331,6 +393,16 @@ export function ConflictResolver() {
                       )}
                     </For>
                   </div>
+                  <Show when={!detailsFor(file().path)?.data?.lfs && choiceFor(file().path) !== 'merge'}>
+                    <button
+                      class="btn-secondary conflict-resolve-btn"
+                      disabled={busy() !== null}
+                      title="Resolve in the merge tool chosen in Settings › Tools; Gitsu offers to mark the file resolved when it closes"
+                      onClick={() => { const id = repoId(); if (id) void openMergeTool(id, file().path); }}
+                    >
+                      Merge tool
+                    </button>
+                  </Show>
                   <button
                     class="btn-secondary conflict-resolve-btn"
                     disabled={busy() !== null}
@@ -339,18 +411,54 @@ export function ConflictResolver() {
                   >
                     Mark resolved (keep file)
                   </button>
-                  <button
-                    class="btn-primary conflict-resolve-btn"
-                    disabled={!choiceFor(file().path) || busy() !== null || (choiceFor(file().path) === 'manual' && !manualReady(file().path))}
-                    onClick={resolveActive}
-                  >
-                    {busy() === 'resolve' ? 'Saving…' : 'Mark resolved'}
-                  </button>
+                  <Show when={choiceFor(file().path) !== 'merge'}>
+                    <button
+                      class="btn-primary conflict-resolve-btn"
+                      disabled={!choiceFor(file().path) || busy() !== null || (choiceFor(file().path) === 'manual' && !manualReady(file().path))}
+                      onClick={resolveActive}
+                    >
+                      {busy() === 'resolve' ? 'Saving…' : 'Mark resolved'}
+                    </button>
+                  </Show>
                 </div>
+                <Show when={detailsFor(file().path)?.data?.lfs}>
+                  <div class="dv-notice" role="note">Git LFS file: keep one whole side; its content is checked out once resolved.</div>
+                </Show>
                 <Show when={detailsFor(file().path)?.error}>
                   {(err) => <div class="conflict-details-error" role="alert">{err()}</div>}
                 </Show>
+                <Show when={repoId() && detailsFor(file().path)?.data && !detailsFor(file().path)?.data?.lfs}>
+                  <AIConflictAssist
+                    repoId={repoId()!}
+                    path={file().path}
+                    text={() => manualFor(file().path)}
+                    onAccept={(t) => { setManualText(prev => ({ ...prev, [file().path]: t })); setChoice(file().path, 'manual'); }}
+                    apply={choiceFor(file().path) === 'merge' ? (h, r) => applyInMergeTool(file().path, h.ours, h.theirs, r) : undefined}
+                  />
+                </Show>
 
+                <Show when={choiceFor(file().path) === 'merge' ? mergeSource(file().path) : null} keyed>
+                  {({ path, data }) => (
+                    <Suspense fallback={<div class="conflict-empty"><span class="spinner" /> Loading the merge tool…</div>}>
+                      <MergeTool
+                        repoId={repoId()!}
+                        path={path}
+                        sources={{ base: data.base ?? '', ours: data.ours, theirs: data.theirs }}
+                        workingText={data.current}
+                        labels={{ a: oursLabel(), b: theirsLabel() }}
+                        busy={busy() !== null}
+                        snapshot={snapshots.get(path)}
+                        onSnapshot={(s) => { if (s) snapshots.set(path, s); else snapshots.delete(path); }}
+                        onSave={(content) => saveMerged(path, content)}
+                        onControl={(c) => {
+                          if (c) mergeControl = { path, control: c };
+                          else if (mergeControl?.path === path) mergeControl = null;
+                        }}
+                      />
+                    </Suspense>
+                  )}
+                </Show>
+                <Show when={choiceFor(file().path) !== 'merge'}>
                 <Show
                   when={choiceFor(file().path) === 'manual'}
                   fallback={
@@ -381,6 +489,7 @@ export function ConflictResolver() {
                     }}
                   />
                   </Show>
+                </Show>
                 </Show>
               </div>
             )}

@@ -1,4 +1,12 @@
 import { createResource, createSignal, For, Show } from 'solid-js';
+import { GitConfigEditor } from './GitConfigEditor';
+import { SigningSettings } from './SigningSettings';
+import { SyncSettings } from './SyncSettings';
+import { HostingHostsSettings } from './HostingHostsSettings';
+import { UiPreferences } from './UiPreferences';
+import { sendNotification } from '../utils/notifications';
+import { setBackgroundNotifications } from '../actions/settingsActions';
+import { checkForUpdates } from '../stores/updateStore';
 import { getVersion } from '@tauri-apps/api/app';
 import { ModalFrame } from './modals/ModalFrame';
 import { closeModal, openModal, activeModal, appSettings, updateAppSettings, resetAppSettings } from '../stores/appStore';
@@ -9,15 +17,29 @@ import type { AppSettings } from '../stores/appStore';
 import { ProviderSettings } from './ProviderSettings';
 import { GitProfileManager } from './GitProfileManager';
 import { getActiveRepo } from '../stores/repoStore';
-import { shortcutRows } from '../shortcuts';
+import { ShortcutSettings } from './ShortcutSettings';
+import { EditorSettings } from './EditorSettings';
+import { ToolsSettings } from './ToolsSettings';
+import { GraphSettings } from './GraphSettings';
+import { TerminalSettings } from './TerminalSettings';
+import { AgentSettings } from './AgentSettings';
+import { SubmoduleGlobalSettings } from './repoTools/SubmoduleDialogs';
 import { validateRefName } from '../utils/refNames';
 
-type Tab = 'appearance' | 'general' | 'git' | 'ai' | 'accounts' | 'shortcuts' | 'about';
+type Tab = 'appearance' | 'editor' | 'graph' | 'terminal' | 'agents' | 'general' | 'git' | 'gitconfig' | 'signing' | 'tools' | 'ssh' | 'ai' | 'accounts' | 'shortcuts' | 'about';
 
 const TABS: { id: Tab; label: string }[] = [
   { id: 'appearance', label: 'Appearance' },
+  { id: 'editor',     label: 'Editor' },
+  { id: 'graph',      label: 'Graph' },
+  { id: 'terminal',   label: 'Terminal' },
+  { id: 'agents',     label: 'Agents' },
   { id: 'general',    label: 'General' },
   { id: 'git',        label: 'Git' },
+  { id: 'gitconfig',  label: 'Git config' },
+  { id: 'signing',    label: 'Signing' },
+  { id: 'tools',      label: 'Tools' },
+  { id: 'ssh',        label: 'SSH' },
   { id: 'ai',         label: 'AI' },
   { id: 'accounts',   label: 'Accounts' },
   { id: 'shortcuts',  label: 'Shortcuts' },
@@ -59,10 +81,34 @@ export function SettingsPanel() {
 
   const branchError = () => validateRefName(s().default_branch || '', 'branch');
 
+  const [checking, setChecking] = createSignal(false);
+  const [checkResult, setCheckResult] = createSignal<string | null>(null);
+  async function checkNow() {
+    setChecking(true);
+    setCheckResult(null);
+    try {
+      const found = await checkForUpdates(true);
+      setCheckResult(found ? `Gitsu ${found.version} is available (see the bar at the bottom of the window).` : 'Gitsu is up to date.');
+    } catch (e) {
+      setCheckResult(null);
+      toastError(e, 'Could not check for updates');
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  async function testNotification() {
+    try {
+      await sendNotification('Gitsu notifications work', 'Long operations that end while Gitsu is in the background are reported like this.');
+    } catch (e) {
+      toastError(e, 'Could not show a notification');
+    }
+  }
+
   async function resetAll() {
     const ok = await confirm({
       title: 'Reset all settings?',
-      message: 'Theme, density, identity, auto-fetch, terminal and confirmation preferences go back to their defaults. Accounts, AI keys and Git profiles are kept.',
+      message: 'Theme, density, editor, interface preferences, identity, auto-fetch, terminal, tab grouping, key bindings and confirmation preferences go back to their defaults. Accounts, AI keys and Git profiles are kept.',
       confirmLabel: 'Reset settings',
       dangerConfirm: true,
     });
@@ -139,7 +185,29 @@ export function SettingsPanel() {
                   )}
                 </For>
               </div>
+
+              <UiPreferences />
             </div>
+          </Show>
+
+          <Show when={activeTab() === 'editor'}>
+            <EditorSettings />
+          </Show>
+
+          <Show when={activeTab() === 'tools'}>
+            <ToolsSettings />
+          </Show>
+
+          <Show when={activeTab() === 'graph'}>
+            <GraphSettings />
+          </Show>
+
+          <Show when={activeTab() === 'terminal'}>
+            <TerminalSettings />
+          </Show>
+
+          <Show when={activeTab() === 'agents'}>
+            <AgentSettings />
           </Show>
 
           <Show when={activeTab() === 'general'}>
@@ -166,6 +234,8 @@ export function SettingsPanel() {
                 <p class="settings-hint error">{fetchError()}</p>
               </Show>
 
+              <SyncSettings />
+
               <label class="form-checkbox" style="margin-top:12px">
                 <input
                   type="checkbox"
@@ -173,6 +243,29 @@ export function SettingsPanel() {
                   onChange={e => updateAppSettings({ confirm_destructive_ops: e.currentTarget.checked })}
                 />
                 Ask for confirmation before destructive operations (delete branch/tag, drop stash…)
+              </label>
+
+              <label class="form-checkbox" style="margin-top:12px">
+                <input
+                  type="checkbox"
+                  checked={s().notify_background_ops}
+                  onChange={e => void setBackgroundNotifications(e.currentTarget.checked)}
+                />
+                Desktop notifications when a long operation ends in the background
+              </label>
+              <p class="settings-hint">
+                Fetch, pull, push, clone, rebase and Git LFS operations that take more than 2 seconds and end while Gitsu is not the active window.
+                If nothing appears, allow notifications for Gitsu in the system settings.{' '}
+                <button class="link-btn" type="button" onClick={() => void testNotification()}>Send a test notification</button>
+              </p>
+
+              <label class="form-checkbox" style="margin-top:12px">
+                <input
+                  type="checkbox"
+                  checked={s().group_worktree_tabs}
+                  onChange={e => updateAppSettings({ group_worktree_tabs: e.currentTarget.checked })}
+                />
+                Group worktree tabs (keep worktrees of the same repository next to each other)
               </label>
 
               <label class="form-label" style="margin-top:16px" for="settings-shell">Terminal shell</label>
@@ -218,14 +311,102 @@ export function SettingsPanel() {
               }>
                 <p class="settings-hint error">{branchError()}</p>
               </Show>
+              <p class="settings-hint" style="margin-top:12px">Commit and tag signing: Settings › Signing.</p>
               <label class="form-checkbox" style="margin-top:12px">
                 <input
                   type="checkbox"
-                  checked={s().gpg_sign_commits}
-                  onChange={e => updateAppSettings({ gpg_sign_commits: e.currentTarget.checked })}
+                  checked={s().skip_hooks_by_default}
+                  onChange={e => updateAppSettings({ skip_hooks_by_default: e.currentTarget.checked })}
                 />
-                Sign commits with GPG
+                Skip the pre-commit, commit-msg and pre-merge-commit hooks by default (--no-verify)
               </label>
+              <label class="form-checkbox" style="margin-top:12px">
+                <input
+                  type="checkbox"
+                  checked={s().strip_comment_lines}
+                  onChange={e => updateAppSettings({ strip_comment_lines: e.currentTarget.checked })}
+                />
+                Strip comment lines from commit messages when the repository has a commit template
+              </label>
+              <p class="settings-hint">Gitsu runs the repository's hooks (pre-commit, commit-msg, pre-push…) like the Git CLI, which needs Git 2.36 or later. This only sets the initial state of the composer's "Skip hooks" option; pushes always run pre-push.</p>
+              <label class="form-checkbox" style="margin-top:16px">
+                <input
+                  type="checkbox"
+                  checked={s().conflict_prediction}
+                  onChange={e => updateAppSettings({ conflict_prediction: e.currentTarget.checked })}
+                />
+                Predict conflicts with the upstream and target branches
+              </label>
+              <label class="form-label" for="settings-conflict-targets" style="margin-top:8px">Target branches</label>
+              <input
+                id="settings-conflict-targets"
+                class="form-input mono"
+                placeholder="Default branch of the remote (main, master or develop)"
+                disabled={!s().conflict_prediction}
+                value={s().conflict_prediction_targets}
+                onChange={e => updateAppSettings({ conflict_prediction_targets: e.currentTarget.value })}
+              />
+              <p class="settings-hint">Comma-separated, e.g. "main, develop" (the remote branch is used when it exists). The check merges in memory, without touching your files, and shows a warning in the status bar when the current branch would conflict.</p>
+            </div>
+            <SubmoduleGlobalSettings />
+          </Show>
+
+          <Show when={activeTab() === 'gitconfig'}>
+            <GitConfigEditor />
+          </Show>
+
+          <Show when={activeTab() === 'signing'}>
+            <SigningSettings />
+          </Show>
+
+          <Show when={activeTab() === 'ssh'}>
+            <div class="settings-section modal-form" style="padding-top:8px">
+              <label class="form-label" for="settings-ssh-key">SSH private key</label>
+              <input
+                id="settings-ssh-key"
+                class="form-input mono"
+                placeholder="Optional, e.g. ~/.ssh/id_work"
+                value={s().ssh_private_key}
+                onInput={e => updateAppSettings({ ssh_private_key: e.currentTarget.value })}
+              />
+              <p class="settings-hint">
+                Tried first for SSH remotes, before the agent and <code>~/.ssh/id_ed25519</code>, <code>id_ecdsa</code>, <code>id_rsa</code>.
+                <Show when={s().ssh_private_key.trim()}>{' '}Public key: <code>{s().ssh_private_key.trim()}.pub</code> (when present).</Show>
+                {' '}Encrypted keys ask for their passphrase, kept in memory until Gitsu quits.
+              </p>
+              <label class="form-checkbox" style="margin-top:12px">
+                <input
+                  type="checkbox"
+                  checked={s().use_ssh_agent}
+                  onChange={e => updateAppSettings({ use_ssh_agent: e.currentTarget.checked })}
+                />
+                Use the local SSH agent (OpenSSH agent, Pageant, ssh-agent)
+              </label>
+              <label class="form-checkbox" style="margin-top:12px">
+                <input
+                  type="checkbox"
+                  checked={s().use_credential_helper}
+                  onChange={e => updateAppSettings({ use_credential_helper: e.currentTarget.checked })}
+                />
+                Use the Git credential helper for HTTPS remotes
+              </label>
+              <label class="form-checkbox" style="margin-top:12px">
+                <input
+                  type="checkbox"
+                  checked={s().use_integrated_auth}
+                  onChange={e => updateAppSettings({ use_integrated_auth: e.currentTarget.checked })}
+                />
+                Use Windows integrated authentication (NTLM/Kerberos)
+              </label>
+              <p class="settings-hint">
+                Signs in to HTTPS servers that ask for it with your Windows account, as on a corporate network. Off by default:
+                any server you fetch from could request it.
+              </p>
+              <p class="settings-hint">
+                When automatic authentication fails, fetch, pull, push and clone started by you ask for a username and password or token;
+                "Remember" stores them through the credential helper. Unknown SSH hosts and untrusted certificates are shown for confirmation.
+                Auto-fetch never asks. Worktree, submodule and Git LFS commands run by the Git CLI cannot prompt.
+              </p>
             </div>
           </Show>
 
@@ -244,6 +425,8 @@ export function SettingsPanel() {
           <Show when={activeTab() === 'accounts'}>
             <div class="settings-accounts">
               <ProviderSettings />
+              <div class="settings-divider" />
+              <HostingHostsSettings />
               <Show when={getActiveRepo()?.id} keyed fallback={<p class="settings-hint">Open a repository to apply a Git profile to it.</p>}>
                 {(id) => (
                   <>
@@ -256,16 +439,7 @@ export function SettingsPanel() {
           </Show>
 
           <Show when={activeTab() === 'shortcuts'}>
-            <div class="shortcuts-grid" style="padding-top:8px">
-              <For each={[...shortcutRows(), { action: 'Close dialog / panel', kbd: 'Esc' }]}>
-                {(item) => (
-                  <div class="shortcut-row">
-                    <span class="shortcut-action">{item.action}</span>
-                    <kbd class="shortcut-kbd">{item.kbd}</kbd>
-                  </div>
-                )}
-              </For>
-            </div>
+            <ShortcutSettings />
           </Show>
 
           <Show when={activeTab() === 'about'}>
@@ -273,6 +447,16 @@ export function SettingsPanel() {
               <h3 class="settings-section-title">Gitsu</h3>
               <p class="settings-hint">Version <code>{version() ?? '—'}</code></p>
               <p class="settings-hint">A fast, AI-augmented Git client built with Tauri and SolidJS.</p>
+              <div class="lc-row" style="margin-top:8px">
+                <button class="btn-secondary" onClick={() => openModal('whats-new')}>What's new</button>
+                <button class="btn-secondary" disabled={checking()} onClick={() => void checkNow()}>{checking() ? 'Checking…' : 'Check for updates'}</button>
+              </div>
+              <Show when={checkResult()}><p class="settings-hint">{checkResult()}</p></Show>
+              <label class="form-checkbox" style="margin-top:12px">
+                <input type="checkbox" checked={s().check_for_updates} onChange={e => updateAppSettings({ check_for_updates: e.currentTarget.checked })} />
+                Check for updates automatically (shortly after startup, then every 6 hours)
+              </label>
+              <p class="settings-hint">Gitsu asks GitHub for its latest release. Builds signed for updates download, verify and install it; others link to the release page.</p>
             </div>
           </Show>
 

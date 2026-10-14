@@ -1,10 +1,11 @@
 import { For, Show, createSignal } from 'solid-js';
 import { openModal } from '../stores/appStore';
+import { setManagementOpen } from '../stores/repoLibrary';
 import { loadRecentRepos, openRepo } from '../stores/repoStore';
 import { toastError } from '../utils/errorHandler';
 import { middleTruncatePath } from '../utils/shellUtils';
 import { shortcutHint } from '../shortcuts';
-import { Icon } from '../icons';
+import { Icon, GitsuMark } from '../icons';
 
 const MAX_RECENT = 6;
 
@@ -26,6 +27,7 @@ export function WelcomeScreen() {
   }
 
   const tips = () => [
+    { keys: shortcutHint('palette'), text: 'Command palette' },
     { keys: shortcutHint('openRepo'), text: 'Open a repository' },
     { keys: shortcutHint('search'), text: 'Search history' },
     { keys: `${shortcutHint('fetch')} · ${shortcutHint('pull')} · ${shortcutHint('push')}`, text: 'Fetch · pull · push' },
@@ -37,6 +39,7 @@ export function WelcomeScreen() {
     <div class="welcome">
       <div class="welcome-inner">
         <header class="welcome-head">
+          <span class="welcome-mark" aria-hidden="true"><GitsuMark size={44} /></span>
           <h1 class="welcome-title">Welcome to Gitsu</h1>
           <p class="welcome-sub">Open a repository to see its history, branches and working tree.</p>
         </header>
@@ -54,6 +57,20 @@ export function WelcomeScreen() {
             <span class="welcome-action-text">
               <span class="welcome-action-title">Clone repository…</span>
               <span class="welcome-action-sub">From GitHub, GitLab, Bitbucket or any URL</span>
+            </span>
+          </button>
+          <button class="welcome-action" onClick={() => openModal('init-repo')}>
+            <span class="welcome-action-icon" aria-hidden="true">{Icon.plus(18)}</span>
+            <span class="welcome-action-text">
+              <span class="welcome-action-title">New repository…</span>
+              <span class="welcome-action-sub">.gitignore, license, README, optional GitHub or GitLab remote</span>
+            </span>
+          </button>
+          <button class="welcome-action" onClick={() => setManagementOpen(true)}>
+            <span class="welcome-action-icon" aria-hidden="true">{Icon.worktree(18)}</span>
+            <span class="welcome-action-text">
+              <span class="welcome-action-title">Manage repositories…</span>
+              <span class="welcome-action-sub">Favorites, project folders, workspaces, fetch or pull all</span>
             </span>
           </button>
         </div>

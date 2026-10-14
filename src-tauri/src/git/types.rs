@@ -46,6 +46,25 @@ pub struct StatusInfo {
     /// Paths with unresolved merge conflicts (never listed in staged/unstaged).
     #[serde(default)]
     pub conflicted: Vec<String>,
+    /// The listed paths stored through Git LFS.
+    #[serde(default)]
+    pub lfs: Vec<String>,
+    /// Executable-bit changes (100644 ↔ 100755) of the listed files, per side.
+    #[serde(default)]
+    pub mode_changes: Vec<ModeChange>,
+    /// Windows with `core.fileMode` on and mode changes listed: likely spurious ones.
+    #[serde(default)]
+    pub filemode_warning: bool,
+}
+
+/// A file whose executable bit differs between HEAD and the index (`staged`) or between the
+/// index and the working tree.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModeChange {
+    pub path: String,
+    pub staged: bool,
+    pub old_mode: u32,
+    pub new_mode: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,6 +91,23 @@ pub struct ConflictDetails {
     /// What the "theirs" side is (during a rebase: the commit being replayed).
     #[serde(default)]
     pub theirs_label: String,
+    /// Git LFS file: only Ours / Theirs make sense.
+    #[serde(default)]
+    pub lfs: bool,
+    /// A side is binary or not UTF-8: the built-in merge tool cannot edit it.
+    #[serde(default)]
+    pub binary: bool,
+    /// That side deleted the file (modify/delete conflict).
+    #[serde(default)]
+    pub ours_missing: bool,
+    #[serde(default)]
+    pub theirs_missing: bool,
+    /// Git file modes of the sides (0o100644, 0o100755, 0o120000 symlink, 0o160000 submodule;
+    /// 0 when absent): the merge tool only edits regular files.
+    #[serde(default)]
+    pub ours_mode: u32,
+    #[serde(default)]
+    pub theirs_mode: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,6 +116,15 @@ pub enum ConflictStrategy {
     Theirs,
     Both,
     Manual(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SquashResult {
+    /// Prepared commit message (also in SQUASH_MSG); empty when already up to date.
+    pub message: String,
+    pub commits: usize,
+    pub conflicts: Vec<String>,
+    pub up_to_date: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -125,6 +170,9 @@ pub struct HunkJson {
     /// The file diff exceeded the display limit; later lines (and hunks) are omitted.
     #[serde(default)]
     pub truncated: bool,
+    /// Git LFS file: pointer details instead of lines (`binary` is also set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lfs: Option<crate::git::lfs::LfsChange>,
 }
 
 #[allow(dead_code)]
@@ -209,28 +257,6 @@ pub struct StashInfo {
     pub parent_sha: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct RepoInfo {
-    pub path: String,
-    pub name: String,
-    pub branch: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LayoutNode {
-    pub sha: String,
-    pub x: f32,
-    pub y: f32,
-    pub parents: Vec<String>,
-    pub color_index: usize,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct CommitGraph {
-    pub commits: Vec<CommitInfo>,
-    pub layout: Vec<LayoutNode>,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum GitError {
     #[error("{0}")]
@@ -270,6 +296,10 @@ pub struct RebaseCommitPlan {
     pub author: String,
     pub action: RebaseAction,
     pub order: usize,
+    /// Final message of the commit this line starts, including the commits squashed or
+    /// fixed up into it. None keeps the original (or, for reword, `message` as the subject).
+    #[serde(default)]
+    pub new_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +314,37 @@ pub struct RebasePlan {
     /// Branch checked out when the plan was prepared (None when detached).
     #[serde(default)]
     pub head_ref: Option<String>,
+}
+
+/// How a rebase plan is run by the Git CLI sequencer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RebaseRunOptions {
+    /// Stash local changes first and restore them at the end (`--autostash`).
+    pub autostash: bool,
+    /// Recreate merge commits (`--rebase-merges`) instead of linearizing them.
+    pub rebase_merges: bool,
+    /// Sign the rewritten commits (Gitsu's signing setting); `commit.gpgsign` applies anyway.
+    pub sign: bool,
+    /// `--no-verify`: no `pre-rebase` hook, and no `commit-msg` hook for reworded messages.
+    pub skip_hooks: bool,
+}
+
+impl Default for RebaseRunOptions {
+    fn default() -> Self {
+        RebaseRunOptions { autostash: true, rebase_merges: false, sign: false, skip_hooks: false }
+    }
+}
+
+/// Where a paused rebase (or `git am`) stands, for the operation banner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RebaseProgress {
+    /// "conflicts", "edit" (stopped to amend or split a commit) or "stopped" (any other stop).
+    pub kind: String,
+    /// "<short sha> <subject>" of the commit the step applies, when known.
+    pub commit: Option<String>,
+    pub step: Option<usize>,
+    pub total: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

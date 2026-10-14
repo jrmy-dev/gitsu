@@ -13,11 +13,17 @@ export function errorMessage(e: unknown, fallback = 'Operation failed'): string 
   return e == null ? fallback : String(e);
 }
 
-/** Shows an error toast with the real backend message. */
+/**
+ * Shows an error toast with the real backend message. Lines after the first (e.g. a failed
+ * hook's output) go in the toast's expandable details.
+ */
 export function toastError(e: unknown, title?: string) {
   const msg = errorMessage(e);
-  if (title) showToast(title, 'error', msg);
-  else showToast(msg, 'error');
+  const nl = msg.indexOf('\n');
+  const head = nl < 0 ? msg : msg.slice(0, nl).trim();
+  const detail = nl < 0 ? undefined : msg.slice(nl + 1).trim() || undefined;
+  if (title) showToast(title, 'error', head, detail);
+  else showToast(head, 'error', undefined, detail);
 }
 
 export async function withErrorHandling<T>(

@@ -1,11 +1,16 @@
 import { Show, createResource, createSignal, onCleanup } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { getVersion } from '@tauri-apps/api/app';
 import { getActiveRepo, bisect, repoVersion } from '../stores/repoStore';
-import { recentAction, terminalOpen, setTerminalOpen } from '../stores/appStore';
+import { recentAction, terminalOpen, setTerminalOpen, openModal } from '../stores/appStore';
 import { formatRelativeSecs, repoStateLabel } from '../utils/shellUtils';
 import { shortcutHint } from '../shortcuts';
 import { busyOp, runPull, runPush } from '../gitActions';
+import { TaskIndicator } from './TaskIndicator';
+import { DEFAULT_ZOOM, resetZoom, zoom } from '../stores/zoomStore';
+import { activityOpen, setActivityOpen } from '../stores/activityStore';
+import { ConflictPredictionIndicator } from './ConflictPredictionIndicator';
 
 export function StatusBar(): JSX.Element {
   const repo   = () => getActiveRepo();
@@ -47,6 +52,7 @@ export function StatusBar(): JSX.Element {
   };
   const conflicted = () => repo()?.conflicted_count ?? 0;
   const syncBusy = () => busyOp() !== null;
+  const [version] = createResource(() => getVersion().catch(() => null));
 
   return (
     <div class="statusbar">
@@ -90,11 +96,14 @@ export function StatusBar(): JSX.Element {
                 </>
               )}
             </Show>
+            <ConflictPredictionIndicator />
           </>
         )}
       </Show>
 
       <div class="sb-spacer" />
+
+      <TaskIndicator />
 
       <Show when={recentAction()}>
         <span class="sb-toast">
@@ -115,6 +124,22 @@ export function StatusBar(): JSX.Element {
         </span>
       </Show>
 
+      <Show when={zoom() !== DEFAULT_ZOOM}>
+        <button
+          class="sb-terminal-toggle sb-zoom"
+          onClick={resetZoom}
+          title={`Zoom ${zoom()}% — click to reset (${shortcutHint('zoomReset')})`}
+          aria-label={`Zoom ${zoom()} percent, reset to 100`}
+        >{zoom()}%</button>
+      </Show>
+      <button
+        class="sb-terminal-toggle"
+        classList={{ active: activityOpen() }}
+        onClick={() => setActivityOpen(v => !v)}
+        title={`Activity log: operations, Git commands and hooks${shortcutHint('activityLog') ? ` (${shortcutHint('activityLog')})` : ''}`}
+      >
+        Activity
+      </button>
       <button
         class="sb-terminal-toggle"
         classList={{ active: terminalOpen() }}
@@ -127,6 +152,16 @@ export function StatusBar(): JSX.Element {
         </svg>
         Terminal
       </button>
+      <Show when={version()}>
+        {(v) => (
+          <button
+            class="sb-version"
+            onClick={() => openModal('whats-new')}
+            title={`Gitsu ${v()} — what's new`}
+            aria-label={`Gitsu version ${v()}, show what's new`}
+          >v{v()}</button>
+        )}
+      </Show>
     </div>
   );
 }

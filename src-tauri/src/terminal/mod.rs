@@ -7,6 +7,9 @@ use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use tauri::Emitter;
 
+pub mod external;
+pub mod shell;
+
 /// Open terminals are real processes: cap them so a buggy or hostile caller cannot fork-bomb.
 const MAX_SESSIONS: usize = 16;
 /// Pending input chunks per session. Bounded so a shell that stops reading cannot grow memory
@@ -52,7 +55,7 @@ pub struct TerminalManager {
     sessions: Sessions,
 }
 
-fn find_on_path(exe: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(exe: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
         .map(|dir| dir.join(exe))
@@ -61,7 +64,7 @@ fn find_on_path(exe: &str) -> Option<PathBuf> {
 
 /// Shell for new sessions: the user setting if given, otherwise pwsh → Windows PowerShell →
 /// %COMSPEC% on Windows, `$SHELL` → bash elsewhere.
-fn default_shell() -> String {
+pub(crate) fn default_shell() -> String {
     #[cfg(windows)]
     {
         if let Some(p) = find_on_path("pwsh.exe") {
@@ -85,6 +88,36 @@ fn default_shell() -> String {
             .or_else(|| find_on_path("bash").map(|p| p.to_string_lossy().into_owned()))
             .unwrap_or_else(|| "/bin/sh".to_string())
     }
+}
+
+/// The folder a new terminal starts in: the repository itself unless `requested` names one of
+/// its worktrees (`worktrees`: their paths). Anything else is refused, so the UI cannot open a
+/// shell in an arbitrary folder through a repository id.
+pub fn resolve_cwd(repo_path: &str, requested: Option<&str>, worktrees: &[String]) -> Result<String, String> {
+    let Some(requested) = requested.map(str::trim).filter(|r| !r.is_empty()) else {
+        return Ok(repo_path.to_string());
+    };
+    let key = crate::repo_manager::path_key(requested);
+    if key == crate::repo_manager::path_key(repo_path) {
+        return Ok(repo_path.to_string());
+    }
+    worktrees
+        .iter()
+        .find(|w| crate::repo_manager::path_key(w) == key)
+        .cloned()
+        .ok_or_else(|| format!("Not a worktree of this repository: {}", requested))
+}
+
+/// The shell process of a session. `NoDefaultCurrentDirectoryInExePath` stops cmd.exe (and
+/// programs it starts) from running a `claude.cmd` / `pnpm.cmd` found in the working folder
+/// before PATH: the folder is a checkout whose files the user may not have written.
+fn shell_command(shell: &str, cwd: &str, id: &str) -> CommandBuilder {
+    let mut cmd = CommandBuilder::new(shell);
+    cmd.cwd(cwd);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("GITSU_TERMINAL", id);
+    cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+    cmd
 }
 
 /// Session id proposed by the frontend (so it can subscribe to events before the shell starts):
@@ -133,10 +166,14 @@ impl TerminalManager {
 
     /// Fails when `id` is taken or too many terminals are open.
     fn check_can_add(sessions: &HashMap<String, Arc<TerminalSession>>, id: &str) -> Result<(), String> {
-        if sessions.contains_key(id) {
+        Self::check_limit(sessions.len(), sessions.contains_key(id))
+    }
+
+    fn check_limit(open: usize, id_taken: bool) -> Result<(), String> {
+        if id_taken {
             return Err("Terminal session id already in use".to_string());
         }
-        if sessions.len() >= MAX_SESSIONS {
+        if open >= MAX_SESSIONS {
             return Err(format!("Too many open terminals (max {})", MAX_SESSIONS));
         }
         Ok(())
@@ -144,12 +181,15 @@ impl TerminalManager {
 
     /// Spawns a shell in `cwd` and returns its session id: `proposed_id` when given (validated),
     /// otherwise a new UUID. Emits `terminal-data-{id}` (String chunks) and, when the shell
-    /// exits, `terminal-exit-{id}` (exit code as u32).
+    /// exits, `terminal-exit-{id}` (exit code as u32). `startup_input` is typed into the shell
+    /// once it runs (agent sessions). The shell gets `GITSU_TERMINAL=<id>`, which the agent
+    /// status hooks use to tell which session an event comes from.
     pub fn create_session(
         &self,
         proposed_id: Option<String>,
         cwd: String,
-        shell: Option<String>,
+        shell: String,
+        startup_input: Option<String>,
         app: tauri::AppHandle,
     ) -> Result<String, String> {
         let id = match proposed_id {
@@ -168,10 +208,7 @@ impl TerminalManager {
             .openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 })
             .map_err(|e| format!("Failed to open terminal: {}", e))?;
 
-        let shell = shell.unwrap_or_else(default_shell);
-        let mut cmd = CommandBuilder::new(&shell);
-        cmd.cwd(&cwd);
-        cmd.env("TERM", "xterm-256color");
+        let cmd = shell_command(&shell, &cwd, &id);
 
         let mut child = pair
             .slave
@@ -207,6 +244,10 @@ impl TerminalManager {
             if let Err(e) = Self::check_can_add(&sessions, &id) {
                 session.kill();
                 return Err(e);
+            }
+            if let Some(text) = startup_input {
+                // Queued before the writer starts: the shell reads it once it is ready.
+                let _ = session.write_input(&text);
             }
             sessions.insert(id.clone(), session);
         }
@@ -261,6 +302,10 @@ impl TerminalManager {
             .ok_or_else(|| "Terminal session has ended".to_string())
     }
 
+    pub fn contains(&self, id: &str) -> bool {
+        lock(&self.sessions).contains_key(id)
+    }
+
     pub fn write(&self, id: &str, input: &str) -> Result<(), String> {
         self.get(id)?.write_input(input)
     }
@@ -288,7 +333,7 @@ impl TerminalManager {
 
 #[cfg(test)]
 mod tests {
-    use super::{drain_utf8, validate_session_id};
+    use super::{drain_utf8, resolve_cwd, validate_session_id, TerminalManager, MAX_SESSIONS};
 
     #[test]
     fn session_ids_must_be_uuids() {
@@ -297,6 +342,61 @@ mod tests {
         for bad in ["", "abc", "1b4e28ba2fa111d2883f0016d3cca427", "../../x", "1b4e28ba-2fa1-11d2-883f-0016d3cca42*"] {
             assert!(validate_session_id(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn session_limit_and_duplicate_ids_are_refused() {
+        let manager = TerminalManager::new();
+        assert!(TerminalManager::check_can_add(&super::lock(&manager.sessions), "a").is_ok());
+        assert!(TerminalManager::check_limit(MAX_SESSIONS - 1, false).is_ok());
+        assert!(TerminalManager::check_limit(0, true).unwrap_err().contains("already in use"));
+        assert!(TerminalManager::check_limit(MAX_SESSIONS, false).unwrap_err().contains("max 16"));
+    }
+
+    #[test]
+    fn shells_never_run_programs_from_the_working_folder_first() {
+        let cmd = super::shell_command("cmd.exe", ".", "1b4e28ba-2fa1-11d2-883f-0016d3cca427");
+        assert_eq!(cmd.get_env("NoDefaultCurrentDirectoryInExePath").and_then(|v| v.to_str()), Some("1"));
+        assert_eq!(cmd.get_env("GITSU_TERMINAL").and_then(|v| v.to_str()), Some("1b4e28ba-2fa1-11d2-883f-0016d3cca427"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_with_the_variable_ignores_a_program_in_the_current_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("gitsu-probe-tool.cmd"), "@echo planted\r\n").unwrap();
+        let run = |gate: bool| {
+            let mut c = std::process::Command::new("cmd.exe");
+            c.args(["/d", "/c", "gitsu-probe-tool"]).current_dir(dir.path());
+            if gate {
+                c.env("NoDefaultCurrentDirectoryInExePath", "1");
+            } else {
+                c.env_remove("NoDefaultCurrentDirectoryInExePath");
+            }
+            String::from_utf8_lossy(&c.output().unwrap().stdout).contains("planted")
+        };
+        assert!(run(false), "cmd searches the current folder by default");
+        assert!(!run(true), "the variable stops it");
+    }
+
+    #[test]
+    fn terminals_start_in_the_repository_or_one_of_its_worktrees() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        let wt = root.path().join("repo-feature");
+        let other = root.path().join("elsewhere");
+        for d in [&repo, &wt, &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let repo_s = repo.to_string_lossy().into_owned();
+        let worktrees = vec![repo_s.clone(), wt.to_string_lossy().into_owned()];
+        assert_eq!(resolve_cwd(&repo_s, None, &worktrees).unwrap(), repo_s);
+        assert_eq!(resolve_cwd(&repo_s, Some("  "), &worktrees).unwrap(), repo_s);
+        assert_eq!(resolve_cwd(&repo_s, Some(&repo_s), &worktrees).unwrap(), repo_s);
+        let wt_s = wt.to_string_lossy().into_owned();
+        assert_eq!(resolve_cwd(&repo_s, Some(&format!("{}{}", wt_s, std::path::MAIN_SEPARATOR)), &worktrees).unwrap(), wt_s);
+        assert!(resolve_cwd(&repo_s, Some(&other.to_string_lossy()), &worktrees).is_err());
+        assert!(resolve_cwd(&repo_s, Some(&format!("{}/../elsewhere", repo_s)), &worktrees).is_err());
     }
 
     #[test]

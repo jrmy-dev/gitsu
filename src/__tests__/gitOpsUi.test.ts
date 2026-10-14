@@ -3,6 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 import { formatShortcut, matchShortcut, findShortcut, isEditableTarget } from '../shortcuts';
+import '../actions/appActions';
 import { validateRefName } from '../utils/refNames';
 import { describeReflogEntry, isMissingUpstreamError, syncSummary } from '../gitActions';
 

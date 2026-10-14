@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -9,19 +10,125 @@ pub struct Settings {
     pub auto_fetch_interval_secs: u32,
     pub default_branch: String,
     pub gpg_sign_commits: bool,
+    /// Annotated tags created in Gitsu are signed (like `tag.gpgSign`).
+    pub gpg_sign_tags: bool,
     pub gpg_key_id: Option<String>,
     pub author_name: String,
     pub author_email: String,
     pub ai_provider: Option<String>,
     pub ai_model: Option<String>,
     pub commit_message_template: CommitTemplate,
+    /// External editor: a detected editor id ("vscode", "jetbrains:idea"…) or "custom".
     pub external_editor: Option<String>,
+    /// Custom editor command (`$REPO`, `$FILE`, `$LINE`), run without a shell.
+    pub external_editor_command: String,
+    /// External terminal: a detected terminal id or "custom"; none uses the first detected one.
+    pub external_terminal: Option<String>,
+    /// Custom terminal command (`$REPO`).
+    pub external_terminal_command: String,
+    /// Diff tool: "git-config" (Git's `diff.tool`), a Git tool name ("meld", "bc"…) or "custom".
+    pub diff_tool: Option<String>,
+    /// Custom diff command (`$LOCAL`, `$REMOTE`, `$MERGED`, `$FILE`).
+    pub diff_tool_command: String,
+    /// Merge tool: "git-config" (Git's `merge.tool`), a Git tool name or "custom".
+    pub merge_tool: Option<String>,
+    /// Custom merge command (`$BASE`, `$LOCAL`, `$REMOTE`, `$MERGED`).
+    pub merge_tool_command: String,
     pub diff_context_lines: u32,
     pub auto_refresh_on_focus: bool,
     pub confirm_destructive_ops: bool,
     pub show_tips_on_startup: bool,
     /// Shell executable for the integrated terminal; `None` picks a platform default.
     pub terminal_shell: Option<String>,
+    /// The composer's "Skip hooks" option starts on.
+    pub skip_hooks_by_default: bool,
+    /// Lines starting with the comment character (commit templates) are removed before committing.
+    pub strip_comment_lines: bool,
+    /// Predict conflicts of the current branch with its upstream and targets (status bar).
+    pub conflict_prediction: bool,
+    /// Branches the current branch is compared with, comma-separated; empty: the remote's
+    /// default branch, else main / master / develop.
+    pub conflict_prediction_targets: String,
+    /// Offer the keys of the running SSH agent (Pageant / OpenSSH agent / ssh-agent).
+    pub use_ssh_agent: bool,
+    /// Private key tried before the agent and `~/.ssh/id_*`; its public key is `<path>.pub`.
+    pub ssh_private_key: Option<String>,
+    /// Ask the Git credential helper for HTTPS credentials, and let "Remember" store them there.
+    pub use_credential_helper: bool,
+    /// Offer Windows integrated authentication (NTLM / Kerberos, the signed-in account) to
+    /// HTTPS servers that ask for it. Off: any server could otherwise request it.
+    pub use_integrated_auth: bool,
+    /// How Pull integrates a diverged upstream: "ff-only", "merge" or "rebase".
+    pub pull_mode: String,
+    /// Stash tracked changes before a pull and restore them after.
+    pub pull_autostash: bool,
+    /// Fetch and Pull fetch every remote, not only the upstream's.
+    pub fetch_all_remotes: bool,
+    /// Prune remote branches deleted on the server when fetching; `None` follows `fetch.prune`.
+    pub prune_on_fetch: Option<bool>,
+    /// Self-hosted GitHub / GitLab / Bitbucket servers, for links to commits and files.
+    pub hosting_hosts: Vec<crate::providers::links::HostingHost>,
+    /// How dates are shown: "relative", "date", "datetime", "iso" or "custom".
+    pub date_format: String,
+    /// Pattern of the "custom" date format (`YYYY-MM-DD HH:mm`…).
+    pub date_format_custom: String,
+    /// Toolbar captions: "auto" (wide windows), "on" or "off".
+    pub toolbar_labels: String,
+    /// "bottom-right", "bottom-left", "top-right" or "top-left".
+    pub toast_position: String,
+    /// Spell checking in commit and tag messages.
+    pub commit_spellcheck: bool,
+    pub reduce_motion: bool,
+    /// Interface zoom in percent.
+    pub ui_scale: u32,
+    /// OS notification when a long operation ends while the window is in the background.
+    pub notify_background_ops: bool,
+    /// Look for a newer Gitsu shortly after startup and every 6 hours.
+    pub check_for_updates: bool,
+    /// Keep tabs of worktrees of the same repository next to each other, visually grouped.
+    pub group_worktree_tabs: bool,
+    /// User key bindings by action id, replacing that action's defaults; an empty list unbinds it.
+    pub key_bindings: BTreeMap<String, Vec<String>>,
+    /// Syntax highlighting in diffs, file, blame and editor views.
+    pub syntax_highlighting: bool,
+    /// Font of code views; empty uses the app's monospace font.
+    pub editor_font_family: String,
+    pub editor_font_size: u32,
+    pub editor_tab_size: u32,
+    pub editor_line_numbers: bool,
+    /// Default word wrap of diffs and file views.
+    pub editor_word_wrap: bool,
+    /// Line ending for files that have none yet: "auto" (platform), "lf" or "crlf".
+    pub editor_eol: String,
+    /// Commits loaded when the graph opens (more are loaded on demand).
+    pub graph_initial_commits: u32,
+    /// Load the next commits while scrolling near the end of the graph.
+    pub graph_lazy_loading: bool,
+    /// Author avatars: "blobatar" (generated locally from the e-mail address) or "initials".
+    pub avatar_style: String,
+    /// One row per other worktree with uncommitted changes.
+    pub graph_worktree_wip: bool,
+    /// Integrated terminal font; empty uses the app's monospace font.
+    pub terminal_font_family: String,
+    pub terminal_font_size: f32,
+    pub terminal_line_height: f32,
+    /// "block", "underline" or "bar".
+    pub terminal_cursor_style: String,
+    /// Lines kept above the screen per session.
+    pub terminal_scrollback: u32,
+    /// Terminal sessions without keyboard focus are drawn dimmed.
+    pub terminal_dim_unfocused: bool,
+    /// Completion popup for `git …` command lines typed in the terminal.
+    pub terminal_git_autocomplete: bool,
+    /// Agent preselected for new agent sessions: an agent id ("claude", "codex"…) or "custom".
+    pub agent_default: String,
+    /// Custom agent: program, and its arguments as one line (quotes group words).
+    pub agent_custom_command: String,
+    pub agent_custom_args: String,
+    /// Update initialized submodules after a checkout or pull (a repository can override it).
+    pub submodule_auto_update: bool,
+    /// Fetch initialized submodules after fetching the repository (a repository can override it).
+    pub submodule_fetch_recursive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +156,7 @@ impl Default for Settings {
             auto_fetch_interval_secs: 600,
             default_branch: "main".to_string(),
             gpg_sign_commits: false,
+            gpg_sign_tags: false,
             gpg_key_id: None,
             author_name: String::new(),
             author_email: String::new(),
@@ -56,11 +164,65 @@ impl Default for Settings {
             ai_model: None,
             commit_message_template: CommitTemplate::ConventionalCommits,
             external_editor: None,
+            external_editor_command: String::new(),
+            external_terminal: None,
+            external_terminal_command: String::new(),
+            diff_tool: None,
+            diff_tool_command: String::new(),
+            merge_tool: None,
+            merge_tool_command: String::new(),
             diff_context_lines: 3,
             auto_refresh_on_focus: true,
             confirm_destructive_ops: true,
             show_tips_on_startup: true,
             terminal_shell: None,
+            skip_hooks_by_default: false,
+            strip_comment_lines: true,
+            conflict_prediction: true,
+            conflict_prediction_targets: String::new(),
+            use_ssh_agent: true,
+            ssh_private_key: None,
+            use_credential_helper: true,
+            use_integrated_auth: false,
+            pull_mode: "merge".to_string(),
+            pull_autostash: false,
+            fetch_all_remotes: false,
+            prune_on_fetch: None,
+            hosting_hosts: Vec::new(),
+            date_format: "relative".to_string(),
+            date_format_custom: String::new(),
+            toolbar_labels: "auto".to_string(),
+            toast_position: "bottom-right".to_string(),
+            commit_spellcheck: true,
+            reduce_motion: false,
+            ui_scale: 100,
+            notify_background_ops: true,
+            check_for_updates: true,
+            group_worktree_tabs: true,
+            key_bindings: BTreeMap::new(),
+            syntax_highlighting: true,
+            editor_font_family: String::new(),
+            editor_font_size: 12,
+            editor_tab_size: 4,
+            editor_line_numbers: true,
+            editor_word_wrap: false,
+            editor_eol: "auto".to_string(),
+            graph_initial_commits: 2000,
+            graph_lazy_loading: true,
+            avatar_style: "blobatar".to_string(),
+            graph_worktree_wip: true,
+            terminal_font_family: String::new(),
+            terminal_font_size: 12.5,
+            terminal_line_height: 1.35,
+            terminal_cursor_style: "block".to_string(),
+            terminal_scrollback: 5000,
+            terminal_dim_unfocused: true,
+            terminal_git_autocomplete: true,
+            agent_default: "claude".to_string(),
+            agent_custom_command: String::new(),
+            agent_custom_args: String::new(),
+            submodule_auto_update: false,
+            submodule_fetch_recursive: false,
         }
     }
 }
@@ -103,6 +265,48 @@ mod tests {
         assert_eq!(s.diff_context_lines, 3);
         assert_eq!(s.default_branch, "main");
         assert!(s.terminal_shell.is_none());
+        assert!(!s.skip_hooks_by_default);
+        assert!(s.strip_comment_lines);
+        assert!(s.conflict_prediction && s.conflict_prediction_targets.is_empty());
+        assert!(s.use_ssh_agent && s.use_credential_helper);
+        assert!(!s.use_integrated_auth);
+        assert!(s.ssh_private_key.is_none());
+        assert!(!s.gpg_sign_tags);
+        assert_eq!(s.pull_mode, "merge");
+        assert!(!s.pull_autostash && !s.fetch_all_remotes);
+        assert_eq!(s.prune_on_fetch, None);
+        assert_eq!(s.date_format, "relative");
+        assert_eq!(s.toolbar_labels, "auto");
+        assert!(s.commit_spellcheck && !s.reduce_motion);
+        assert_eq!(s.ui_scale, 100);
+        assert!(s.notify_background_ops && s.check_for_updates);
+        assert!(s.group_worktree_tabs);
+        assert!(s.key_bindings.is_empty());
+        assert!(s.syntax_highlighting);
+        assert_eq!((s.editor_font_size, s.editor_tab_size), (12, 4));
+        assert!(s.editor_line_numbers && !s.editor_word_wrap);
+        assert_eq!(s.editor_eol, "auto");
+        assert_eq!(s.graph_initial_commits, 2000);
+        assert!(s.graph_lazy_loading && s.graph_worktree_wip);
+        assert_eq!(s.avatar_style, "blobatar");
+        assert_eq!((s.terminal_font_size, s.terminal_line_height, s.terminal_scrollback), (12.5, 1.35, 5000));
+        assert_eq!(s.terminal_cursor_style, "block");
+        assert!(s.terminal_font_family.is_empty() && s.terminal_dim_unfocused && s.terminal_git_autocomplete);
+        assert_eq!(s.agent_default, "claude");
+        assert!(s.agent_custom_command.is_empty() && s.agent_custom_args.is_empty());
+    }
+
+    #[test]
+    fn key_bindings_round_trip() {
+        let s: Settings = serde_json::from_str(
+            r#"{"key_bindings": {"fetch": ["Mod+Alt+F"], "push": []}, "group_worktree_tabs": false}"#,
+        )
+        .unwrap();
+        assert_eq!(s.key_bindings["fetch"], vec!["Mod+Alt+F".to_string()]);
+        assert!(s.key_bindings["push"].is_empty());
+        assert!(!s.group_worktree_tabs);
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.key_bindings, s.key_bindings);
     }
 
     #[test]

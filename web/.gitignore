@@ -22,3 +22,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Copied from docs/assets by scripts/sync-shots.mjs
+public/shots

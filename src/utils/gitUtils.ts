@@ -98,22 +98,6 @@ export function parseProviderInfo(remoteUrl: string): { provider: string; owner:
 }
 
 /**
- * Format relative date (e.g., "2 hours ago")
- */
-export function formatRelativeDate(timestamp: number): string {
-  const now = Date.now() / 1000;
-  const diff = now - timestamp;
-
-  if (diff < 60) return 'just now';
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d ago`;
-  if (diff < 86400 * 30) return `${Math.floor(diff / 86400 / 7)}w ago`;
-
-  return new Date(timestamp * 1000).toLocaleDateString('en', { year: 'numeric', month: 'short', day: 'numeric' });
-}
-
-/**
  * Truncate string with ellipsis
  */
 export function truncate(str: string, length: number = 50): string {

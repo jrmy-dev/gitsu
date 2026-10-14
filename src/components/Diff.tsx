@@ -5,13 +5,15 @@ import {
   diffMode, setDiffMode, blameOn, setBlameOn, repoVersion,
   selectedFilePath, setSelectedFilePath, setSelectedCommitSha,
 } from '../stores/repoStore';
-import { activeModal, openModal } from '../stores/appStore';
+import { activeModal } from '../stores/appStore';
 import { exclusive } from '../gitActions';
 import {
   fetchWorkdirStatus, fetchWorkdirDiff, selectWorkdirFile, selectedFileSide, WIP_SHA,
 } from '../stores/workdirStore';
 import type { WorkdirEntry, WorkdirSnapshot } from '../stores/workdirStore';
-import type { CommitDetailsInfo, BlameLineDTO, FileChange, HunkDTO } from '../types';
+import { SignatureBadge } from './SignatureBadge';
+import type { CommitDetailsInfo, BlameLineDTO, FileChange, HunkDTO, LfsChange } from '../types';
+import { formatBytes, lfsChangeFromDiff } from '../utils/lfs';
 import {
   parseUnifiedDiff, diffLineCount, toSplitRows, splitPath, fromHunkDTOs, hunkFlags, countChanges, lineKey, planLineStaging,
 } from '../utils/diffParser';
@@ -20,9 +22,26 @@ import { discardPrompt, statusCode, statusClass, statusTitle } from '../utils/fi
 import type { WorkdirStatus } from '../utils/fileStatus';
 import { normalizeBlame } from '../utils/blame';
 import { errorMessage, toastError } from '../utils/errorHandler';
-import { Avatar } from '../icons';
+import { exactDate, formatDate } from '../utils/dateFormat';
+import { AuthorAvatar } from './graph/AuthorAvatar';
 import { useConfirm } from './ConfirmDialog';
+import { confirmDestructive } from '../utils/destructive';
 import { showToast } from './Toast';
+import { diffPrefs, diffViewArg, diffViewKey, diffWrap } from '../stores/diffPrefs';
+import { openFileView } from '../stores/fileViewStore';
+import { isImagePath } from '../utils/textFile';
+import type { Seg } from '../utils/highlight';
+import {
+  CodeText, createDiffHighlighter, DiffViewControls, FileActionButtons, useChangeNavigation, type SideRef,
+} from './fileview/shared';
+import { ImageDiff } from './fileview/ImageDiff';
+import { RestoreFiles } from './modals/RestoreFiles';
+import { openDiffTool } from '../externalTools';
+import { setDiffTarget } from '../stores/diffTarget';
+import { FileListBar } from './FileListParts';
+import {
+  buildFileTree, filterFiles, flattenTree, loadFileListPrefs, saveFileListPrefs, sortFiles, type FileListPrefs,
+} from '../utils/fileTree';
 
 /** Above this many diff lines the file is not rendered until the user asks for it. */
 const LARGE_DIFF_LINES = 3000;
@@ -40,12 +59,6 @@ interface ListItem {
   side?:      WorkdirEntry['side'];
   additions?: number;
   deletions?: number;
-}
-
-function formatDate(secs: number): string {
-  return new Date(secs * 1000).toLocaleString('en', {
-    year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-  });
 }
 
 function initials(name: string): string {
@@ -146,18 +159,21 @@ export function Diff(props: DiffProps) {
     // add): diff the whole commit for renames and pick the file out of it.
     const status = d.changed_files.find(f => f.path === path)?.status;
     const renamed = typeof status === 'object' && status !== null && 'Renamed' in status;
+    const view = diffViewArg();
+    const viewKey = diffViewKey();
+    const current = () => props.repoId === id && commitSha() === sha && commitFile() === path && repoVersion() === version && diffViewKey() === viewKey;
     setLoadingDiff(true);
     setCommitDiffErr(null);
-    invoke<string>('cmd_get_diff', { repoId: id, fromSha: parent, toSha: d.sha, path: renamed ? null : path }).then(
+    invoke<string>('cmd_get_diff', { repoId: id, fromSha: parent, toSha: d.sha, path: renamed ? null : path, view }).then(
       text => {
-        if (props.repoId !== id || commitSha() !== sha || commitFile() !== path || repoVersion() !== version) return;
+        if (!current()) return;
         const files = parseUnifiedDiff(text);
         const match = files.find(f => f.newPath === path) ?? files.find(f => f.path === path || f.oldPath === path);
         setCommitDiff(match ?? (renamed ? null : files[0] ?? null));
         setLoadingDiff(false);
       },
       e => {
-        if (props.repoId !== id || commitSha() !== sha || commitFile() !== path || repoVersion() !== version) return;
+        if (!current()) return;
         setCommitDiff(null);
         setCommitDiffErr(errorMessage(e));
         setLoadingDiff(false);
@@ -167,19 +183,22 @@ export function Diff(props: DiffProps) {
 
   // Precise per-side hunks (index→workdir = unstaged, HEAD→index = staged) for the selected
   // working-tree file. Null means "not loaded / unsupported": fall back to the combined diff.
-  interface SideHunks { hunks: DiffHunk[]; binary: boolean; truncated: boolean }
-  const [wipHunks, setWipHunks] = createSignal<{ path: string; unstaged: SideHunks; staged: SideHunks } | null>(null);
-  const side = (dtos: HunkDTO[]): SideHunks => ({ hunks: fromHunkDTOs(dtos), ...hunkFlags(dtos) });
+  interface SideHunks { hunks: DiffHunk[]; binary: boolean; truncated: boolean; lfs: LfsChange | null }
+  const [wipHunks, setWipHunks] = createSignal<{ path: string; viewKey: string; unstaged: SideHunks; staged: SideHunks } | null>(null);
+  const side = (dtos: HunkDTO[]): SideHunks => ({ hunks: fromHunkDTOs(dtos), ...hunkFlags(dtos), lfs: dtos.find(d => d.lfs)?.lfs ?? null });
   createEffect(() => {
     const id = props.repoId;
     const path = selectedFilePath();
     const version = repoVersion();
+    const view = diffViewArg();
+    const viewKey = diffViewKey();
     if (!id || !path || mode() !== 'workdir') { setWipHunks(null); return; }
-    invoke<HunkDTO[]>('cmd_get_commit_hunks', { repoId: id, sha: WIP_SHA, path }).then(
+    invoke<HunkDTO[]>('cmd_get_commit_hunks', { repoId: id, sha: WIP_SHA, path, view }).then(
       dtos => {
-        if (props.repoId !== id || selectedFilePath() !== path || repoVersion() !== version) return;
+        if (props.repoId !== id || selectedFilePath() !== path || repoVersion() !== version || diffViewKey() !== viewKey) return;
         setWipHunks({
           path,
+          viewKey,
           unstaged: side(dtos.filter(h => !h.staged)),
           staged:   side(dtos.filter(h => h.staged)),
         });
@@ -190,8 +209,13 @@ export function Diff(props: DiffProps) {
 
   const precise = () => {
     const w = wipHunks();
-    return mode() === 'workdir' && !!w && w.path === selectedFilePath() ? w : null;
+    return mode() === 'workdir' && !!w && w.path === selectedFilePath() && w.viewKey === diffViewKey() ? w : null;
   };
+  // Non-default view (whitespace ignored, full file): hunks no longer match the backend's
+  // staging diff, so partial staging is refused and only the precise per-side hunks are shown.
+  const customView = () => !!diffViewArg();
+  const whitespaceIgnored = () => diffPrefs().ignoreWhitespace;
+  const fullFile = () => diffPrefs().layout === 'full';
 
   const fileDiff = (): FileDiff | null => {
     if (mode() === 'commit') return commitDiff();
@@ -203,13 +227,23 @@ export function Diff(props: DiffProps) {
     if (!w || !e || combined?.binary) return combined;
     const mine = e.side === 'staged' ? w.staged : w.unstaged;
     const other = e.side === 'staged' ? w.unstaged : w.staged;
-    if (!mine.hunks.length && !mine.binary && !other.hunks.length && !other.binary) return combined;
+    if (!customView() && !mine.hunks.length && !mine.binary && !other.hunks.length && !other.binary) return combined;
     return {
       oldPath: combined?.oldPath ?? path, newPath: combined?.newPath ?? path, path,
       status: combined?.status ?? 'modified', binary: mine.binary, truncated: mine.truncated,
       hunks: mine.hunks, ...countChanges(mine.hunks),
     };
   };
+
+  // Git LFS files show their pointer details instead of a text or binary diff.
+  const lfsChange = (): LfsChange | null => {
+    if (mode() === 'commit') return lfsChangeFromDiff(commitDiff());
+    const w = precise();
+    const e = wdEntry();
+    if (!w || !e) return null;
+    return (e.side === 'staged' ? w.staged : w.unstaged).lfs;
+  };
+  const isLfs = () => !!lfsChange() || (mode() === 'workdir' && !!wdEntry()?.lfs);
 
   // ── Per-file UI state (reset when the file changes) ────────────────────────
   const [forceLarge, setForceLarge] = createSignal(false);
@@ -227,7 +261,7 @@ export function Diff(props: DiffProps) {
   const isUnstagedSide = () => mode() === 'workdir' && wdEntry()?.side === 'unstaged';
   const canStagePartial = () => {
     const e = wdEntry(); const f = fileDiff();
-    if (!isUnstagedSide() || !e || e.status === 'Untracked' || !f || f.binary || f.truncated) return false;
+    if (!isUnstagedSide() || !e || e.status === 'Untracked' || !f || f.binary || f.truncated || whitespaceIgnored()) return false;
     // Hunk/line indices refer to the index→workdir diff. Without per-side hunks we only have
     // HEAD→workdir, which lines up only when nothing of this file is staged yet.
     return !!precise() || !isPartiallyStaged(e.path);
@@ -235,10 +269,54 @@ export function Diff(props: DiffProps) {
   // Staged side: hunk / line indices refer to the HEAD→index hunks, only known precisely.
   const canUnstagePartial = () => {
     const e = wdEntry(); const f = fileDiff();
-    if (mode() !== 'workdir' || e?.side !== 'staged' || !precise() || !f || f.binary || f.truncated) return false;
+    if (mode() !== 'workdir' || e?.side !== 'staged' || !precise() || !f || f.binary || f.truncated || whitespaceIgnored()) return false;
     return true;
   };
   const canPartial = () => canStagePartial() || canUnstagePartial();
+
+  // ── Old / new sides of the active file (highlighting, images) ──────────────
+  const sides = (): { old: SideRef | null; new: SideRef | null } | null => {
+    const path = activePath();
+    if (!path) return null;
+    if (mode() === 'commit') {
+      const d = details();
+      if (!d || !detailsMatch()) return null;
+      const st = activeStatus();
+      const oldPath = commitDiff()?.oldPath ?? path;
+      const parent = d.parents[0];
+      return {
+        old: parent && st !== 'Added' ? { rev: parent, path: oldPath } : null,
+        new: st === 'Deleted' ? null : { rev: d.sha, path },
+      };
+    }
+    const e = wdEntry();
+    if (!e || e.side === 'conflicted') return null;
+    if (e.side === 'staged') {
+      return { old: e.status === 'Added' ? null : { rev: 'HEAD', path }, new: e.status === 'Deleted' ? null : { rev: 'INDEX', path } };
+    }
+    // Combined diff against HEAD when the per-side hunks are unavailable.
+    const base = !precise() && isPartiallyStaged(path) ? 'HEAD' : 'INDEX';
+    return { old: e.status === 'Untracked' ? null : { rev: base, path }, new: e.status === 'Deleted' ? null : { rev: 'WORKTREE', path } };
+  };
+  const highlight = createDiffHighlighter(() => {
+    const f = fileDiff(); const s = sides(); const id = props.repoId;
+    return f && s && id ? { repoId: id, file: f, ...s } : null;
+  });
+  const isSvg = () => /\.svg$/i.test(activePath() ?? '');
+  const [svgAsText, setSvgAsText] = createSignal(false);
+  const showImage = () => isImagePath(activePath()) && !!sides() && !(svgAsText() && isSvg());
+  // A commit's LFS pointer is only known once its diff is loaded: never show it as an image.
+  const imageView = () => {
+    if (!showImage() || isLfs()) return false;
+    if (mode() !== 'commit') return true;
+    const d = commitDiff();
+    const loaded = !!d && (d.path === activePath() || d.newPath === activePath());
+    return loaded && !commitDiffErr();
+  };
+  const canEdit = () => mode() === 'workdir' && !!wdEntry() && wdEntry()!.status !== 'Deleted' && wdEntry()!.side !== 'conflicted';
+
+  let bodyEl: HTMLDivElement | undefined;
+  useChangeNavigation(() => bodyEl);
 
   // ── Blame (commit mode only: the backend blames committed content) ─────────
   const [blame, setBlame] = createSignal<Map<number, BlameLineDTO>>(new Map());
@@ -316,6 +394,40 @@ export function Diff(props: DiffProps) {
     }, 'Failed to stage lines');
   };
 
+  // Discard: unstaged side reverts the working file; staged side also removes it from the index.
+  const discardHunk = async (idx: number) => {
+    const path = selectedFilePath(); const e = wdEntry();
+    if (!path || !e) return;
+    const staged = e.side === 'staged';
+    const ok = await confirmDestructive({
+      title: 'Discard hunk?',
+      message: staged
+        ? `This hunk is removed from the index and from ${path} on disk. This cannot be undone.`
+        : `This hunk's changes to ${path} will be lost. This cannot be undone.`,
+      confirmLabel: 'Discard hunk',
+    });
+    if (ok) await run(() => invoke('cmd_discard_hunk', { repoId: props.repoId, path, hunkIdx: idx, staged }), 'Failed to discard hunk');
+  };
+  const discardSelectedLines = async () => {
+    const path = selectedFilePath(); const sel = selLines(); const e = wdEntry();
+    if (!path || !sel.size || !e) return;
+    const staged = e.side === 'staged';
+    const n = `${sel.size} line${sel.size > 1 ? 's' : ''}`;
+    const ok = await confirmDestructive({
+      title: `Discard ${n}?`,
+      message: staged
+        ? `The selected changes are removed from the index and from ${path} on disk. This cannot be undone.`
+        : `The selected changes to ${path} will be lost. This cannot be undone.`,
+      confirmLabel: 'Discard',
+    });
+    if (!ok) return;
+    const { addedRanges, removedRanges } = planLineStaging(sel);
+    await run(async () => {
+      await invoke('cmd_discard_lines', { repoId: props.repoId, path, addedRanges, removedRanges, staged });
+      showToast(`Discarded ${n}`, 'success');
+    }, 'Failed to discard lines');
+  };
+
   function toggleLine(line: DiffLine, shift: boolean) {
     const key = lineKey(line);
     if (!canPartial() || !key) return;
@@ -375,6 +487,24 @@ export function Diff(props: DiffProps) {
     return idx < 0 ? '' : m.slice(idx + 1).trim();
   };
 
+  // Commit file list view: list / tree and sort persisted for this panel, filter for the session.
+  const [listPrefs, setListPrefs] = createSignal<FileListPrefs>(loadFileListPrefs('commit'));
+  const [fileFilter, setFileFilter] = createSignal('');
+  const updateListPrefs = (p: FileListPrefs) => { setListPrefs(p); saveFileListPrefs('commit', p); };
+
+  // The file shown here is what Ctrl/⌘+D opens in the external diff tool.
+  createEffect(() => {
+    const id = props.repoId; const path = activePath();
+    if (!id || !path) { setDiffTarget(null); return; }
+    setDiffTarget(mode() === 'commit'
+      ? (detailsMatch() ? { repoId: id, path, sha: details()!.sha } : null)
+      : { repoId: id, path, side: wdEntry()?.side ?? 'unstaged' });
+  });
+  onCleanup(() => setDiffTarget(null));
+
+  // Paths pre-checked in the Restore files dialog (open while non-null).
+  const [restoring, setRestoring] = createSignal<string[] | null>(null);
+
   const copySha = () => {
     const sha = details()?.sha; if (!sha) return;
     navigator.clipboard.writeText(sha).then(
@@ -415,10 +545,10 @@ export function Diff(props: DiffProps) {
                   <pre class="dv-msg-body">{commitBody()}</pre>
                 </Show>
                 <div class="dv-meta">
-                  <Avatar name={d().author} col={1} size={16} />
+                  <AuthorAvatar name={d().author} email={d().author_email} size={16} />
                   <span class="dv-author" title={d().author_email}>{d().author}</span>
                   <span class="dv-dot">·</span>
-                  <span>{formatDate(d().date)}</span>
+                  <span title={exactDate(d().date)}>{formatDate(d().date)}</span>
                   <span class="dv-dot">·</span>
                   <button class="dv-sha" onClick={copySha} title="Copy full SHA">
                     {d().sha.slice(0, 7)}
@@ -435,6 +565,10 @@ export function Diff(props: DiffProps) {
                   </Show>
                   <span class="dv-dot">·</span>
                   <span>{d().changed_files.length} file{d().changed_files.length === 1 ? '' : 's'}</span>
+                  <Show when={props.repoId}>{(id) => <SignatureBadge repoId={id()} sha={d().sha} showUnsigned />}</Show>
+                  <Show when={d().changed_files.length > 0}>
+                    <button class="dv-parent" title="Restore files of this commit into the working tree" onClick={() => setRestoring([])}>restore…</button>
+                  </Show>
                   <Show when={commitTotals().a > 0}><span class="dv-add">+{commitTotals().a}</span></Show>
                   <Show when={commitTotals().d > 0}><span class="dv-rem">−{commitTotals().d}</span></Show>
                 </div>
@@ -446,6 +580,17 @@ export function Diff(props: DiffProps) {
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M3 3l6 6M9 3l-6 6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
         </button>
       </div>
+
+      <Show when={restoring() && mode() === 'commit' && detailsMatch() && props.repoId}>
+        <RestoreFiles
+          repoId={props.repoId!}
+          sha={details()!.sha}
+          parent={details()!.parents[0] ?? null}
+          files={details()!.changed_files.map(f => ({ path: f.path, status: f.status }))}
+          initial={restoring()!}
+          onClose={() => setRestoring(null)}
+        />
+      </Show>
 
       <div class="dv-main" classList={{ 'is-workdir': mode() === 'workdir' }}>
         {/* ── File list ── */}
@@ -466,7 +611,11 @@ export function Diff(props: DiffProps) {
               </>
             }
           >
-            <FileGroup items={commitItems()} activePath={activePath()} onPick={(it) => setCommitFile(it.path)} />
+            <Show when={commitItems().length > 1 || fileFilter()}>
+              <FileListBar prefs={listPrefs()} onPrefs={updateListPrefs} filter={fileFilter()} onFilter={setFileFilter} />
+            </Show>
+            <FileGroup items={sortFiles(filterFiles(commitItems(), fileFilter()), listPrefs().sort)} tree={listPrefs().mode === 'tree'}
+              activePath={activePath()} onPick={(it) => setCommitFile(it.path)} />
             <Show when={detailsMatch() && commitItems().length === 0}>
               <div class="dv-files-empty">No file changes</div>
             </Show>
@@ -486,6 +635,7 @@ export function Diff(props: DiffProps) {
               <span class="dv-file-path" title={activePath()!}>
                 <span class="wt-dir">{splitPath(activePath()!).dir}</span>{splitPath(activePath()!).name}
               </span>
+              <Show when={isLfs()}><span class="lfs-badge" title="Stored with Git LFS">LFS</span></Show>
               <Show when={(fileDiff()?.additions ?? 0) > 0}><span class="dv-add">+{fileDiff()!.additions}</span></Show>
               <Show when={(fileDiff()?.deletions ?? 0) > 0}><span class="dv-rem">−{fileDiff()!.deletions}</span></Show>
               <Show when={mode() === 'workdir' && wdEntry()}>
@@ -497,6 +647,9 @@ export function Diff(props: DiffProps) {
                   <Show when={selLines().size > 0}>
                     <button class="diff-tool-btn accent" disabled={busy()} onClick={stageSelectedLines}>
                       Stage {selLines().size} line{selLines().size > 1 ? 's' : ''}
+                    </button>
+                    <button class="diff-tool-btn wt-danger" disabled={busy()} onClick={discardSelectedLines}>
+                      Discard {selLines().size} line{selLines().size > 1 ? 's' : ''}
                     </button>
                     <button class="diff-tool-btn" onClick={() => setSelLines(new Set<string>())}>Clear</button>
                   </Show>
@@ -510,6 +663,10 @@ export function Diff(props: DiffProps) {
                     <button class="diff-tool-btn" disabled={busy()} onClick={unstageSelectedLines}>
                       Unstage {selLines().size} line{selLines().size > 1 ? 's' : ''}
                     </button>
+                    <button class="diff-tool-btn wt-danger" disabled={busy()} onClick={discardSelectedLines}
+                      title="Remove the selected lines from the index and the working file">
+                      Discard {selLines().size} line{selLines().size > 1 ? 's' : ''}
+                    </button>
                     <button class="diff-tool-btn" onClick={() => setSelLines(new Set<string>())}>Clear</button>
                   </Show>
                   <button class="diff-tool-btn wt-danger" disabled={busy()} title="Discard staged and unstaged changes" onClick={discardFile}>Discard</button>
@@ -519,14 +676,33 @@ export function Diff(props: DiffProps) {
                   <button class="diff-seg-btn" classList={{ active: diffMode() === 'inline' }} aria-pressed={diffMode() === 'inline'} onClick={() => setDiffMode('inline')}>Inline</button>
                   <button class="diff-seg-btn" classList={{ active: diffMode() === 'split' }} aria-pressed={diffMode() === 'split'} onClick={() => setDiffMode('split')}>Split</button>
                 </div>
-                <Show when={mode() === 'commit' && activeStatus() !== 'Deleted' && details()}>
-                  {(d) => (
-                    <button
-                      class="diff-tool-btn"
-                      title="Show the whole file as it is in this commit"
-                      onClick={() => openModal('file-at-commit', { sha: d().sha, path: activePath()! })}
-                    >View file</button>
+                <DiffViewControls />
+                <Show when={isSvg()}>
+                  <button class="diff-tool-btn" classList={{ active: svgAsText() }} aria-pressed={svgAsText()} onClick={() => setSvgAsText(v => !v)}
+                    title="Compare the SVG source instead of the rendered images">SVG source</button>
+                </Show>
+                <Show when={props.repoId}>
+                  {(id) => (
+                    <FileActionButtons repoId={id()} path={activePath()!} canEdit={canEdit()}
+                      rev={mode() === 'commit' ? details()?.sha : undefined} />
                   )}
+                </Show>
+                <Show when={props.repoId && (mode() === 'commit' ? !!details() : wdEntry() && wdEntry()!.side !== 'conflicted' && wdEntry()!.status !== 'Untracked')}>
+                  <button class="diff-tool-btn" title="Open in the external diff tool (Ctrl/⌘+D)"
+                    onClick={() => void openDiffTool(props.repoId!, mode() === 'commit'
+                      ? { path: activePath()!, sha: details()!.sha }
+                      : { path: activePath()!, side: wdEntry()!.side === 'staged' ? 'staged' : 'unstaged' })}>External diff</button>
+                </Show>
+                <Show when={mode() === 'commit' && details() && props.repoId}>
+                  <button class="diff-tool-btn" title="Restore this file (or others of the commit) from this commit or from before it"
+                    onClick={() => setRestoring([activePath()!])}>Restore…</button>
+                </Show>
+                <Show when={mode() === 'commit' && activeStatus() !== 'Deleted' && details() && props.repoId}>
+                  <button
+                    class="diff-tool-btn"
+                    title="Show the whole file as it is in this commit"
+                    onClick={() => void openFileView(props.repoId!, activePath()!, 'file', { rev: details()!.sha })}
+                  >View file</button>
                 </Show>
                 <Show when={mode() === 'commit'}>
                   <button
@@ -544,12 +720,19 @@ export function Diff(props: DiffProps) {
             <Show when={mode() === 'workdir' && !precise() && wdEntry() && isPartiallyStaged(wdEntry()!.path)}>
               <div class="dv-notice">This file has staged and unstaged changes — showing the combined diff against HEAD. Hunk and line staging are disabled for it.</div>
             </Show>
+            <Show when={mode() === 'workdir' && whitespaceIgnored() && (wdEntry()?.side === 'unstaged' || wdEntry()?.side === 'staged') && wdEntry()?.status !== 'Untracked'}>
+              <div class="dv-notice">Whitespace changes are hidden: hunk and line staging are disabled. Turn off “Ignore whitespace” to stage parts of this file.</div>
+            </Show>
             <Show when={canPartial() && diffMode() === 'inline'}>
-              <div class="dv-hint">Tip: click changed lines (Shift for a range) to {canUnstagePartial() ? 'unstage' : 'stage'} only those lines.</div>
+              <div class="dv-hint">Tip: click changed lines (Shift for a range) to {canUnstagePartial() ? 'unstage' : 'stage'} only those lines.{fullFile() ? ' Hunk buttons are available in the Hunks view.' : ''}</div>
             </Show>
 
-            <div class="dv-body">
-              <DiffBody
+            <div class="dv-body" ref={bodyEl}>
+              <Show when={imageView() && props.repoId}>
+                <ImageDiff repoId={props.repoId!} old={sides()!.old} new={sides()!.new} />
+              </Show>
+              <Show when={!imageView()}>
+              <Show when={lfsChange()} fallback={<DiffBody
                 file={fileDiff()}
                 loading={mode() === 'commit' ? loadingDiff() : wdDiffs() === null}
                 error={mode() === 'commit' ? commitDiffErr() : wdErr()}
@@ -560,10 +743,17 @@ export function Diff(props: DiffProps) {
                 hunkLabel={canUnstagePartial() ? 'Unstage hunk' : 'Stage hunk'}
                 busy={busy()}
                 onStageHunk={(idx) => (canUnstagePartial() ? unstageHunk(idx) : stageHunk(idx))}
+                onDiscardHunk={(idx) => void discardHunk(idx)}
                 selected={selLines()}
                 onLineClick={toggleLine}
                 blame={showBlame() ? blame() : null}
-              />
+                hunkActions={!fullFile()}
+                highlight={highlight}
+                wrap={diffWrap()}
+              />}>
+                {(c) => <LfsChangeView change={c()} />}
+              </Show>
+              </Show>
             </div>
           </Show>
         </div>
@@ -580,27 +770,50 @@ function FileGroup(props: {
   activePath: string | null;
   activeSide?: WorkdirEntry['side'];
   onPick: (it: ListItem) => void;
+  /** Folder tree instead of the path list. */
+  tree?: boolean;
 }) {
+  const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set());
+  const toggle = (path: string) => {
+    const next = new Set(collapsed());
+    if (next.has(path)) next.delete(path); else next.add(path);
+    setCollapsed(next);
+  };
+  const rows = () => (props.tree
+    ? flattenTree(buildFileTree(props.items), collapsed())
+    : props.items.map(item => ({ kind: 'file' as const, item, depth: 0 })));
   return (
     <Show when={props.items.length > 0}>
       <Show when={props.title}>
         <div class="dv-files-title">{props.title} <span class="staging-count">{props.items.length}</span></div>
       </Show>
-      <For each={props.items}>
-        {(it) => {
+      <For each={rows()}>
+        {(row) => {
+          if (row.kind === 'folder') {
+            return (
+              <button class="dv-file dv-folder" style={{ 'padding-left': `${6 + row.depth * 12}px` }} title={row.folder.path}
+                aria-expanded={!row.collapsed} onClick={() => toggle(row.folder.path)}>
+                <span class="wt-folder-chevron" classList={{ collapsed: row.collapsed }} aria-hidden="true">▾</span>
+                <span class="dv-file-name"><span class="wt-dir">{row.folder.name}/</span></span>
+                <span class="staging-count">{row.folder.count}</span>
+              </button>
+            );
+          }
+          const it = row.item;
           const parts = splitPath(it.path);
           const active = () => props.activePath === it.path && (!it.side || !props.activeSide || props.activeSide === it.side);
           return (
             <button
               class="dv-file"
               classList={{ active: active() }}
+              style={props.tree ? { 'padding-left': `${6 + (row.depth + 1) * 12}px` } : undefined}
               title={`${it.path} — ${statusTitle(it.status)}`}
               onClick={() => props.onPick(it)}
             >
               <span class={`file-status-badge wt-stat-${statusClass(it.status)}`}>{statusCode(it.status)}</span>
               <span class="dv-file-name">
                 <span class="wt-name">{parts.name}</span>
-                <Show when={parts.dir}><span class="wt-dir"> {parts.dir}</span></Show>
+                <Show when={parts.dir && !props.tree}><span class="wt-dir"> {parts.dir}</span></Show>
               </span>
               <span class="wt-lines">
                 <Show when={(it.additions ?? 0) > 0}><span class="add">+{it.additions}</span></Show>
@@ -611,6 +824,27 @@ function FileGroup(props: {
         }}
       </For>
     </Show>
+  );
+}
+
+// ── Git LFS object ───────────────────────────────────────────────────────────
+
+function LfsChangeView(props: { change: LfsChange }): JSX.Element {
+  const oid = (o: string | null, size: number | null) => (o ? o.slice(0, 12) : size !== null ? 'working copy' : 'none');
+  return (
+    <div class="lfs-change" role="group" aria-label="Git LFS object">
+      <div class="lfs-change-title"><span class="lfs-badge">LFS</span> Git LFS object — the content is not diffed</div>
+      <dl class="lfs-change-grid">
+        <dt>Object</dt>
+        <dd>
+          <code title={props.change.old_oid ?? undefined}>{oid(props.change.old_oid, props.change.old_size)}</code>
+          {' → '}
+          <code title={props.change.new_oid ?? undefined}>{oid(props.change.new_oid, props.change.new_size)}</code>
+        </dd>
+        <dt>Size</dt>
+        <dd>{formatBytes(props.change.old_size)} → {formatBytes(props.change.new_size)}</dd>
+      </dl>
+    </div>
   );
 }
 
@@ -627,9 +861,15 @@ export interface DiffBodyProps {
   hunkLabel?:    string;
   busy:          boolean;
   onStageHunk:   (idx: number) => void;
+  /** "Discard hunk" next to the stage / unstage button (working-tree diffs). */
+  onDiscardHunk?: (idx: number) => void;
   selected:      Set<string>;
   onLineClick:   (line: DiffLine, shift: boolean) => void;
   blame:         Map<number, BlameLineDTO> | null;
+  /** Stage / unstage hunk buttons (default: whenever lines can be staged). */
+  hunkActions?:  boolean;
+  highlight?:    (line: DiffLine) => Seg[] | null;
+  wrap?:         boolean;
 }
 
 export function DiffBody(props: DiffBodyProps): JSX.Element {
@@ -652,19 +892,22 @@ export function DiffBody(props: DiffBodyProps): JSX.Element {
                   </div>
                 }
               >
-                <div class="dv-lines" classList={{ split: props.split, 'with-blame': !!props.blame }}>
+                <div class="dv-lines" classList={{ split: props.split, 'with-blame': !!props.blame, wrap: !!props.wrap }}>
                   <For each={file().hunks}>
                     {(hunk, hi) => (
                       <>
                         <div class="dv-hunk-header">
                           <span class="dv-hunk-at">@@ -{hunk.oldStart},{hunk.oldCount} +{hunk.newStart},{hunk.newCount} @@</span>
                           <span class="dv-hunk-ctx">{hunk.section}</span>
-                          <Show when={props.canStageHunks}>
+                          <Show when={props.canStageHunks && props.hunkActions !== false}>
                             <button class="diff-stage-hunk" disabled={props.busy} onClick={() => props.onStageHunk(hi())}>{props.hunkLabel ?? 'Stage hunk'}</button>
+                            <Show when={props.onDiscardHunk}>
+                              <button class="diff-stage-hunk wt-danger" disabled={props.busy} onClick={() => props.onDiscardHunk?.(hi())}>Discard hunk</button>
+                            </Show>
                           </Show>
                         </div>
                         <Show when={props.split} fallback={<InlineHunk hunk={hunk} {...props} />}>
-                          <SplitHunk hunk={hunk} />
+                          <SplitHunk hunk={hunk} highlight={props.highlight} />
                         </Show>
                       </>
                     )}
@@ -693,14 +936,14 @@ function InlineHunk(props: DiffBodyProps & { hunk: DiffHunk }) {
             onClick={e => { if (selectable()) props.onLineClick(line, e.shiftKey); }}
           >
             <Show when={props.blame}>
-              <span class="dv-blame" title={b() ? `${b()!.author} · ${formatDate(b()!.date)}\n${b()!.sha.slice(0, 7)} ${b()!.message}` : ''}>
-                <Show when={b()}>{initials(b()!.author)} <span class="dv-blame-date">{new Date(b()!.date * 1000).toLocaleDateString('en', { month: 'short', day: 'numeric', year: '2-digit' })}</span></Show>
+              <span class="dv-blame" title={b() ? `${b()!.author} · ${exactDate(b()!.date)}\n${b()!.sha.slice(0, 7)} ${b()!.message}` : ''}>
+                <Show when={b()}>{initials(b()!.author)} <span class="dv-blame-date">{formatDate(b()!.date, 'short')}</span></Show>
               </span>
             </Show>
             <span class="dv-ln">{line.oldNo ?? ''}</span>
             <span class="dv-ln">{line.newNo ?? ''}</span>
             <span class="dv-sym">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}</span>
-            <span class="dv-code">{line.content}<Show when={line.noNewline}><span class="dv-eof" title="No newline at end of file">⊘</span></Show></span>
+            <span class="dv-code"><CodeText text={line.content} segs={props.highlight?.(line)} /><Show when={line.noNewline}><span class="dv-eof" title="No newline at end of file">⊘</span></Show></span>
           </div>
         );
       }}
@@ -708,16 +951,16 @@ function InlineHunk(props: DiffBodyProps & { hunk: DiffHunk }) {
   );
 }
 
-function SplitHunk(props: { hunk: DiffHunk }) {
+function SplitHunk(props: { hunk: DiffHunk; highlight?: (line: DiffLine) => Seg[] | null }) {
   const rows = createMemo(() => toSplitRows(props.hunk.lines));
   return (
     <For each={rows()}>
       {(row) => (
         <div class="dv-srow">
           <span class="dv-ln" classList={{ [row.left?.kind ?? 'none']: true }}>{row.left?.oldNo ?? ''}</span>
-          <span class="dv-code" classList={{ [row.left?.kind ?? 'none']: true }}>{row.left?.content ?? ''}</span>
+          <span class="dv-code" classList={{ [row.left?.kind ?? 'none']: true }}>{row.left ? <CodeText text={row.left.content} segs={props.highlight?.(row.left)} /> : ''}</span>
           <span class="dv-ln" classList={{ [row.right?.kind ?? 'none']: true }}>{row.right?.newNo ?? ''}</span>
-          <span class="dv-code" classList={{ [row.right?.kind ?? 'none']: true }}>{row.right?.content ?? ''}</span>
+          <span class="dv-code" classList={{ [row.right?.kind ?? 'none']: true }}>{row.right ? <CodeText text={row.right.content} segs={props.highlight?.(row.right)} /> : ''}</span>
         </div>
       )}
     </For>

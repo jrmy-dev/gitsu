@@ -4,6 +4,7 @@ import type { ProviderKind, ProviderUser } from '../types';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { openExternal } from '../utils/external';
 import { showToast } from './Toast';
+import { SelfHostedServers } from './SelfHostedServers';
 
 const PROVIDERS: { id: ProviderKind; label: string; desc: string }[] = [
   { id: 'github',    label: 'GitHub',     desc: 'github.com' },
@@ -11,12 +12,12 @@ const PROVIDERS: { id: ProviderKind; label: string; desc: string }[] = [
   { id: 'bitbucket', label: 'Bitbucket',  desc: 'bitbucket.org' },
 ];
 
-function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
+export function ProviderRow(props: { id: ProviderKind; label: string; desc: string; host?: string; onLogout?: () => void }) {
   const [token, setToken] = createSignal('');
   const [saving, setSaving] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
   const [user, { refetch }] = createResource<ProviderUser | null>(
-    () => invoke<ProviderUser | null>('cmd_get_provider_user', { provider: props.id }).catch(() => null)
+    () => invoke<ProviderUser | null>('cmd_get_provider_user', { provider: props.id, host: props.host ?? null }).catch(() => null)
   );
 
   const save = async () => {
@@ -25,7 +26,7 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
     setSaving(true);
     setError(null);
     try {
-      const u = await invoke<ProviderUser>('cmd_set_provider_token', { provider: props.id, token: t });
+      const u = await invoke<ProviderUser>('cmd_set_provider_token', { provider: props.id, token: t, host: props.host ?? null });
       setToken('');
       showToast(`Connected to ${props.label}`, 'success', u?.login ? `Signed in as ${u.login}` : undefined);
       refetch();
@@ -38,17 +39,18 @@ function ProviderRow(props: { id: ProviderKind; label: string; desc: string }) {
 
   const logout = async () => {
     try {
-      await invoke('cmd_provider_logout', { provider: props.id });
+      await invoke('cmd_provider_logout', { provider: props.id, host: props.host ?? null });
       showToast(`Disconnected from ${props.label}`, 'info');
     } catch (e) {
       toastError(e, 'Logout failed');
     }
     refetch();
+    props.onLogout?.();
   };
 
   const openSettings = async () => {
     try {
-      const url = await invoke<string>('cmd_get_provider_settings_url', { provider: props.id });
+      const url = await invoke<string>('cmd_get_provider_settings_url', { provider: props.id, host: props.host ?? null });
       await openExternal(url);
     } catch (e) {
       toastError(e, 'Could not open token page');
@@ -136,6 +138,7 @@ export function ProviderSettings() {
       <For each={PROVIDERS}>
         {(p) => <ProviderRow {...p} />}
       </For>
+      <SelfHostedServers />
       <p style={{ "font-size": '11px', color: 'var(--fg-4)', margin: '4px 0 0', "line-height": 1.5 }}>
         Tokens are stored securely in your OS keychain and never leave your machine.
       </p>

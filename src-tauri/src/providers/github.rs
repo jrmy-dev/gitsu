@@ -1,19 +1,8 @@
+use crate::providers::api::{Api, Req};
 use crate::providers::types::*;
 
-pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
-    let client = super::http_client();
-    let resp = client
-        .get("https://api.github.com/user")
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "gitsu/0.1")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub: {}", resp.status()));
-    }
-    let d: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+pub async fn get_user(api: &Api) -> Result<ProviderUser, String> {
+    let d = api.send(&Req::get("/user")).await?;
     Ok(ProviderUser {
         id: d["id"].as_u64().unwrap_or(0).to_string(),
         login: d["login"].as_str().unwrap_or("").to_string(),
@@ -23,75 +12,22 @@ pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
     })
 }
 
-pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, String> {
-    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
-    let client = super::http_client();
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/pulls?state=open&per_page=50",
-        owner, repo
-    );
-    let resp = client
-        .get(&url)
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "gitsu/0.1")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("GitHub: {}", resp.status()));
-    }
-    let data: Vec<serde_json::Value> = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(data.iter().map(parse_pr).collect())
+/// `/repos/{owner}/{repo}` with both parts escaped.
+pub fn repo_path(owner: &str, repo: &str) -> Result<String, String> {
+    Ok(format!("/repos/{}/{}", super::path_segment(owner)?, super::path_segment(repo)?))
 }
 
-pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData) -> Result<PR, String> {
-    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
-    let client = super::http_client();
-    let url = format!("https://api.github.com/repos/{}/{}/pulls", owner, repo);
-    let body = serde_json::json!({
-        "title": data.title,
-        "body": data.description,
-        "head": data.head,
-        "base": data.base,
-    });
-    let resp = client
-        .post(&url)
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "gitsu/0.1")
-        .header("Accept", "application/vnd.github+json")
-        .json(&body)
-        .send()
+/// CI of a commit; an unreachable or refusing service reads as no checks.
+pub async fn get_commit_status(api: &Api, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
+    Ok(commit_status(api, owner, repo, sha)
         .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        let err: serde_json::Value = resp.json().await.unwrap_or_default();
-        return Err(err["message"].as_str().unwrap_or("GitHub error").to_string());
-    }
-    let pr: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(parse_pr(&pr))
+        .unwrap_or(CommitStatus { state: StatusState::Unknown, description: None, contexts: vec![] }))
 }
 
-pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
-    let (owner, repo) = (super::path_segment(owner)?, super::path_segment(repo)?);
-    let sha = super::path_segment(sha)?;
-    let client = super::http_client();
-    let url = format!(
-        "https://api.github.com/repos/{}/{}/commits/{}/status",
-        owner, repo, sha
-    );
-    let resp = client
-        .get(&url)
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "gitsu/0.1")
-        .header("Accept", "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Ok(CommitStatus { state: StatusState::Unknown, description: None, contexts: vec![] });
-    }
-    let d: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+/// CI of a commit, failing when the service does not answer (rate limit, permissions).
+pub async fn commit_status(api: &Api, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
+    let path = format!("{}/commits/{}/status", repo_path(owner, repo)?, super::path_segment(sha)?);
+    let d = api.send(&Req::get(path)).await?;
     let state = parse_gh_state(d["state"].as_str().unwrap_or(""));
     let contexts: Vec<StatusContext> = d["statuses"]
         .as_array()
@@ -111,7 +47,7 @@ pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) 
     })
 }
 
-fn parse_gh_state(s: &str) -> StatusState {
+pub fn parse_gh_state(s: &str) -> StatusState {
     match s {
         "success" => StatusState::Success,
         "failure" | "error" => StatusState::Failure,
@@ -120,9 +56,9 @@ fn parse_gh_state(s: &str) -> StatusState {
     }
 }
 
-fn parse_pr(pr: &serde_json::Value) -> PR {
+pub fn parse_pr(pr: &serde_json::Value) -> PR {
     let is_draft = pr["draft"].as_bool().unwrap_or(false);
-    let state = if is_draft {
+    let state = if is_draft && pr["state"].as_str() == Some("open") {
         PRState::Draft
     } else {
         match pr["state"].as_str().unwrap_or("open") {
@@ -143,7 +79,15 @@ fn parse_pr(pr: &serde_json::Value) -> PR {
         head_branch: pr["head"]["ref"].as_str().unwrap_or("").to_string(),
         base_branch: pr["base"]["ref"].as_str().unwrap_or("").to_string(),
         url: pr["html_url"].as_str().unwrap_or("").to_string(),
-        created_at: 0,
-        updated_at: 0,
+        created_at: epoch(&pr["created_at"]),
+        updated_at: epoch(&pr["updated_at"]),
+        draft: is_draft,
+        head_sha: pr["head"]["sha"].as_str().map(str::to_string),
+        author_login: pr["user"]["login"].as_str().unwrap_or("").to_string(),
+        assignees: names(&pr["assignees"], "login"),
+        reviewers: names(&pr["requested_reviewers"], "login"),
+        labels: names(&pr["labels"], "name"),
+        // A deleted fork has no head repository.
+        from_fork: pr["head"]["repo"]["full_name"] != pr["base"]["repo"]["full_name"] && !pr["base"]["repo"].is_null(),
     }
 }

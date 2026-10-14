@@ -1,118 +1,297 @@
 import { createVirtualizer } from '@tanstack/solid-virtual';
-import { createSignal, createEffect, createMemo, Index, Show, on, onCleanup, untrack } from 'solid-js';
+import { createSignal, createEffect, createMemo, For, Index, Match, Show, Switch, on, onCleanup, untrack } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import {
   selectedCommitSha, setSelectedCommitSha, commitFilter, commitScope, setCommitCount,
   repoVersion, notifyRepoChanged, openRepos,
 } from '../stores/repoStore';
 import { openModal, appSettings } from '../stores/appStore';
-import type { CommitInfo, CommitType, ReflogEntry, StashInfo } from '../types';
+import type { BranchInfo, CommitType, TagInfo } from '../types';
 import { TypeBadge } from './primitives';
-import { useDraggable, registerDropTarget } from '../dnd';
+import { dragSubject, registerSubjectTarget } from './DropMenu';
+import { dragging } from '../stores/dragStore';
 import { showToast } from './Toast';
-import { confirm, promptText } from './ConfirmDialog';
+import { promptText } from './ConfirmDialog';
 import { errorMessage } from '../utils/errorHandler';
 import { CommitContextMenu, type CommitMenuTarget } from './CommitContextMenu';
 import { runRepoAction } from '../gitActions';
-import { computeLaneLayout, type GraphLayout } from './graph/laneLayout';
+import { LaneAllocator, type GraphLayout } from './graph/laneLayout';
 import {
-  buildGraphRows, filterByScope, findHeadSha, groupRefs, searchMatches, stepMatch,
-  WIP_SHA, type GraphRow, type RefGroup,
+  buildGraphRows, commitDescription, filterByScope, firstChildIndex, firstParentIndex, groupRefs, reachableRows, refSubject,
+  WIP_SHA, worktreeLabel, worktreeSummary, type GraphRow, type RefGroup, type WorktreeWip,
 } from './graph/graphModel';
 import { GraphCanvas, DENSITY_GEOMETRY, laneVar } from './graph/GraphCanvas';
 import { RefPills } from './graph/RefPills';
-import { RefContextMenu, checkoutRef } from './graph/RefContextMenu';
-import { setMatchInfo, registerMatchJump, setStashShas } from './graph/graphStore';
+import { RefContextMenu, checkoutRef, type RefViewActions } from './graph/RefContextMenu';
+import {
+  setMatchInfo, registerMatchJump, registerGraphNav, registerCommitFocus, registerCommitReveal, setStashShas, authorFilter, setAuthorFilter,
+  setSelectedWorktreeWip,
+} from './graph/graphStore';
+import { createHistorySearch, isEmptyQuery, mergeMatches, parseSearchQuery, stepMerged } from './graph/historySearch';
+import { createGraphData, PAGE_SIZE, reloadCount } from './graph/graphData';
+import {
+  ALL_TAGS, existingRefNames, filterKey, graphFilterOf, graphPrefsFor, hiddenCount, pruneMissingRefs, refDisplayName,
+  refTipSha, showAllRefs, updateGraphPrefs, withHidden, withSolo, type GraphRefPrefs,
+} from './graph/graphPrefs';
+import { GraphOptionsMenu, HiddenRefsMenu, type GraphOption } from './graph/GraphHeaderMenus';
+import { MenuHeader, MenuItem, MenuShell } from './graph/GraphMenu';
+import { ColumnMenu, GraphHeader } from './graph/GraphHeader';
+import { columnLayout, gridTemplate, visibleColumns, type ColumnId } from './graph/columns';
+import { AuthorAvatar } from './graph/AuthorAvatar';
+import { commitStatsOf, requestCommitStats } from './graph/commitStats';
+import { commitShasIn, SIGNATURE_SETTLE_MS } from './graph/signatureMarks';
+import { requestSignatures, signatureGeneration } from '../stores/signatures';
+import { SignatureMark } from './SignatureBadge';
+import {
+  clickSelect, compareTarget, EMPTY_SELECTION, extendSelection, multiSelected, newestFirst, oldestFirst, selection, setSelection,
+  type Selection,
+} from './graph/selection';
+import { cherryPickMany, MultiCommitMenu, openCompare, revertMany } from './graph/MultiCommitMenu';
+import { REWRITE_LABEL, rewriteAvailability, rewriteHistory, type RewriteKind } from './graph/rewrite';
+import { exportChanges, SCOPE_LABEL } from '../patches';
+import { Icon } from '../icons';
+import { actionForKey, runAction } from '../actions/registry';
 import { isContextMenuKey, menuPointFor } from '../utils/a11y';
+import { exactDate, formatDate } from '../utils/dateFormat';
 
-const MAX_COMMITS = 5000;
 const MAX_GRAPH_LANES = 14;   // deeper lanes fold onto the last one; keeps the message column readable
-const REFS_W = 184;
+const NO_ROWS = new Set<number>();
+/** Rows from the end at which lazy loading asks for the next page. */
+const LAZY_MARGIN = 150;
+
 
 interface GraphProps { repoId: string | null }
 
 interface CommitMenuState { target: CommitMenuTarget; isHead: boolean; x: number; y: number }
 interface RefMenuState    { sha: string; groups: RefGroup[]; group: RefGroup | null; x: number; y: number }
+interface ParentMenuState { sha: string; parents: string[]; x: number; y: number }
+interface PointMenu       { x: number; y: number }
+interface MultiMenuState  { x: number; y: number }
 
 const EMPTY_LAYOUT: GraphLayout = { rows: [], laneCount: 0, danglingLanes: [] };
 
+/** Subject widths (%) of the placeholder rows shown while history loads. */
+const SKELETON_ROWS = [46, 38, 52, 30, 44, 36, 50, 28, 40, 34, 48, 32];
+
 export function Graph(props: GraphProps) {
-  const [allRows,  setAllRows]  = createSignal<GraphRow[]>([]);
-  const [headSha,  setHeadSha]  = createSignal<string | null>(null);
-  const [loading,  setLoading]  = createSignal(false);
-  const [loadErr,  setLoadErr]  = createSignal<string | null>(null);
-  const [loadedId, setLoadedId] = createSignal<string | null>(null);
+  const data = createGraphData();
+  const headSha = data.headSha;
+  const loading = data.loading;
+  const loadErr = data.loadErr;
+  const loadedId = data.loadedId;
   const [commitMenu, setCommitMenu] = createSignal<CommitMenuState | null>(null);
   const [refMenu,    setRefMenu]    = createSignal<RefMenuState | null>(null);
+  const [parentMenu, setParentMenu] = createSignal<ParentMenuState | null>(null);
+  const [hiddenMenu, setHiddenMenu] = createSignal<PointMenu | null>(null);
+  const [optionsMenu, setOptionsMenu] = createSignal<PointMenu | null>(null);
+  const [columnsMenu, setColumnsMenu] = createSignal<PointMenu | null>(null);
+  const [multiMenu,  setMultiMenu]  = createSignal<MultiMenuState | null>(null);
+  const [wipMenu,    setWipMenu]    = createSignal<PointMenu | null>(null);
+  const [hoverSha,   setHoverSha]   = createSignal<string | null>(null);
   let scrollEl!: HTMLDivElement;
+  let headerEl: HTMLDivElement | undefined;
 
   const geo = () => DENSITY_GEOMETRY[appSettings().density] ?? DENSITY_GEOMETRY.regular;
 
-  // ── Data loading ────────────────────────────────────────────────────────────
-  let loadSeq = 0;
-  createEffect(on([() => props.repoId, repoVersion], ([id]) => { void load(id); }));
+  // ── View preferences (hidden / soloed refs, pinned branch) ─────────────────
+  const repoPath = () => openRepos().find(r => r.id === props.repoId)?.path ?? null;
+  const prefs = createMemo(() => graphPrefsFor(repoPath()));
+  const setPrefs = (fn: (p: GraphRefPrefs) => GraphRefPrefs) => {
+    const path = repoPath();
+    if (path) updateGraphPrefs(path, fn);
+  };
+  const viewActions = (): RefViewActions => ({
+    pinned: prefs().pinned,
+    solo: prefs().solo,
+    anyHidden: hiddenCount(prefs()) > 0,
+    hide: (names) => setPrefs(p => names.reduce((acc, n) => withHidden(acc, n, true), p)),
+    setSolo: (names, on) => setPrefs(p => names.reduce((acc, n) => withSolo(acc, n, on), p)),
+    pin: (name) => { setPrefs(p => ({ ...p, pinned: name })); if (name) queueMicrotask(() => void jumpToRef(name)); },
+    hideStashes: () => setPrefs(p => ({ ...p, hideStashes: true })),
+    showAll: () => setPrefs(showAllRefs),
+  });
 
-  async function load(id: string | null) {
-    const seq = ++loadSeq;
-    if (!id) { setAllRows([]); setHeadSha(null); setLoadedId(null); setStashShas(new Set<string>()); return; }
-    const switching = untrack(loadedId) !== id;
-    if (switching) { setLoading(true); setAllRows([]); }
-    try {
-      const [commits, stashes] = await Promise.all([
-        invoke<CommitInfo[]>('cmd_list_commits', { repoId: id, maxCount: MAX_COMMITS }),
-        invoke<StashInfo[]>('cmd_list_stashes', { repoId: id }).catch(() => [] as StashInfo[]),
-      ]);
-      let head = findHeadSha(commits);
-      if (!head && commits.length) {
-        // Detached HEAD without local changes: the reflog's newest entry is HEAD.
-        const reflog = await invoke<ReflogEntry[]>('cmd_get_reflog', { repoId: id, limit: 1 }).catch(() => [] as ReflogEntry[]);
-        head = reflog[0]?.sha ?? null;
+  // Hidden / soloed / pinned refs that were deleted or renamed are forgotten.
+  createEffect(on([() => props.repoId, repoVersion], ([id]) => {
+    const p = untrack(prefs);
+    if (!id || (!p.hidden.length && !p.solo.length && !p.pinned)) return;
+    void Promise.all([
+      invoke<BranchInfo[]>('cmd_list_branches', { repoId: id }),
+      invoke<TagInfo[]>('cmd_list_tags', { repoId: id }),
+    ]).then(([branches, tags]) => {
+      if (props.repoId !== id) return;
+      const { prefs: next, vanishedSolo } = pruneMissingRefs(untrack(prefs), existingRefNames(branches, tags));
+      if (next === untrack(prefs)) return;
+      setPrefs(() => next);
+      if (vanishedSolo.length) {
+        const what = vanishedSolo.map(refDisplayName).join(', ');
+        const rest = next.solo.length ? 'It was removed from the soloed refs.' : 'The graph shows all refs again.';
+        showToast('Soloed ref no longer exists', 'info', `${what}: ${rest}`);
       }
-      if (seq !== loadSeq || props.repoId !== id) return; // repo switched or newer load started
+    }, () => {});
+  }));
 
-      const rows = buildGraphRows(commits, stashes);
-      setAllRows(rows);
-      setStashShas(new Set(stashes.map(s => s.sha)));
-      setHeadSha(head);
-      setLoadErr(null);
-      setLoadedId(id);
-      if (switching && scrollEl) scrollEl.scrollTop = 0;
+  // ── Data loading ────────────────────────────────────────────────────────────
+  const visibleFilter = createMemo(() => filterKey(prefs()));
+  createEffect(on([() => props.repoId, repoVersion, visibleFilter, () => prefs().hideStashes], ([id], prev) => {
+    if (!id) { data.clear(); return; }
+    const switching = untrack(loadedId) !== id || prev?.[0] !== id;
+    const p = untrack(prefs);
+    const count = switching
+      ? appSettings().graph_initial_commits
+      : reloadCount(appSettings().graph_initial_commits, untrack(data.loaded), untrack(data.showAll));
+    void data.reload({ repoId: id, filter: graphFilterOf(p), count, withStashes: !p.hideStashes }, { switching }).then(() => {
+      if (props.repoId === id && switching && scrollEl) scrollEl.scrollTop = 0;
+    });
+  }));
 
-      // Drop a selection that no longer exists (amended / reset away / WIP committed).
-      const sel = untrack(selectedCommitSha);
-      if (sel && !rows.some(r => r.sha === sel)) setSelectedCommitSha(null);
-    } catch (e) {
-      if (seq !== loadSeq || props.repoId !== id) return;
-      setLoadErr(errorMessage(e, 'Could not load history'));
-      if (switching) setAllRows([]);
-    } finally {
-      if (seq === loadSeq) setLoading(false);
-    }
-  }
+  // Other worktrees with uncommitted changes: one WIP row each, above their HEAD commit.
+  const [worktreeWips, setWorktreeWips] = createSignal<WorktreeWip[]>([]);
+  let wipSeq = 0;
+  createEffect(on([() => props.repoId, repoVersion, () => appSettings().graph_worktree_wip], ([id], prev) => {
+    const seq = ++wipSeq;
+    if (prev?.[0] !== id) setWorktreeWips([]);
+    if (!id || !appSettings().graph_worktree_wip) { setWorktreeWips([]); return; }
+    invoke<WorktreeWip[]>('cmd_worktree_wips', { repoId: id }).then(
+      list => { if (seq === wipSeq && props.repoId === id) setWorktreeWips(list ?? []); },
+      () => { if (seq === wipSeq) setWorktreeWips([]); },
+    );
+  }));
+
+  const allRows = createMemo(() => buildGraphRows(data.commits(), data.stashes(), worktreeWips(), !data.hasMore()));
+  createEffect(() => setStashShas(new Set(data.stashes().map(s => s.sha))));
+  // Drop a selection that no longer exists (amended / reset away / WIP committed).
+  // A commit selected outside the loaded rows (sidebar, search) is kept.
+  createEffect(on(allRows, (r, prev) => {
+    const sel = untrack(selectedCommitSha);
+    if (!sel || untrack(loadedId) !== props.repoId || r.some(x => x.sha === sel)) return;
+    if (prev?.some(x => x.sha === sel)) setSelectedCommitSha(null);
+  }, { defer: true }));
 
   // ── Derived model ───────────────────────────────────────────────────────────
   const rows = createMemo(() => filterByScope(allRows(), commitScope(), headSha()));
+  const pinnedSha = createMemo(() => {
+    const pin = prefs().pinned;
+    return pin ? refTipSha(rows(), pin) : null;
+  });
+  // Pages appended to the same rows continue the previous allocation instead of starting over.
+  let allocator: LaneAllocator | null = null;
   const layout = createMemo(() => {
     const r = rows();
-    if (!r.length) return EMPTY_LAYOUT;
-    const mainTip = r[0].kind === 'wip' ? WIP_SHA : headSha();
-    return computeLaneLayout(r, { mainTip });
+    if (!r.length) { allocator = null; return EMPTY_LAYOUT; }
+    const wanted = pinnedSha() ?? (r[0].kind === 'wip' ? WIP_SHA : headSha());
+    // A tip outside the loaded rows (HEAD hidden or further down) reserves nothing yet.
+    const mainTip = wanted && r.some(x => x.sha === wanted) ? wanted : null;
+    if (!allocator || allocator.mainTip !== mainTip || allocator.tipPending || !allocator.extends(r)) {
+      allocator = new LaneAllocator(mainTip);
+      allocator.append(r);
+    } else if (r.length > allocator.shas.length) {
+      allocator.append(r.slice(allocator.shas.length));
+    }
+    return allocator.layout();
   });
   const indexBySha = createMemo(() => {
     const m = new Map<string, number>();
     rows().forEach((r, i) => m.set(r.sha, i));
     return m;
   });
-  const matches = createMemo(() => searchMatches(rows(), commitFilter()));
+  // ── Search (loaded rows at once, the whole history in the background) ─────────
+  const search = createHistorySearch();
+  const parsedQuery = createMemo(() => parseSearchQuery(commitFilter()));
+  const searchActive = createMemo(() => !isEmptyQuery(parsedQuery(), authorFilter()));
+  createEffect(on(() => props.repoId, () => setAuthorFilter([]), { defer: true }));
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => { clearTimeout(searchTimer); search.cancel(); });
+  createEffect(on([() => props.repoId, commitFilter, authorFilter, visibleFilter, repoVersion], ([id, text, authors]) => {
+    clearTimeout(searchTimer);
+    // Hits of the previous query must not be merged with the new one during the debounce.
+    search.reset();
+    if (!id || !untrack(searchActive)) { search.run(id ?? '', null, '', []); return; }
+    const filter = graphFilterOf(untrack(prefs));
+    // Debounced: each keystroke would restart the scan.
+    searchTimer = setTimeout(() => { void search.run(id, filter, text, authors); }, 250);
+  }));
+  const merged = createMemo(() => (searchActive() ? mergeMatches(rows(), indexBySha(), parsedQuery(), authorFilter(), search.hits()) : null));
+  const matches = () => merged()?.loaded ?? null;
   const matchSet = createMemo(() => { const m = matches(); return m ? new Set(m) : null; });
   const selectedIndex = () => { const s = selectedCommitSha(); return s ? indexBySha().get(s) ?? -1 : -1; };
 
+  // ── Multi-selection ─────────────────────────────────────────────────────────
+  /** Rows a range selection walks over (stash entries are not commits of the history). */
+  const selectable = createMemo(() => rows().filter(r => r.kind === 'commit' || r.kind === 'wip').map(r => r.sha));
+  createEffect(() => {
+    const i = selectedIndex();
+    setSelectedWorktreeWip(i >= 0 ? rows()[i]?.worktree ?? null : null);
+  });
+  onCleanup(() => setSelectedWorktreeWip(null));
+  const currentSelection = (): Selection => {
+    const s = selection();
+    const cur = selectedCommitSha();
+    return s.cursor === cur ? s : { anchor: cur, cursor: cur, shas: cur ? [cur] : [] };
+  };
+  function applySelection(next: Selection, align: 'auto' | 'center' | null = null) {
+    setSelection(next);
+    setSelectedCommitSha(next.cursor);
+    const idx = next.cursor ? indexBySha().get(next.cursor) : undefined;
+    if (align && idx !== undefined) virtualizer.scrollToIndex(idx, { align });
+  }
+  // Any other way of selecting (arrows, sidebar, search, repository switch) ends a multi-selection.
+  createEffect(on(selectedCommitSha, (s) => {
+    if (selection().cursor === s) return;
+    setSelection(s ? { anchor: s, cursor: s, shas: [s] } : EMPTY_SELECTION);
+  }));
+  const selectedSet = createMemo(() => {
+    const out = new Set<number>();
+    const m = indexBySha();
+    for (const s of multiSelected()) { const i = m.get(s); if (i !== undefined) out.add(i); }
+    const cur = selectedIndex();
+    if (cur >= 0) out.add(cur);
+    return out;
+  });
+  const multi = createMemo(() => {
+    const shas = multiSelected();
+    if (!shas.length) return null;
+    const order = selectable();
+    return { shas, compare: compareTarget(shas, order), oldestFirst: oldestFirst(shas, order), newestFirst: newestFirst(shas, order) };
+  });
+  const clearMulti = () => { const c = selectedCommitSha(); setSelection(c ? { anchor: c, cursor: c, shas: [c] } : EMPTY_SELECTION); };
+
+  // ── History rewriting (reword, drop, move, squash, fixup, edit) ─────────────
+  const rewriteCan = (kind: RewriteKind, shas: string[]) => rewriteAvailability(kind, shas, rows(), headSha());
+  function startRewrite(kind: RewriteKind, shas: string[]) {
+    const id = props.repoId;
+    if (!id) return;
+    const ordered = shas.length > 1 ? oldestFirst(shas, selectable()) : shas;
+    const messages = ordered.map(s => rows()[indexBySha().get(s) ?? -1]?.commit.message ?? '');
+    void rewriteHistory(id, kind, ordered, messages);
+  }
+  /** Interactive cherry-pick panel with the selected commits, oldest first. */
+  function pickInteractive(shas: string[]) {
+    const commits = shas.map(s => rows()[indexBySha().get(s) ?? -1]?.commit).filter(c => !!c)
+      .map(c => ({ sha: c.sha, message_short: c.message_short, author: c.author }));
+    openModal('cherry-pick-sequence', { commits });
+  }
+
+  // ── Ref hover highlight ─────────────────────────────────────────────────────
+  // Rows reachable from the hovered pill's commit, exact for the rendered window.
+  const highlight = createMemo(() => {
+    const s = hoverSha();
+    if (!s) return null;
+    const i = indexBySha().get(s);
+    return i === undefined ? null : reachableRows(rows(), indexBySha(), i, range().end);
+  });
+
   createEffect(() => setCommitCount(rows().reduce((n, r) => n + (r.kind === 'commit' ? 1 : 0), 0)));
   createEffect(() => {
-    const m = matches();
+    const m = merged();
     if (!m) { setMatchInfo(null); return; }
-    const pos = m.indexOf(selectedIndex());
-    setMatchInfo({ count: m.length, position: pos + 1 });
+    const pos = m.loaded.indexOf(selectedIndex());
+    setMatchInfo({
+      count: m.loaded.length + m.unloaded.length,
+      position: pos + 1,
+      partial: !search.complete(),
+      searching: search.searching(),
+    });
   });
 
   const laneCount = () => Math.max(1, layout().laneCount);
@@ -120,6 +299,25 @@ export function Graph(props: GraphProps) {
     const g = geo();
     return g.pad * 2 + Math.min(laneCount(), MAX_GRAPH_LANES) * g.laneW;
   };
+
+  // ── Columns ─────────────────────────────────────────────────────────────────
+  // Ids only: resizing (new widths) must not rebuild every row's cells.
+  const colIds = createMemo<ColumnId[]>(() => visibleColumns(columnLayout()).map(c => c.id), [], { equals: (a, b) => a.join() === b.join() });
+  /** The ref connector line only makes sense when the refs column touches the graph. */
+  const refsBeforeGraph = () => { const ids = colIds(); const i = ids.indexOf('graph'); return i > 0 && ids[i - 1] === 'refs'; };
+  // The SVG is positioned over the graph column, wherever the column order puts it.
+  const [graphX, setGraphX] = createSignal(0);
+  const measureGraphX = () => {
+    const cell = headerEl?.querySelector<HTMLElement>('[data-col="graph"]');
+    if (cell) setGraphX(cell.offsetLeft);
+  };
+  createEffect(on([colIds, columnLayout, graphW], () => requestAnimationFrame(measureGraphX)));
+  createEffect(() => {
+    if (!headerEl || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measureGraphX());
+    ro.observe(headerEl);
+    onCleanup(() => ro.disconnect());
+  });
 
   // ── Virtualization ──────────────────────────────────────────────────────────
   const virtualizer = createVirtualizer({
@@ -145,6 +343,82 @@ export function Graph(props: GraphProps) {
     return s;
   });
 
+  // Diff stats of the visible commits, for the Changes column.
+  createEffect(on([range, rows, colIds], ([{ start, end }, r, ids]) => {
+    const id = props.repoId;
+    if (!id || !ids.includes('changes')) return;
+    const shas: string[] = [];
+    for (let i = start; i <= end && i < r.length; i++) if (r[i].kind === 'commit') shas.push(r[i].sha);
+    if (shas.length) requestCommitStats(id, shas);
+  }));
+
+  // Signature marks of the visible commits: one request once the scrolling settles.
+  createEffect(on([range, rows, () => props.repoId, signatureGeneration], ([{ start, end }, r, id]) => {
+    if (!id) return;
+    const shas = commitShasIn(r, start, end);
+    if (!shas.length) return;
+    const timer = setTimeout(() => {
+      if (props.repoId === id) void requestSignatures(id, shas);
+    }, SIGNATURE_SETTLE_MS);
+    onCleanup(() => clearTimeout(timer));
+  }));
+
+  // ── Paging ──────────────────────────────────────────────────────────────────
+  createEffect(on(range, ({ end }) => {
+    if (!appSettings().graph_lazy_loading || !data.hasMore() || data.loadingMore()) return;
+    if (end >= rows().length - 1 - LAZY_MARGIN) void data.loadMore(PAGE_SIZE);
+  }));
+
+  /**
+   * Row index of `rev` (SHA or ref name), loading the history down to it when it is below the
+   * loaded rows; -1 when it is not part of the visible history.
+   */
+  async function findOrLoad(rev: string): Promise<number> {
+    const known = indexBySha().get(rev);
+    if (known !== undefined) return known;
+    const repoId = props.repoId;
+    if (!repoId) return -1;
+    try {
+      const hit = await invoke<{ sha: string; index: number } | null>('cmd_graph_locate', { repoId, filter: graphFilterOf(prefs()), rev });
+      if (!hit || props.repoId !== repoId) return -1;
+      await data.ensureLoaded(hit.index);
+      return props.repoId === repoId ? indexBySha().get(hit.sha) ?? -1 : -1;
+    } catch {
+      return -1;
+    }
+  }
+
+  async function revealSha(rev: string, what: string) {
+    const idx = await findOrLoad(rev);
+    if (idx >= 0) { selectIndex(idx, 'center'); return; }
+    showToast(`${what} is not shown in the graph`, 'info', 'It may be hidden by the current scope or hidden refs.');
+  }
+
+  async function jumpToRef(full: string) {
+    const tip = refTipSha(rows(), full);
+    await revealSha(tip ?? full, refDisplayName(full));
+  }
+
+  function jumpHead() {
+    const h = headSha();
+    if (h) void revealSha(h, 'HEAD'); else showToast('HEAD is not shown in the graph', 'info');
+  }
+
+  function goToParent(chooseForMerge: boolean) {
+    const cur = selectedIndex();
+    const row = rows()[cur];
+    if (!row) { selectIndex(0); return; }
+    const parents = row.parents;
+    if (!parents.length) { showToast('This commit has no parent', 'info'); return; }
+    if (parents.length > 1 && chooseForMerge) {
+      const el = scrollEl?.querySelector('.gr-row.selected');
+      const pt = el ? menuPointFor(el) : { x: 200, y: 200 };
+      setParentMenu({ sha: row.sha, parents, x: pt.x, y: pt.y });
+      return;
+    }
+    void revealSha(parents[0], 'The parent commit');
+  }
+
   // ── Selection & keyboard ────────────────────────────────────────────────────
   function selectIndex(i: number, align: 'auto' | 'center' = 'auto') {
     const r = rows();
@@ -167,10 +441,37 @@ export function Graph(props: GraphProps) {
     if (isContextMenuKey(e)) {
       const r = rows()[cur];
       const el = scrollEl?.querySelector('.gr-row.selected');
-      if (r?.kind !== 'commit' || !el) return;
+      if (!el) return;
+      if (multiSelected().length) { e.preventDefault(); const p = menuPointFor(el); setMultiMenu({ x: p.x, y: p.y }); return; }
+      if (r?.kind !== 'commit') return;
       e.preventDefault();
       const p = menuPointFor(el);
       setCommitMenu({ target: { sha: r.sha, message_short: r.commit.message_short, author: r.commit.author, date: r.commit.date }, isHead: r.sha === headSha(), x: p.x, y: p.y });
+      return;
+    }
+    // Alt + ↑ / ↓ moves the selected commit (a rewrite of the branch), over the diff navigation.
+    if (e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      const r = rows()[cur];
+      if (r?.kind !== 'commit' || multiSelected().length) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const kind: RewriteKind = e.key === 'ArrowUp' ? 'move-up' : 'move-down';
+      const can = rewriteCan(kind, [r.sha]);
+      if (can !== true) { showToast(can, 'info', REWRITE_LABEL[kind]); return; }
+      startRewrite(kind, [r.sha]);
+      return;
+    }
+    if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      applySelection(extendSelection(currentSelection(), e.key === 'ArrowDown' ? 1 : -1, selectable()), 'auto');
+      return;
+    }
+    if (e.key === 'Escape' && multiSelected().length) { e.preventDefault(); clearMulti(); return; }
+    // j / k / first parent / first child: rebindable graph actions.
+    const hit = actionForKey(e, 'graph');
+    if (hit) {
+      e.preventDefault();
+      runAction(hit.action);
       return;
     }
     switch (e.key) {
@@ -187,12 +488,58 @@ export function Graph(props: GraphProps) {
     e.preventDefault();
   }
 
-  // Search: Enter / Shift+Enter in the filter box jump between matches.
+  registerGraphNav((move) => {
+    const cur = selectedIndex();
+    if (move === 'next') { selectIndex(cur < 0 ? 0 : cur + 1); return; }
+    if (move === 'prev') { selectIndex(cur < 0 ? 0 : cur - 1); return; }
+    if (move === 'head') { jumpHead(); return; }
+    if (move === 'pinned') {
+      const pin = prefs().pinned;
+      if (pin) void jumpToRef(pin); else showToast('No branch is pinned', 'info', 'Right-click a branch › Pin to the left.');
+      return;
+    }
+    if (cur < 0) { selectIndex(0); return; }
+    if (move === 'parent') { goToParent(true); return; }
+    if (move === 'firstParent') {
+      const target = firstParentIndex(rows(), cur);
+      if (target >= 0) selectIndex(target); else goToParent(false);
+      return;
+    }
+    const target = firstChildIndex(rows(), cur);
+    if (target >= 0) selectIndex(target);
+  });
+  onCleanup(() => registerGraphNav(null));
+
+  registerCommitFocus((sha) => {
+    const idx = indexBySha().get(sha) ?? [...indexBySha().entries()].find(([k]) => k.startsWith(sha))?.[1];
+    if (idx === undefined) return false;
+    selectIndex(idx, 'center');
+    return true;
+  });
+  onCleanup(() => registerCommitFocus(null));
+
+  registerCommitReveal(async (rev) => {
+    const idx = await findOrLoad(rev);
+    if (idx < 0) return false;
+    selectIndex(idx, 'center');
+    return true;
+  });
+  onCleanup(() => registerCommitReveal(null));
+
+  // Search: Enter / Shift+Enter in the filter box jump between matches, loading the
+  // history down to a match found beyond the loaded rows.
   registerMatchJump((dir) => {
-    const m = matches();
+    const m = merged();
     if (!m) return;
-    const next = stepMatch(m, selectedIndex(), dir);
-    if (next !== null) selectIndex(next, 'center');
+    const next = stepMerged(m, selectedIndex(), dir);
+    if (!next) return;
+    if (next.kind === 'row') { selectIndex(next.index, 'center'); return; }
+    const sha = next.hit.sha;
+    void data.ensureLoaded(next.hit.index).then(() => {
+      const idx = indexBySha().get(sha);
+      if (idx !== undefined) selectIndex(idx, 'center');
+      else showToast('This match is not shown in the graph', 'info', 'It may be hidden by the current scope.');
+    });
   });
   onCleanup(() => { registerMatchJump(null); setMatchInfo(null); });
 
@@ -223,22 +570,6 @@ export function Graph(props: GraphProps) {
     await runRepoAction(id, () => invoke('cmd_create_branch', { repoId: id, name, fromSha: sha }), `Branch "${name}" created`, 'Create branch failed');
   }
 
-  async function onDropOnCommit(targetSha: string, action: string, sourceSha: string) {
-    const id = props.repoId;
-    if (!id) return;
-    if (action === 'cherry-pick') {
-      await runRepoAction(id, () => invoke('cmd_cherry_pick', { repoId: id, commitSha: sourceSha }), `Cherry-picked ${sourceSha.slice(0, 7)}`, 'Cherry-pick failed');
-    } else if (action === 'reset') {
-      const ok = await confirm({
-        title: 'Mixed reset', message: 'Move the current branch to this commit? Later changes stay in the working tree.',
-        detail: targetSha.slice(0, 7), confirmLabel: 'Reset (mixed)',
-      });
-      if (ok) await runRepoAction(id, () => invoke('cmd_reset', { repoId: id, toSha: targetSha, mode: 'mixed' }), `Reset to ${targetSha.slice(0, 7)}`, 'Reset failed');
-    } else {
-      showToast('Not supported yet', 'info', `Drag action "${action}"`);
-    }
-  }
-
   const wipSummary = () => {
     const repo = openRepos().find(r => r.id === props.repoId);
     if (!repo) return '';
@@ -250,22 +581,74 @@ export function Graph(props: GraphProps) {
     return parts.join(' · ');
   };
 
+  const pointBelow = (e: MouseEvent): PointMenu => {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    return { x: r.left, y: r.bottom + 2 };
+  };
+
+  const graphOptions = (): GraphOption[][] => {
+    const p = prefs();
+    const pinned = p.pinned;
+    const tagsHidden = p.hidden.includes(ALL_TAGS);
+    return [
+      [
+        { label: 'Show all commits', hint: data.hasMore() ? `${data.total().toLocaleString('en')} in total` : 'all loaded',
+          disabled: !data.hasMore() || data.loadingMore(), run: () => void data.loadAll() },
+        { label: `Load ${PAGE_SIZE.toLocaleString('en')} more commits`, disabled: !data.hasMore() || data.loadingMore(), run: () => void data.loadMore(PAGE_SIZE) },
+      ],
+      [
+        { label: 'Jump to HEAD', run: jumpHead },
+        ...(pinned ? [
+          { label: `Jump to ${refDisplayName(pinned)}`, hint: 'pinned', run: () => void jumpToRef(pinned) },
+          { label: `Unpin ${refDisplayName(pinned)}`, run: () => setPrefs(x => ({ ...x, pinned: null })) },
+        ] : []),
+      ],
+      [
+        { label: 'Columns…', run: () => { const m = optionsMenu(); setColumnsMenu(m ?? { x: 200, y: 120 }); } },
+      ],
+      [
+        { label: tagsHidden ? 'Show tags' : 'Hide all tags', run: () => setPrefs(x => withHidden(x, ALL_TAGS, !tagsHidden)) },
+        { label: p.hideStashes ? 'Show stashes' : 'Hide stashes', run: () => setPrefs(x => ({ ...x, hideStashes: !x.hideStashes })) },
+        { label: 'Show all refs', disabled: hiddenCount(p) === 0, run: () => setPrefs(showAllRefs) },
+      ],
+    ];
+  };
+
   return (
-    <div class="graph-wrap-outer gr" style={`--graph-w:${graphW()}px;--refs-w:${REFS_W}px;--gr-row-h:${geo().rowH}px`}>
-      <div class="gr-header">
-        <div>Branch / Tag</div>
-        <div>Graph</div>
-        <div>Commit message</div>
-        <div>Author</div>
-        <div>SHA</div>
-        <div class="gr-h-time">Date</div>
-      </div>
+    <div
+      class="graph-wrap-outer gr"
+      classList={{ 'gr-no-connector': !refsBeforeGraph(), 'gr-compact': columnLayout().compact }}
+      style={`--graph-w:${graphW()}px;--graph-x:${graphX()}px;--gr-cols:${gridTemplate(columnLayout(), graphW())};--gr-row-h:${geo().rowH}px`}
+    >
+      <GraphHeader
+        ref={el => (headerEl = el)}
+        refsTools={
+          <span class="gr-h-tools">
+            <Show when={hiddenCount(prefs()) > 0}>
+              <button class="gr-h-btn" title="Hidden refs" aria-label={`${hiddenCount(prefs())} hidden ref${hiddenCount(prefs()) === 1 ? '' : 's'}`} onClick={(e) => setHiddenMenu(pointBelow(e))}>
+                {Icon.eyeOff(12)}<span>{hiddenCount(prefs())}</span>
+              </button>
+            </Show>
+            <Show when={prefs().pinned}>
+              {(pin) => (
+                <button class="gr-h-btn" title={`Jump to the pinned branch ${refDisplayName(pin())}`} aria-label="Jump to the pinned branch" onClick={() => void jumpToRef(pin())}>
+                  {Icon.pin(12)}
+                </button>
+              )}
+            </Show>
+            <button class="gr-h-btn" title="Graph options" aria-label="Graph options" onClick={(e) => setOptionsMenu(pointBelow(e))}>
+              {Icon.more(12)}
+            </button>
+          </span>
+        }
+      />
 
       <div
         class="graph-container gr-scroll"
         ref={el => (scrollEl = el)}
         tabIndex={0}
         onKeyDown={onKeyDown}
+        onScroll={() => { if (hoverSha()) setHoverSha(null); }}
       >
         <Show when={loadErr() && !rows().length}>
           <div class="gr-empty">
@@ -281,7 +664,17 @@ export function Graph(props: GraphProps) {
           </div>
         </Show>
         <Show when={loading() && !allRows().length}>
-          <div class="gr-empty"><div class="gr-empty-sub">Loading history…</div></div>
+          <div class="gr-skeleton" role="status" aria-label="Loading history…">
+            <For each={SKELETON_ROWS}>
+              {(width, i) => (
+                <div class="gr-sk-row" style={{ height: `${geo().rowH}px`, 'padding-left': `${16 + (i() % 3) * 14}px`, opacity: 1 - i() * 0.06 }}>
+                  <span class="sk sk-dot" />
+                  <span class="sk sk-line" style={{ width: `${width}%` }} />
+                  <span class="sk sk-meta" />
+                </div>
+              )}
+            </For>
+          </div>
         </Show>
 
         <div class="gr-body" style={`height:${virtualizer.getTotalSize()}px`}>
@@ -293,7 +686,7 @@ export function Graph(props: GraphProps) {
               const sha = () => row()?.sha ?? '';
               const kind = () => row()?.kind ?? 'commit';
               const isCommit = () => kind() === 'commit';
-              const isSelected = () => selectedCommitSha() === sha() && !!sha();
+              const isSelected = () => selectedSet().has(idx());
               const isHead = () => !!sha() && sha() === headSha();
               const groups = createMemo(() => groupRefs(row()?.commit.refs ?? []));
               const dimmed = () => { const m = matchSet(); return !!m && !m.has(idx()); };
@@ -303,25 +696,27 @@ export function Graph(props: GraphProps) {
               createEffect(() => {
                 const s = sha();
                 if (!rowEl || !s || !isCommit()) return;
-                const clean = registerDropTarget(rowEl, { kind: 'commit', id: s }, ['commit'], (info) => {
-                  void onDropOnCommit(s, info.action, info.sourceId);
-                });
-                onCleanup(clean);
+                onCleanup(registerSubjectTarget(rowEl, { kind: 'commit', sha: s, subject: row()?.commit.message_short ?? '', isHead: isHead() }));
               });
 
-              const onMouseDown = (e: MouseEvent) => {
+              const onMouseDown = dragSubject(() => {
                 const r = row();
-                if (!r || r.kind !== 'commit') return;
-                useDraggable({ kind: 'commit', id: r.sha, payload: r.commit, ghost: () => null as any }).onMouseDown(e);
-              };
+                return r && r.kind === 'commit' ? { kind: 'commit', sha: r.sha, subject: r.commit.message_short } : null;
+              }).onMouseDown;
 
               const onContextMenu = (e: MouseEvent) => {
                 e.preventDefault();
                 const r = row();
                 if (!r) return;
+                if (multiSelected().length > 1 && multiSelected().includes(r.sha)) {
+                  setMultiMenu({ x: e.clientX, y: e.clientY });
+                  return;
+                }
                 setSelectedCommitSha(r.sha);
                 if (r.kind === 'commit') {
                   setCommitMenu({ target: { sha: r.sha, message_short: r.commit.message_short, author: r.commit.author, date: r.commit.date }, isHead: isHead(), x: e.clientX, y: e.clientY });
+                } else if (r.kind === 'wip') {
+                  setWipMenu({ x: e.clientX, y: e.clientY });
                 } else if (r.kind === 'stash' && groups().length) {
                   setRefMenu({ sha: r.sha, groups: groups(), group: groups()[0], x: e.clientX, y: e.clientY });
                 }
@@ -334,53 +729,113 @@ export function Graph(props: GraphProps) {
                 const type = m ? commitType(m[1]) : null;
                 return type && m ? { type, scope: m[2] ?? '', text: m[3] } : { type: null as CommitType, scope: '', text: c.message_short };
               };
+              const description = () => commitDescription(row()?.commit.message ?? '');
 
               return (
                 <div
                   ref={el => (rowEl = el)}
                   class="gr-row"
                   classList={{
-                    selected: isSelected(), wip: kind() === 'wip', stash: kind() === 'stash',
+                    selected: isSelected(), wip: kind() === 'wip' || kind() === 'worktree', stash: kind() === 'stash',
                     head: isHead(), dimmed: dimmed(), match: isMatch(),
+                    'hl-on': !!highlight()?.all.has(idx()), 'hl-fp': !!highlight()?.firstParent.has(idx()),
+                    'hl-off': !!highlight() && !highlight()!.all.has(idx()),
                   }}
                   style={`top:${item().start}px;height:${geo().rowH}px;--lc:${laneVar(lay()?.lane ?? 0)}`}
                   onMouseDown={onMouseDown}
-                  onClick={() => sha() && setSelectedCommitSha(sha())}
+                  onClick={(e) => {
+                    const s = sha();
+                    if (!s) return;
+                    applySelection(clickSelect(currentSelection(), s, { toggle: e.ctrlKey || e.metaKey, range: e.shiftKey }, selectable()));
+                  }}
                   onDblClick={() => openDetails(row())}
                   onContextMenu={onContextMenu}
                 >
-                  <div class="gr-refs">
-                    <Show when={groups().length}>
-                      <RefPills
-                        groups={groups()}
-                        lane={lay()?.lane ?? 0}
-                        onMenu={(g, x, y) => { setSelectedCommitSha(sha()); setRefMenu({ sha: sha(), groups: groups(), group: g, x, y }); }}
-                        onOverflow={(x, y) => setRefMenu({ sha: sha(), groups: groups(), group: null, x, y })}
-                        onActivate={(g) => { if (props.repoId && g.kind !== 'stash') void checkoutRef(props.repoId, g); }}
-                      />
-                    </Show>
-                  </div>
-                  <div class="gr-graph" />
-                  <div class="gr-msg">
-                    <Show when={kind() === 'wip'}>
-                      <span class="gr-wip-label">// WIP</span>
-                      <span class="gr-subject gr-subject-muted">{wipSummary() || 'Uncommitted changes'}</span>
-                    </Show>
-                    <Show when={kind() === 'stash'}>
-                      <span class="gr-subject gr-subject-stash">{row()?.commit.message_short}</span>
-                    </Show>
-                    <Show when={isCommit()}>
-                      {/* TypeBadge only checks for null once at creation; rows are reused while scrolling. */}
-                      <Show when={subject().type}>{(t) => <TypeBadge type={t()} />}</Show>
-                      <Show when={subject().scope}><span class="gr-scope">{subject().scope}</span></Show>
-                      <span class="gr-subject" title={row()?.commit.message}>{subject().text}</span>
-                    </Show>
-                  </div>
-                  <div class="gr-author" title={row()?.commit.author_email}>{isCommit() ? row()?.commit.author : ''}</div>
-                  <div class="gr-sha">{isCommit() ? sha().slice(0, 7) : ''}</div>
-                  <div class="gr-time" title={isCommit() ? formatAbsTime(row()?.commit.date ?? 0) : ''}>
-                    {isCommit() ? formatRelTime(row()?.commit.date ?? 0) : ''}
-                  </div>
+                  <Index each={colIds()}>
+                    {(col) => (
+                      <Switch>
+                        <Match when={col() === 'refs'}>
+                          <div class="gr-refs">
+                            <Show when={groups().length}>
+                              <RefPills
+                                groups={groups()}
+                                lane={lay()?.lane ?? 0}
+                                onMenu={(g, x, y) => { setSelectedCommitSha(sha()); setRefMenu({ sha: sha(), groups: groups(), group: g, x, y }); }}
+                                onOverflow={(x, y) => setRefMenu({ sha: sha(), groups: groups(), group: null, x, y })}
+                                pinned={!!sha() && sha() === pinnedSha()}
+                                onActivate={(g) => { if (props.repoId && g.kind !== 'stash') void checkoutRef(props.repoId, g); }}
+                                onHover={(g) => setHoverSha(g && !dragging() ? sha() : null)}
+                                dragRef={(g) => refSubject(g, sha())}
+                              />
+                            </Show>
+                          </div>
+                        </Match>
+                        <Match when={col() === 'graph'}><div class="gr-graph" /></Match>
+                        <Match when={col() === 'message'}>
+                          <div class="gr-msg">
+                            <Show when={kind() === 'wip'}>
+                              <span class="gr-wip-label">// WIP</span>
+                              <span class="gr-subject gr-subject-muted">{wipSummary() || 'Uncommitted changes'}</span>
+                            </Show>
+                            <Show when={kind() === 'stash'}>
+                              <span class="gr-subject gr-subject-stash">{row()?.commit.message_short}</span>
+                            </Show>
+                            <Show when={kind() === 'worktree' && row()?.worktree}>
+                              {(w) => (
+                                <>
+                                  <span class="gr-wip-label" title={w().path}>// WIP · {worktreeLabel(w())}</span>
+                                  <span class="gr-subject gr-subject-muted">{worktreeSummary(w())}</span>
+                                </>
+                              )}
+                            </Show>
+                            <Show when={isCommit()}>
+                              {/* TypeBadge only checks for null once at creation; rows are reused while scrolling. */}
+                              <Show when={subject().type}>{(t) => <TypeBadge type={t()} />}</Show>
+                              <Show when={subject().scope}><span class="gr-scope">{subject().scope}</span></Show>
+                              <span class="gr-subject" title={row()?.commit.message}>{subject().text}</span>
+                              <Show when={props.repoId}>{(id) => <SignatureMark repoId={id()} sha={sha()} />}</Show>
+                              <Show when={columnLayout().description && description()}>
+                                <span class="gr-desc">{description()}</span>
+                              </Show>
+                            </Show>
+                          </div>
+                        </Match>
+                        <Match when={col() === 'author'}>
+                          <div class="gr-author" title={isCommit() ? `${row()?.commit.author} <${row()?.commit.author_email}>` : undefined}>
+                            <Show when={isCommit() && row()}>
+                              {(r) => (
+                                <>
+                                  <AuthorAvatar name={r().commit.author} email={r().commit.author_email} size={16} />
+                                  <Show when={!columnLayout().compact}><span class="gr-author-name">{r().commit.author}</span></Show>
+                                </>
+                              )}
+                            </Show>
+                          </div>
+                        </Match>
+                        <Match when={col() === 'date'}>
+                          <div class="gr-time" title={isCommit() ? exactDate(row()?.commit.date ?? 0) : ''}>
+                            {isCommit() ? formatDate(row()?.commit.date ?? 0, 'short') : ''}
+                          </div>
+                        </Match>
+                        <Match when={col() === 'sha'}>
+                          <div class="gr-sha">{isCommit() ? sha().slice(0, 7) : ''}</div>
+                        </Match>
+                        <Match when={col() === 'changes'}>
+                          <div class="gr-changes">
+                            <Show when={isCommit() && commitStatsOf(sha())}>
+                              {(st) => (
+                                <span title={`${st().additions} lines added, ${st().deletions} removed, ${st().files} file${st().files === 1 ? '' : 's'} changed`}>
+                                  <span class="gr-chg-add">+{st().additions}</span>
+                                  <span class="gr-chg-del">−{st().deletions}</span>
+                                  <span class="gr-chg-files">{st().files} file{st().files === 1 ? '' : 's'}</span>
+                                </span>
+                              )}
+                            </Show>
+                          </div>
+                        </Match>
+                      </Switch>
+                    )}
+                  </Index>
 
                   <Show when={isCommit()}>
                     <div class="gr-actions" onMouseDown={e => e.stopPropagation()}>
@@ -414,16 +869,116 @@ export function Graph(props: GraphProps) {
               end={range().end}
               geo={geo()}
               width={graphW()}
-              selected={selectedIndex()}
+              selected={selectedSet()}
               matches={matchSet()}
+              highlight={highlight()?.all ?? null}
               headSha={headSha()}
-              refRows={refRows()}
+              refRows={refsBeforeGraph() ? refRows() : NO_ROWS}
               dangling={layout().danglingLanes.length > 0}
               maxLanes={MAX_GRAPH_LANES}
             />
           </Show>
         </div>
+        <Show when={data.hasMore() && rows().length > 0}>
+          <div class="gr-more">
+            <span>{data.loaded().toLocaleString('en')} of {data.total().toLocaleString('en')} commits loaded</span>
+            <Show when={!data.loadingMore()} fallback={<span class="gr-more-busy">Loading…</span>}>
+              <button class="btn-secondary gr-more-btn" onClick={() => void data.loadMore(PAGE_SIZE)}>Load {PAGE_SIZE.toLocaleString('en')} more</button>
+              <button class="btn-secondary gr-more-btn" onClick={() => void data.loadAll()}>Show all</button>
+            </Show>
+          </div>
+        </Show>
       </div>
+
+      <Show when={hiddenMenu()} keyed>
+        {(m) => (
+          <HiddenRefsMenu
+            prefs={prefs()}
+            x={m.x}
+            y={m.y}
+            onShow={(entry) => setPrefs(p => withHidden(p, entry, false))}
+            onStopSolo={() => setPrefs(p => ({ ...p, solo: [] }))}
+            onShowStashes={() => setPrefs(p => ({ ...p, hideStashes: false }))}
+            onShowAll={() => setPrefs(showAllRefs)}
+            onClose={() => setHiddenMenu(null)}
+          />
+        )}
+      </Show>
+
+      <Show when={optionsMenu()} keyed>
+        {(m) => <GraphOptionsMenu groups={graphOptions()} x={m.x} y={m.y} onClose={() => setOptionsMenu(null)} />}
+      </Show>
+
+      <Show when={multiMenu() && multi()} keyed>
+        {(m) => (
+          <MultiCommitMenu
+            repoId={props.repoId ?? ''}
+            count={m.shas.length}
+            compare={m.compare}
+            oldestFirst={m.oldestFirst}
+            newestFirst={m.newestFirst}
+            rewrite={(kind) => rewriteCan(kind, m.oldestFirst)}
+            onRewrite={(kind) => startRewrite(kind, m.oldestFirst)}
+            onPickInteractive={() => pickInteractive(m.oldestFirst)}
+            x={multiMenu()!.x}
+            y={multiMenu()!.y}
+            onClear={clearMulti}
+            onClose={() => setMultiMenu(null)}
+          />
+        )}
+      </Show>
+
+      <Show when={multi()}>
+        {(m) => (
+          <div class="gr-multi-bar" role="toolbar" aria-label="Selected commits">
+            <span class="gr-multi-count">{m().shas.length} selected</span>
+            <Show when={m().compare}>
+              {(c) => <button class="btn-secondary gr-multi-btn" onClick={() => openCompare(c())}>Compare</button>}
+            </Show>
+            <button class="btn-secondary gr-multi-btn" disabled={!m().oldestFirst.length} onClick={() => props.repoId && void cherryPickMany(props.repoId, m().oldestFirst)}>Cherry-pick</button>
+            <button class="btn-secondary gr-multi-btn" disabled={!m().oldestFirst.length} title="Pick, drop and reorder before applying" onClick={() => pickInteractive(m().oldestFirst)}>Pick…</button>
+            <button class="btn-secondary gr-multi-btn" disabled={!m().newestFirst.length} onClick={() => props.repoId && void revertMany(props.repoId, m().newestFirst)}>Revert…</button>
+            <button class="gr-multi-close" title="Clear selection (Esc)" aria-label="Clear selection" onClick={clearMulti}>×</button>
+          </div>
+        )}
+      </Show>
+
+      <Show when={wipMenu()} keyed>
+        {(m) => (
+          <MenuShell x={m.x} y={m.y} onClose={() => setWipMenu(null)}>
+            <MenuHeader kind="working copy" title="Uncommitted changes" />
+            <For each={['staged', 'unstaged', 'all'] as const}>
+              {(scope) => (
+                <MenuItem label={`Export ${SCOPE_LABEL[scope]} as patch…`}
+                  onClick={() => { setWipMenu(null); const id = props.repoId; if (id) void exportChanges(id, { scope }); }} />
+              )}
+            </For>
+          </MenuShell>
+        )}
+      </Show>
+
+      <Show when={columnsMenu()} keyed>
+        {(m) => <ColumnMenu x={m.x} y={m.y} onClose={() => setColumnsMenu(null)} />}
+      </Show>
+
+      <Show when={parentMenu()} keyed>
+        {(m) => (
+          <MenuShell x={m.x} y={m.y} onClose={() => setParentMenu(null)}>
+            <MenuHeader kind="go to parent" title={`Merge ${m.sha.slice(0, 7)}`} />
+            <For each={m.parents}>
+              {(p, i) => {
+                const row = rows()[indexBySha().get(p) ?? -1];
+                return (
+                  <MenuItem
+                    label={`${i() === 0 ? 'First parent' : `Parent ${i() + 1}`} · ${p.slice(0, 7)}${row ? ` ${row.commit.message_short}` : ''}`}
+                    onClick={() => { setParentMenu(null); void revealSha(p, 'The parent commit'); }}
+                  />
+                );
+              }}
+            </For>
+          </MenuShell>
+        )}
+      </Show>
 
       {/* Keyed: menu actions run after onClose(), so they must hold values, not <Show> accessors. */}
       <Show when={commitMenu()} keyed>
@@ -431,6 +986,8 @@ export function Graph(props: GraphProps) {
           <CommitContextMenu
             commit={m.target}
             isHead={m.isHead}
+            rewrite={(kind) => rewriteCan(kind, [m.target.sha])}
+            onRewrite={(kind) => startRewrite(kind, [m.target.sha])}
             repoId={props.repoId ?? ''}
             x={m.x}
             y={m.y}
@@ -450,6 +1007,7 @@ export function Graph(props: GraphProps) {
             y={m.y}
             onPick={(g) => setRefMenu({ ...m, group: g })}
             onClose={() => setRefMenu(null)}
+            view={viewActions()}
           />
         )}
       </Show>
@@ -465,23 +1023,3 @@ function commitType(prefix: string): CommitType {
   const p = prefix.toLowerCase();
   return COMMIT_TYPES.has(p) ? (p as CommitType) : null;
 }
-
-function formatRelTime(unix: number): string {
-  if (!unix) return '';
-  const diff = Math.floor(Date.now() / 1000 - unix);
-  if (diff < 0) return formatAbsTime(unix).split(' ')[0];
-  if (diff < 60) return 'now';
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 86400 * 30) return `${Math.floor(diff / 86400)}d ago`;
-  if (diff < 86400 * 365) return `${Math.floor(diff / (86400 * 30))}mo ago`;
-  return `${Math.floor(diff / (86400 * 365))}y ago`;
-}
-
-function formatAbsTime(unix: number): string {
-  if (!unix) return '';
-  const d = new Date(unix * 1000);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-

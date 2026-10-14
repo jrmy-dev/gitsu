@@ -19,7 +19,7 @@
 
 * app shell, sidebar, settings and repository management ([a5b743c](https://github.com/jrmy-dev/gitsu/commit/a5b743c263912a48921f73b331df1c9b62b0e489))
 * complete git operations UI with conflict resolution and shortcuts ([85afaa4](https://github.com/jrmy-dev/gitsu/commit/85afaa4ff797314bd8b5f584d4b24a18c5972470))
-* GitKraken-grade commit graph ([d12a38f](https://github.com/jrmy-dev/gitsu/commit/d12a38f469ca53534fdb6a8d1c33bd94e5655f42))
+* commit graph ([d12a38f](https://github.com/jrmy-dev/gitsu/commit/d12a38f469ca53534fdb6a8d1c33bd94e5655f42))
 * welcome screen, resizable panels, branch switcher and accessibility pass ([8d57991](https://github.com/jrmy-dev/gitsu/commit/8d579915f7773f60154d8a14ccee24bf00e611f3))
 
 ### Bug Fixes

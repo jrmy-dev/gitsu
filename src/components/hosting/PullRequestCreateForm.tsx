@@ -1,0 +1,236 @@
+// New pull / merge request form: branches, title, description (templates, AI), draft,
+// reviewers, assignees, labels and milestone.
+import { createEffect, createResource, createSignal, For, Show } from 'solid-js';
+import { invoke } from '@tauri-apps/api/core';
+import { appSettings } from '../../stores/appStore';
+import { getActiveRepo } from '../../stores/repoStore';
+import type { BranchInfo, PR } from '../../types';
+import { accountArgs, type RemoteRepoRef } from '../../utils/shellUtils';
+import { errorMessage } from '../../utils/errorHandler';
+import { confirm } from '../ConfirmDialog';
+import { showToast } from '../Toast';
+import {
+  PROVIDER_LABEL, applyTemplate, defaultBaseBranch, prNoun, repoTarget, templateLabel, toggleIn,
+  type PrTemplate, type RepoMetadata, type UserRef,
+} from '../../utils/hosting';
+import '../../styles/hosting.css';
+import { invalidateBranchPrs } from '../../stores/branchPrStore';
+import { ensureAiConsent } from '../../actions/aiActions';
+
+/** Chosen items as removable chips, plus a select listing the others. */
+function MultiPick<T>(props: {
+  label: string;
+  options: T[];
+  chosen: T[];
+  key: (t: T) => string;
+  text: (t: T) => string;
+  onChange: (list: T[]) => void;
+}) {
+  const remaining = () => props.options.filter(o => !props.chosen.some(c => props.key(c) === props.key(o)));
+  return (
+    <div class="hx-pick">
+      <label class="form-label">{props.label}</label>
+      <div class="hx-pick-row">
+        <For each={props.chosen}>
+          {(c) => (
+            <span class="hx-chip">
+              {props.text(c)}
+              <button class="hx-chip-x" aria-label={`Remove ${props.text(c)}`} onClick={() => props.onChange(toggleIn(props.chosen, c, (a, b) => props.key(a) === props.key(b)))}>×</button>
+            </span>
+          )}
+        </For>
+        <Show when={remaining().length > 0}>
+          <select
+            class="form-input hx-pick-add"
+            aria-label={`Add ${props.label.toLowerCase()}`}
+            value=""
+            onChange={e => {
+              const picked = remaining().find(o => props.key(o) === e.currentTarget.value);
+              e.currentTarget.value = '';
+              if (picked) props.onChange([...props.chosen, picked]);
+            }}
+          >
+            <option value="">Add…</option>
+            <For each={remaining()}>{(o) => <option value={props.key(o)}>{props.text(o)}</option>}</For>
+          </select>
+        </Show>
+      </div>
+    </div>
+  );
+}
+
+export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated: () => void; onCancel: () => void; initialHead?: string; initialBase?: string }) {
+  const repo = getActiveRepo();
+  const noun = prNoun(props.remote.provider);
+  const [title, setTitle] = createSignal('');
+  const [description, setDescription] = createSignal('');
+  const [head, setHead] = createSignal(props.initialHead ?? repo?.branch ?? '');
+  const [base, setBase] = createSignal(props.initialBase ?? (appSettings().default_branch || 'main'));
+  const [baseTouched, setBaseTouched] = createSignal(!!props.initialBase);
+  const [draft, setDraft] = createSignal(false);
+  const [reviewers, setReviewers] = createSignal<UserRef[]>([]);
+  const [assignees, setAssignees] = createSignal<UserRef[]>([]);
+  const [labels, setLabels] = createSignal<string[]>([]);
+  const [milestone, setMilestone] = createSignal<number | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [generating, setGenerating] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+
+  const [branches] = createResource(
+    () => repo?.id,
+    (repoId) => invoke<BranchInfo[]>('cmd_list_branches', { repoId }).catch(() => [] as BranchInfo[]),
+  );
+  createEffect(() => {
+    const list = branches();
+    if (list && !baseTouched()) setBase(defaultBaseBranch(list, appSettings().default_branch));
+  });
+
+  const [templates] = createResource(
+    () => repo?.id,
+    (repoId) => invoke<PrTemplate[]>('cmd_pr_templates', { repoId }).catch(() => [] as PrTemplate[]),
+  );
+  // A single template fills the empty description, like the hosting services do.
+  createEffect(() => {
+    const list = templates();
+    if (list?.length === 1 && !description().trim()) setDescription(list[0].body);
+  });
+
+  const [meta] = createResource(
+    () => repoTarget(props.remote),
+    (target) => invoke<RepoMetadata>('cmd_pr_metadata', { target }).catch(() => null),
+  );
+  const users = () => meta()?.users ?? [];
+  const userText = (u: UserRef) => (u.name ? `${u.login} (${u.name})` : u.login);
+
+  async function pickTemplate(path: string) {
+    const list = templates() ?? [];
+    const t = list.find(x => x.path === path);
+    if (!t) return;
+    const next = applyTemplate(description(), t, list);
+    if (next !== null) { setDescription(next); return; }
+    if (await confirm({ title: 'Replace the description?', message: `Replace what you wrote with the “${t.name}” template?`, confirmLabel: 'Replace' })) setDescription(t.body);
+  }
+
+  /** Tip of a branch name as typed (local first, then origin/<name>). */
+  const tipOf = (name: string) => {
+    const list = branches() ?? [];
+    return list.find(b => b.is_local && b.name === name)?.target_sha
+      ?? list.find(b => !b.is_local && b.name === `origin/${name}`)?.target_sha
+      ?? list.find(b => b.name === name)?.target_sha
+      ?? null;
+  };
+
+  const generate = async () => {
+    if (!repo || generating()) return;
+    const headSha = tipOf(head().trim());
+    const baseSha = tipOf(base().trim());
+    if (!headSha || !baseSha) { setError('Unknown head or base branch'); return; }
+    if (!(await ensureAiConsent(repo.id, { feature: 'pr', base_sha: baseSha, head_sha: headSha }))) return;
+    setGenerating(true);
+    setError(null);
+    try {
+      const text = await invoke<string>('cmd_generate_pr_summary', { repoId: repo.id, baseSha, headSha });
+      const trimmed = text.trim();
+      // A first "# Title" line fills an empty title; the rest is the description.
+      const m = /^#+\s*(.+)\n+([\s\S]*)$/.exec(trimmed);
+      if (m && !title().trim()) { setTitle(m[1].trim()); setDescription(m[2].trim()); }
+      else setDescription(trimmed);
+    } catch (e) {
+      setError(errorMessage(e, 'Could not generate a description'));
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const ready = () => !!title().trim() && !!head().trim() && !!base().trim() && !busy();
+
+  const submit = async () => {
+    if (!ready()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const pr = await invoke<PR & { warning: string | null }>('cmd_create_pr', {
+        ...accountArgs(props.remote),
+        repoOwner: props.remote.owner,
+        repoName: props.remote.name,
+        title: title().trim(),
+        description: description().trim() || null,
+        head: head().trim(),
+        base: base().trim(),
+        extra: {
+          title: '', description: null, head: '', base: '',
+          draft: draft(), reviewers: reviewers(), assignees: assignees(), labels: labels(), milestone: milestone(),
+        },
+      });
+      if (pr.warning) showToast(`Created ${noun} #${pr.number}`, 'warn', pr.warning);
+      else showToast(`Created ${noun} #${pr.number}`, 'success', pr.title);
+      invalidateBranchPrs();
+      props.onCreated();
+    } catch (e) {
+      setError(errorMessage(e, `Could not create the ${noun}`));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="pr-create modal-form">
+      <label class="form-label">Title</label>
+      <input class="form-input" autofocus value={title()} onInput={e => setTitle(e.currentTarget.value)} placeholder="Short summary of the change" />
+      <div class="pr-create-branches">
+        <div style="flex:1">
+          <label class="form-label">From (head)</label>
+          <input class="form-input mono" value={head()} onInput={e => setHead(e.currentTarget.value)} />
+        </div>
+        <span class="pr-create-arrow">→</span>
+        <div style="flex:1">
+          <label class="form-label">Into (base)</label>
+          <input class="form-input mono" value={base()} onInput={e => { setBaseTouched(true); setBase(e.currentTarget.value); }} />
+        </div>
+      </div>
+      <div class="pr-create-desc-label">
+        <label class="form-label">Description</label>
+        <Show when={(templates() ?? []).length > 0}>
+          <select class="form-input hx-template" value="" aria-label="Template" onChange={e => { const v = e.currentTarget.value; e.currentTarget.value = ''; void pickTemplate(v); }}>
+            <option value="">Template…</option>
+            <For each={templates() ?? []}>{(t) => <option value={t.path}>{templateLabel(t, templates() ?? [])}</option>}</For>
+          </select>
+        </Show>
+        <button class="btn-secondary pr-generate-btn" onClick={generate} disabled={generating() || busy()} title="Summarize the commits between base and head with AI">
+          {generating() ? 'Generating…' : 'Generate description'}
+        </button>
+      </div>
+      <textarea class="form-input" rows={7} value={description()} onInput={e => setDescription(e.currentTarget.value)} placeholder="Optional (Markdown)" />
+      <label class="hx-check">
+        <input type="checkbox" checked={draft()} onChange={e => setDraft(e.currentTarget.checked)} />
+        Create as draft
+      </label>
+      <Show when={props.remote.provider !== 'bitbucket'}>
+        <Show when={!meta.loading} fallback={<p class="hx-hint">Loading reviewers and labels…</p>}>
+          <div class="hx-pick-grid">
+            <MultiPick label="Reviewers" options={users()} chosen={reviewers()} key={u => u.id} text={userText} onChange={setReviewers} />
+            <MultiPick label="Assignees" options={users()} chosen={assignees()} key={u => u.id} text={userText} onChange={setAssignees} />
+            <MultiPick label="Labels" options={(meta()?.labels ?? []).map(l => l.name)} chosen={labels()} key={l => l} text={l => l} onChange={setLabels} />
+            <Show when={(meta()?.milestones ?? []).length > 0}>
+              <div class="hx-pick">
+                <label class="form-label">Milestone</label>
+                <select class="form-input" value={milestone() ?? ''} onChange={e => setMilestone(e.currentTarget.value ? Number(e.currentTarget.value) : null)}>
+                  <option value="">None</option>
+                  <For each={meta()?.milestones ?? []}>{(m) => <option value={m.id}>{m.title}</option>}</For>
+                </select>
+              </div>
+            </Show>
+          </div>
+        </Show>
+      </Show>
+      <Show when={error()}><div class="repo-picker-error" role="alert"><span>{error()}</span></div></Show>
+      <div class="pr-create-actions">
+        <button class="btn-secondary" onClick={props.onCancel} disabled={busy()}>Cancel</button>
+        <button class="btn-primary" onClick={submit} disabled={!ready()}>
+          {busy() ? 'Creating…' : draft() ? 'Create draft' : `Create ${noun}`}
+        </button>
+      </div>
+      <div class="repo-picker-hint">Push {head() || 'the branch'} first so {PROVIDER_LABEL[props.remote.provider]} can find it.</div>
+    </div>
+  );
+}

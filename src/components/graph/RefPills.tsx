@@ -1,6 +1,10 @@
-import { For, Show } from 'solid-js';
+import { createEffect, For, onCleanup, Show } from 'solid-js';
 import { describeRefGroup, type RefGroup } from './graphModel';
 import { laneVar } from './GraphCanvas';
+import { BranchPrPill } from '../hosting/BranchPrPill';
+import { branchOfRefGroup } from '../../utils/hosting';
+import { dragSubject, registerSubjectTarget } from '../DropMenu';
+import type { DragRef } from '../../utils/dropPlan';
 
 const MAX_VISIBLE = 1;
 
@@ -62,8 +66,14 @@ interface RefPillsProps {
   lane:       number;
   onMenu:     (group: RefGroup, x: number, y: number) => void;
   onOverflow: (x: number, y: number) => void;
-  /** Double-click: checkout, like GitKraken. */
+  /** The pinned branch points here. */
+  pinned?:    boolean;
+  /** Pointer over a pill (null when it leaves): the graph highlights that branch's rows. */
+  onHover?:   (group: RefGroup | null) => void;
+  /** Double-click: checkout. */
   onActivate: (group: RefGroup) => void;
+  /** The branch a pill drags and accepts drops as (none: not draggable). */
+  dragRef?:   (group: RefGroup) => DragRef | null;
 }
 
 /** Refs column cell: primary pill, "+N" overflow and a connector to the node. */
@@ -74,19 +84,39 @@ export function RefPills(props: RefPillsProps) {
 
   return (
     <div class="ref-cell" style={`--lc:${laneVar(props.lane)}`}>
+      <Show when={props.pinned}>
+        <span class="ref-pin" title="Pinned to the left">
+          <svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2h4M7 2v4L4.5 9h7L9 6V2M8 9v5" /></svg>
+        </span>
+      </Show>
       <For each={visible()}>
-        {(g) => (
+        {(g) => {
+          let pillEl!: HTMLSpanElement;
+          const subject = () => props.dragRef?.(g) ?? null;
+          createEffect(() => {
+            const s = subject();
+            if (s) onCleanup(registerSubjectTarget(pillEl, s));
+          });
+          // The pill drags the branch, not the commit of its row.
+          const drag = dragSubject(subject);
+          return (
           <span
+            ref={pillEl}
+            onMouseDown={(e) => { if (subject()) { e.stopPropagation(); drag.onMouseDown(e); } }}
             class={`ref-pill ref-pill-${g.kind}`}
             classList={{ 'ref-pill-head': g.isHead }}
             title={describeRefGroup(g)}
             onDblClick={(e) => { e.stopPropagation(); props.onActivate(g); }}
+            onMouseEnter={() => props.onHover?.(g)}
+            onMouseLeave={() => props.onHover?.(null)}
             onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); props.onMenu(g, e.clientX, e.clientY); }}
           >
             <RefGroupIcons group={g} />
             <span class="ref-pill-label">{g.label}</span>
+            <BranchPrPill branch={branchOfRefGroup(g)} />
           </span>
-        )}
+          );
+        }}
       </For>
       <Show when={hidden() > 0}>
         <span

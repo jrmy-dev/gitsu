@@ -1,6 +1,6 @@
 # Contributing to Gitsu
 
-Thanks for helping. Gitsu is a small, pre-1.0 project: focused pull requests with tests are the fastest way to get a change merged.
+Thanks for helping. Gitsu is a small project: focused pull requests with tests are the fastest way to get a change merged.
 
 ## Before you start
 
@@ -53,7 +53,7 @@ Rules:
 - English, imperative mood, lower-case description, no trailing period: `fix: keep staged changes when amending`.
 - Use a scope only when it is meaningful and already used in the history (e.g. `graph`, `staging`, `rebase`); do not invent new ones for a single commit.
 - Explain *why* in the body when it is not obvious.
-- Breaking changes: add `!` after the type or a `BREAKING CHANGE:` footer. While Gitsu is pre-1.0 this would publish 1.0.0, so discuss it first.
+- Breaking changes: add `!` after the type or a `BREAKING CHANGE:` footer. This publishes a new major version, so discuss it first.
 - No AI attribution or signature lines in commit messages.
 
 Examples:
@@ -80,11 +80,11 @@ docs: document SSH agent requirement for encrypted keys
 
 - [ ] The change is limited to one topic; no unrelated formatting or refactoring.
 - [ ] **Tests**: new logic has tests — Vitest in `src/__tests__/` for frontend logic, `#[cfg(test)]` tests next to the Rust code for backend behavior. Bug fixes include a test that fails without the fix whenever practical.
-- [ ] `pnpm exec tsc --noEmit -p .` and `pnpm test` pass.
+- [ ] `pnpm exec tsc --noEmit -p .`, `pnpm test` and `pnpm build` pass.
 - [ ] `cargo test` and `cargo clippy -- -D clippy::correctness` pass (in `src-tauri/`).
 - [ ] For UI changes: tried in `pnpm tauri dev`, in dark and light themes; screenshots in the PR description. Run `pnpm e2e` on Windows if you touched a covered flow, and `pnpm screenshots` if the change is visible in the README images (`docs/assets/`).
 - [ ] **FEATURES.md** updated: new feature entry or status change (📋 / 🚧 / ✅ / ❌), or a "Bug Fixes & Stabilization" entry for a fix.
-- [ ] User-facing docs updated when behavior or labels change (README, `docs/USER_GUIDE.md`).
+- [ ] User-facing docs updated when behavior or labels change (README, `docs/USER_GUIDE.md`); `docs/ARCHITECTURE.md` updated when you add a module, a command family, a persisted file or a security-relevant behavior.
 - [ ] Commit messages follow the convention above.
 
 ## Code style
@@ -112,6 +112,8 @@ docs: document SSH agent requirement for encrypted keys
 - Async effects re-check their inputs after every `await` and drop stale results.
 - Use the design tokens in `src/styles/` (`var(--fg)`, `var(--accent)`…) rather than hard-coded colors.
 - Pure logic goes in `utils/` or model files so it can be unit-tested.
+- New user actions are registered in the action registry (`src/actions/`), so they appear in the command palette and in Settings › Shortcuts; give a default key binding only when it does not clash with an existing one.
+- No competitor product names in code, UI strings or docs: describe the behavior itself.
 
 ## License
 

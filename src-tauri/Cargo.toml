@@ -5,7 +5,7 @@ description = "Gitsu — ultra-fast Git desktop client"
 authors = ["Jérémy"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.77.2"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -13,7 +13,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 git2 = { version = "0.19", features = ["vendored-libgit2", "vendored-openssl"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: settings files of other tools (Claude Code) keep their key order when edited.
+serde_json = { version = "1", features = ["preserve_order"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-shell = "2"
@@ -30,6 +31,30 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 portable-pty = "0.8"
+# Host key / certificate fingerprints, hashed known_hosts entries, wiping secrets from memory.
+sha2 = "0.10"
+sha1 = "0.10"
+hmac = "0.12"
+base64 = "0.22"
+zeroize = "1"
+notify = "8"
+tauri-plugin-single-instance = "2"
+# Desktop notifications, shown from Rust (no webview permission).
+tauri-plugin-notification = "2"
+# Signed self-update; registered only when the build has a public key (see updates.rs).
+tauri-plugin-updater = "2"
+ssh-key = { version = "0.6", default-features = false, features = ["std", "ed25519", "encryption", "getrandom"] }
+# Version comparison for release notes and update checks (same crate Tauri uses for the app version).
+semver = "1"
+# File views: decode and encode text in a user-chosen encoding.
+encoding_rs = "0.8"
+# Delete files from the working tree to the OS trash (Recycle Bin, Trash).
+trash = "5"
+
+[target.'cfg(windows)'.dependencies]
+# Job Objects: kill a git subprocess together with everything it started.
+# Owner-only ACL on generated private keys (OpenSSH refuses keys others can read).
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

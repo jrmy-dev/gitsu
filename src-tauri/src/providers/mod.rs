@@ -1,6 +1,18 @@
+pub mod api;
 pub mod bitbucket;
+pub mod branch_prs;
+pub mod forks;
 pub mod github;
 pub mod gitlab;
+pub mod hosts;
+pub mod issues;
+pub mod keys;
+pub mod launchpad;
+pub mod links;
+pub mod pull_detail;
+pub mod pulls;
+pub mod repos;
+pub mod templates;
 pub mod types;
 
 pub use types::*;
@@ -50,22 +62,23 @@ pub fn http_client() -> reqwest::Client {
         .unwrap_or_else(|_| reqwest::Client::new())
 }
 
-pub fn store_token(provider: &ProviderType, token: &str) -> Result<(), String> {
-    let entry = Entry::new(provider.keyring_service(), "pat").map_err(|e| e.to_string())?;
+pub fn store_token_for(service: &str, token: &str) -> Result<(), String> {
+    let entry = Entry::new(service, "pat").map_err(|e| e.to_string())?;
     entry.set_password(token).map_err(|e| e.to_string())
 }
 
-pub fn get_token(provider: &ProviderType) -> Result<Option<String>, String> {
-    let entry = Entry::new(provider.keyring_service(), "pat").map_err(|e| e.to_string())?;
+pub fn get_token_for(service: &str) -> Result<Option<String>, String> {
+    let entry = Entry::new(service, "pat").map_err(|e| e.to_string())?;
     match entry.get_password() {
+        Ok(t) if t.is_empty() => Ok(None),
         Ok(t) => Ok(Some(t)),
         Err(keyring::Error::NoEntry) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
 }
 
-pub fn delete_token(provider: &ProviderType) -> Result<(), String> {
-    let entry = Entry::new(provider.keyring_service(), "pat").map_err(|e| e.to_string())?;
+pub fn delete_token_for(service: &str) -> Result<(), String> {
+    let entry = Entry::new(service, "pat").map_err(|e| e.to_string())?;
     match entry.delete_credential() {
         Ok(_) => Ok(()),
         Err(keyring::Error::NoEntry) => Ok(()),

@@ -1,13 +1,17 @@
-import { createSignal, createResource, For, Show } from 'solid-js';
+import { createEffect, createSignal, createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../gitActions';
 import { open as dialogOpen } from '@tauri-apps/plugin-dialog';
 import { ModalFrame } from './modals/ModalFrame';
 import { showToast } from './Toast';
-import { confirm } from './ConfirmDialog';
-import { errorMessage, toastError } from '../utils/errorHandler';
+import { toastError } from '../utils/errorHandler';
+import { activeModal } from '../stores/appStore';
 import { getActiveRepo, repoVersion } from '../stores/repoStore';
 import { validateRefName } from '../utils/refNames';
+import { looksLikeSha, suggestWorktreePath, worktreeLeaf } from '../utils/repoTools';
+import {
+  lockWorktree, openWorktreeTab, repairWorktrees, requestRemoveWorktree, unlockWorktree, type WorktreeCreateProps,
+} from '../repoTools/worktrees';
 import type { BranchInfo, WorktreeInfo } from '../types';
 
 interface WorktreeManagerProps {
@@ -15,13 +19,19 @@ interface WorktreeManagerProps {
   onClose: () => void;
 }
 
+type Mode = 'new' | 'existing' | 'detached';
+
 const shortBranch = (b: string) => b.replace(/^refs\/heads\//, '');
 
 export function WorktreeManager(props: WorktreeManagerProps) {
-  const [showCreate, setShowCreate] = createSignal(false);
+  const preset = (activeModal()?.props as WorktreeCreateProps | undefined)?.startPoint;
+  const [showCreate, setShowCreate] = createSignal(!!preset);
   const [newPath, setNewPath] = createSignal('');
+  const [pathEdited, setPathEdited] = createSignal(false);
   const [newBranch, setNewBranch] = createSignal('');
-  const [mode, setMode] = createSignal<'existing' | 'new'>('new');
+  const [startPoint, setStartPoint] = createSignal(preset ?? 'HEAD');
+  const [mode, setMode] = createSignal<Mode>('new');
+  const [openAfter, setOpenAfter] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
 
   const [worktrees, { refetch }] = createResource(
@@ -42,16 +52,36 @@ export function WorktreeManager(props: WorktreeManagerProps) {
     return (branches() ?? []).filter(b => !used.has(b));
   };
 
-  const branchError = () => (mode() === 'new' ? validateRefName(newBranch(), 'branch') : newBranch() ? null : 'Pick a branch');
-  const canCreate = () => !busy() && !!newPath().trim() && !branchError();
+  // A free local branch given as start point is checked out as is; anything else (a commit,
+  // a branch in use) starts a new branch from it.
+  let presetApplied = false;
+  createEffect(() => {
+    if (presetApplied || !preset || branches.loading || worktrees.loading || !branches()) return;
+    presetApplied = true;
+    if (!looksLikeSha(preset) && freeBranches().includes(preset)) { setMode('existing'); setNewBranch(preset); }
+  });
+
+  const refForPath = () => (mode() === 'detached' ? startPoint() : newBranch()) || 'worktree';
+  const suggestedPath = () => {
+    const repo = getActiveRepo();
+    return repo ? suggestWorktreePath(repo.path, refForPath()) : '';
+  };
+  const path = () => (pathEdited() ? newPath() : suggestedPath());
+
+  const branchError = () => {
+    if (mode() === 'new') return validateRefName(newBranch(), 'branch');
+    if (mode() === 'existing') return newBranch() ? null : 'Pick a branch';
+    return startPoint().trim() ? null : 'Enter a commit, tag or branch';
+  };
+  const canCreate = () => !busy() && !!path().trim() && !branchError();
 
   async function pickFolder() {
     try {
       const dir = await dialogOpen({ directory: true, multiple: false, title: 'Choose a folder for the new worktree' });
       if (typeof dir === 'string') {
         // git creates the final directory itself; suggest a sibling named after the branch.
-        const leaf = (newBranch() || 'worktree').replace(/[\\/]+/g, '-');
-        setNewPath(`${dir.replace(/[\\/]+$/, '')}/${leaf}`);
+        setNewPath(`${dir.replace(/[\\/]+$/, '')}/${worktreeLeaf(refForPath())}`);
+        setPathEdited(true);
       }
     } catch (e) {
       toastError(e, 'Could not open folder picker');
@@ -60,18 +90,26 @@ export function WorktreeManager(props: WorktreeManagerProps) {
 
   async function handleCreate() {
     if (!canCreate()) return;
+    const target = path().trim();
     setBusy(true);
+    let created = false;
     try {
       await exclusive(props.repoId, 'add worktree', async () => {
         try {
-          await invoke('cmd_add_worktree', {
-            repoId: props.repoId,
-            path: newPath().trim(),
-            branch: newBranch().trim(),
-            newBranch: mode() === 'new',
-          });
-          showToast('Worktree created', 'success', `${newBranch().trim()} → ${newPath().trim()}`);
+          if (mode() === 'existing') {
+            await invoke('cmd_add_worktree', { repoId: props.repoId, path: target, branch: newBranch().trim(), newBranch: false });
+          } else {
+            await invoke('cmd_add_worktree_at', {
+              repoId: props.repoId,
+              path: target,
+              newBranch: mode() === 'new' ? newBranch().trim() : null,
+              startPoint: startPoint().trim() || 'HEAD',
+            });
+          }
+          created = true;
+          showToast('Worktree created', 'success', `${refForPath()} → ${target}`);
           setNewPath('');
+          setPathEdited(false);
           setNewBranch('');
           setShowCreate(false);
         } catch (e) {
@@ -82,44 +120,9 @@ export function WorktreeManager(props: WorktreeManagerProps) {
       setBusy(false);
       refetch();
     }
-  }
-
-  async function handleRemove(wt: WorktreeInfo) {
-    const ok = await confirm({
-      title: 'Remove worktree?',
-      message: 'The worktree directory and its checkout will be deleted. The branch itself is kept.',
-      detail: wt.path,
-      confirmLabel: 'Remove',
-      dangerConfirm: true,
-    });
-    if (!ok) return;
-    setBusy(true);
-    try {
-      await exclusive(props.repoId, 'remove worktree', async () => {
-        try {
-          try {
-            await invoke('cmd_remove_worktree', { repoId: props.repoId, path: wt.path, force: false });
-          } catch (e) {
-            // git refuses to remove a worktree with local modifications unless forced.
-            if (!/modified|untracked|dirty|--force|locked/i.test(errorMessage(e))) throw e;
-            const force = await confirm({
-              title: 'Worktree has changes',
-              message: 'This worktree has uncommitted or untracked files. Remove it anyway and lose them?',
-              detail: errorMessage(e),
-              confirmLabel: 'Force remove',
-              dangerConfirm: true,
-            });
-            if (!force) return;
-            await invoke('cmd_remove_worktree', { repoId: props.repoId, path: wt.path, force: true });
-          }
-          showToast('Worktree removed', 'success', wt.path);
-        } catch (e) {
-          toastError(e, 'Could not remove worktree');
-        }
-      });
-    } finally {
-      setBusy(false);
-      refetch();
+    if (created && openAfter()) {
+      props.onClose();
+      await openWorktreeTab(target);
     }
   }
 
@@ -140,17 +143,23 @@ export function WorktreeManager(props: WorktreeManagerProps) {
     }
   }
 
+  const withBusy = async (fn: () => Promise<void>) => {
+    setBusy(true);
+    try { await fn(); } finally { setBusy(false); refetch(); }
+  };
+
   return (
     <ModalFrame
       title="Worktrees"
       subtitle={getActiveRepo()?.name}
-      width={600}
+      width={640}
       busy={busy()}
       onClose={props.onClose}
       onSubmit={showCreate() ? handleCreate : undefined}
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={handlePrune} title="Remove administrative data for worktrees whose folder no longer exists">Prune</button>
+          <button class="btn-secondary" disabled={busy()} onClick={() => withBusy(() => repairWorktrees(props.repoId))} title="Fix the links between the repository and worktrees moved by hand">Repair</button>
           <div style="flex:1" />
           <button class="btn-secondary" disabled={busy()} onClick={props.onClose}>Close</button>
           <button class="btn-primary" disabled={busy()} onClick={() => setShowCreate(v => !v)}>
@@ -165,26 +174,37 @@ export function WorktreeManager(props: WorktreeManagerProps) {
             <div class="wt-mode">
               <button class="conflict-chip" classList={{ active: mode() === 'new' }} onClick={() => { setMode('new'); setNewBranch(''); }}>New branch</button>
               <button class="conflict-chip" classList={{ active: mode() === 'existing' }} onClick={() => { setMode('existing'); setNewBranch(freeBranches()[0] ?? ''); }}>Existing branch</button>
+              <button class="conflict-chip" classList={{ active: mode() === 'detached' }} onClick={() => setMode('detached')}>Detached commit</button>
             </div>
-            <label class="form-label">Branch</label>
-            <Show
-              when={mode() === 'existing'}
-              fallback={
-                <input class="form-input mono" autofocus placeholder="feat/my-feature" value={newBranch()} onInput={e => setNewBranch(e.currentTarget.value)} />
-              }
-            >
-              <select class="form-input" value={newBranch()} onChange={e => setNewBranch(e.currentTarget.value)}>
-                <For each={freeBranches()}>{(b) => <option value={b} selected={b === newBranch()}>{b}</option>}</For>
-              </select>
+            <Show when={mode() !== 'detached'}>
+              <label class="form-label">Branch</label>
+              <Show
+                when={mode() === 'existing'}
+                fallback={
+                  <input class="form-input mono" autofocus placeholder="feat/my-feature" value={newBranch()} onInput={e => setNewBranch(e.currentTarget.value)} />
+                }
+              >
+                <select class="form-input" value={newBranch()} onChange={e => setNewBranch(e.currentTarget.value)}>
+                  <For each={freeBranches()}>{(b) => <option value={b} selected={b === newBranch()}>{b}</option>}</For>
+                </select>
+              </Show>
             </Show>
-            <Show when={newBranch() && branchError()}>
+            <Show when={mode() !== 'existing'}>
+              <label class="form-label" style="margin-top:8px">{mode() === 'new' ? 'Starting from' : 'Commit, tag or branch'}</label>
+              <input class="form-input mono" placeholder="HEAD" value={startPoint()} onInput={e => setStartPoint(e.currentTarget.value)} />
+            </Show>
+            <Show when={(newBranch() || mode() === 'detached') && branchError()}>
               <span class="form-error">{branchError()}</span>
             </Show>
             <label class="form-label" style="margin-top:8px">Folder</label>
             <div class="wt-path-row">
-              <input class="form-input mono" style="flex:1" placeholder="C:/path/to/new-worktree" value={newPath()} onInput={e => setNewPath(e.currentTarget.value)} />
+              <input class="form-input mono" style="flex:1" placeholder="C:/path/to/new-worktree" value={path()} onInput={e => { setNewPath(e.currentTarget.value); setPathEdited(true); }} />
               <button class="btn-secondary" onClick={pickFolder}>Browse…</button>
             </div>
+            <label class="form-checkbox" style="margin-top:8px">
+              <input type="checkbox" checked={openAfter()} onChange={e => setOpenAfter(e.currentTarget.checked)} />
+              Open it in a new tab
+            </label>
             <div style="display:flex;justify-content:flex-end;margin-top:8px">
               <button class="btn-primary" disabled={!canCreate()} onClick={handleCreate}>{busy() ? 'Creating…' : 'Create worktree'}</button>
             </div>
@@ -204,15 +224,20 @@ export function WorktreeManager(props: WorktreeManagerProps) {
                 <div class="wt-row-title">
                   <span class="wt-path" title={wt.path}>{wt.path}</span>
                   <Show when={wt.is_main}><span class="wt-badge">main</span></Show>
-                  <Show when={wt.is_locked}><span class="wt-badge wt-badge-warn">locked</span></Show>
+                  <Show when={wt.is_locked}><span class="wt-badge wt-badge-warn" title={wt.lock_reason || 'Locked'}>locked</span></Show>
                   <Show when={wt.is_prunable}><span class="wt-badge wt-badge-bad">prunable</span></Show>
                 </div>
                 <div class="wt-row-meta">
                   {wt.is_detached ? 'detached' : shortBranch(wt.branch)} · {wt.head_sha.slice(0, 7)}
+                  <Show when={wt.lock_reason}> · {wt.lock_reason}</Show>
                 </div>
               </div>
+              <button class="btn-secondary" disabled={busy() || wt.is_prunable} onClick={() => { props.onClose(); void openWorktreeTab(wt.path); }}>Open</button>
               <Show when={!wt.is_main}>
-                <button class="btn-danger" disabled={busy()} onClick={() => handleRemove(wt)}>Remove</button>
+                <button class="btn-secondary" disabled={busy()} onClick={() => withBusy(() => (wt.is_locked ? unlockWorktree : lockWorktree)(props.repoId, wt))}>
+                  {wt.is_locked ? 'Unlock' : 'Lock'}
+                </button>
+                <button class="btn-danger" disabled={busy() || wt.is_locked} title={wt.is_locked ? 'Unlock it first' : undefined} onClick={() => requestRemoveWorktree(props.repoId, wt)}>Remove…</button>
               </Show>
             </div>
           )}

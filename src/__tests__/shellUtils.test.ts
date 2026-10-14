@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   parseRemoteUrl, repoNameFromUrl, joinPath, looksLikeCloneUrl,
   repoStatusChanged, repoStateLabel, formatRelativeSecs, splitRemoteBranch, matchesFilter,
-  disambiguateRepoNames, dedupeByPath, middleTruncatePath, pathKey,
+  disambiguateRepoNames, dedupeByPath, middleTruncatePath, pathKey, createInFlightGuard,
 } from '../utils/shellUtils';
 
 describe('parseRemoteUrl', () => {
@@ -59,6 +59,11 @@ describe('repoStatusChanged', () => {
     expect(repoStatusChanged(base, { ...base, missing: true })).toBe(true);
     expect(repoStatusChanged(null, base)).toBe(true);
   });
+  it('detects content changes with the same counts', () => {
+    const dirty = { ...base, is_dirty: true, unstaged_count: 1, content_key: 'a' };
+    expect(repoStatusChanged(dirty, { ...dirty, content_key: 'b' })).toBe(true);
+    expect(repoStatusChanged(dirty, { ...dirty })).toBe(false);
+  });
 });
 
 describe('repoStateLabel', () => {
@@ -102,6 +107,11 @@ describe('misc', () => {
   it('splits remote branch names on the first slash only', () => {
     expect(splitRemoteBranch('origin/feature/api')).toEqual({ remote: 'origin', branch: 'feature/api' });
     expect(splitRemoteBranch('main')).toEqual({ remote: '', branch: 'main' });
+    // Nested remote names: the longest known remote wins.
+    const remotes = ['team', 'team/fork', 'origin'];
+    expect(splitRemoteBranch('team/fork/feature/x', remotes)).toEqual({ remote: 'team/fork', branch: 'feature/x' });
+    expect(splitRemoteBranch('team/feature', remotes)).toEqual({ remote: 'team', branch: 'feature' });
+    expect(splitRemoteBranch('upstream/main', remotes)).toEqual({ remote: 'upstream', branch: 'main' });
   });
 
   it('filters case-insensitively', () => {
@@ -130,5 +140,19 @@ describe('recent repository paths', () => {
     expect(out.startsWith('C:\\Users')).toBe(true);
     expect(middleTruncatePath('C:/short', 40)).toBe('C:\\short');
     expect(middleTruncatePath('/home/me/a/b/c/d/e/f/g/h/i/j/k/l/project', 24).endsWith('/project')).toBe(true);
+  });
+});
+
+describe('createInFlightGuard', () => {
+  it('skips a key while its task runs and frees it afterwards, even on failure', async () => {
+    const guard = createInFlightGuard();
+    let release!: () => void;
+    const slow = guard('a', () => new Promise<void>(r => { release = r; }));
+    expect(await guard('a', async () => {})).toBe(false);
+    expect(await guard('b', async () => {})).toBe(true);
+    release();
+    expect(await slow).toBe(true);
+    await expect(guard('a', async () => { throw new Error('x'); })).rejects.toThrow('x');
+    expect(await guard('a', async () => {})).toBe(true);
   });
 });

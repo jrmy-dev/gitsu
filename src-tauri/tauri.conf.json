@@ -66,7 +66,21 @@
     "windows": {
       "certificateThumbprint": null,
       "digestAlgorithm": "sha256",
-      "timestampUrl": ""
+      "timestampUrl": "",
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/jrmy-dev/gitsu/releases/latest/download/latest.json"
+      ],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDYyNzdBODIwODU4N0I3NUIKUldSYnQ0ZUZJS2gzWW14M3BmK01EUUZCM1RWT2JaaVhJQ0d3TThPcFphcTNYSEszRSt3dzBhcnkK",
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

@@ -10,6 +10,12 @@ export interface CompareRefsProps { base: string; target: string }
 
 const NO_LINES = new Set<string>();
 
+/** Short label of a compared side: abbreviated SHA, "working copy" for WIP, else the ref name. */
+export function compareLabel(ref: string): string {
+  if (ref === 'WIP') return 'working copy';
+  return /^[0-9a-f]{40}$/i.test(ref) ? ref.slice(0, 7) : ref;
+}
+
 /** Read-only diff between two refs (branch drag & drop "Compare"): what `target` adds over `base`. */
 export function CompareRefs(props: { repoId: string; refs: CompareRefsProps }) {
   const [active, setActive] = createSignal<string | null>(null);
@@ -34,8 +40,8 @@ export function CompareRefs(props: { repoId: string; refs: CompareRefsProps }) {
 
   return (
     <ModalFrame
-      title={`Compare ${props.refs.base} … ${props.refs.target}`}
-      subtitle={`Changes in ${props.refs.target} relative to ${props.refs.base}`}
+      title={`Compare ${compareLabel(props.refs.base)} … ${compareLabel(props.refs.target)}`}
+      subtitle={`Changes in ${compareLabel(props.refs.target)} relative to ${compareLabel(props.refs.base)}`}
       width="1100px"
       footer={<button class="btn-primary" onClick={closeModal}>Close</button>}
     >

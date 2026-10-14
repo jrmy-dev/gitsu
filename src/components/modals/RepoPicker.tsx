@@ -1,24 +1,31 @@
-import { createSignal, createMemo, For, Show } from 'solid-js';
+import { createSignal, createMemo, For, Show, onCleanup } from 'solid-js';
 import { open as dialogOpen } from '@tauri-apps/plugin-dialog';
 import { invoke } from '@tauri-apps/api/core';
-import { ModalFrame } from './ModalFrame';
-import { closeModal } from '../../stores/appStore';
+import { listen } from '@tauri-apps/api/event';
+import { AccountRepoBrowser, CloneOptionsFields, CloneProgressView } from './CloneExtras';
+import { endTask, upsertTask } from '../../stores/taskStore';
 import {
-  openRepo, loadRecentRepos, removeRecentRepo, openRepos, switchRepo,
-  setOpenRepos, setActiveRepoId, notifyRepoChanged,
+  EMPTY_CLONE_OPTIONS, cloneOptionsError, formatCloneProgress, toClonePayload, type CloneProgress,
+} from '../../utils/cloneOptions';
+import { ModalFrame } from './ModalFrame';
+import { closeModal, openModal } from '../../stores/appStore';
+import {
+  openRepo, loadRecentRepos, removeRecentRepo, openRepos, switchRepo, adoptRepo, notifyRepoChanged,
 } from '../../stores/repoStore';
 import type { ManagedRepo } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { errorMessage } from '../../utils/errorHandler';
+import { withBackgroundNotice } from '../../utils/notifications';
 import { joinPath, looksLikeCloneUrl, matchesFilter, middleTruncatePath, pathKey, repoNameFromUrl } from '../../utils/shellUtils';
+import { validateRemoteUrl } from '../../utils/remotes';
 
 type Tab = 'open' | 'clone';
 
 const LAST_CLONE_DIR_KEY = 'gitsu_last_clone_dir';
 
-export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
+export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; initialFilter?: string }) {
   const [tab, setTab] = createSignal<Tab>(props.initialTab ?? 'open');
-  const [filter, setFilter] = createSignal('');
+  const [filter, setFilter] = createSignal(props.initialFilter ?? '');
   const [recent, setRecent] = createSignal(loadRecentRepos());
   const [busy, setBusy] = createSignal<string | null>(null);
   const [error, setError] = createSignal<{ message: string; path?: string } | null>(null);
@@ -28,9 +35,19 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
     try { return localStorage.getItem(LAST_CLONE_DIR_KEY) ?? ''; } catch { return ''; }
   })());
   // The backend picks the folder name itself (same rule as `git clone`); mirrored here for the preview.
+  // Same rules as adding a remote: `ext::` / `fd::` run commands, a leading dash is an option.
+  const cloneUrlError = () => (cloneUrl().trim() ? validateRemoteUrl(cloneUrl()) : null);
   const effectiveCloneName = () => (cloneUrl().trim() ? repoNameFromUrl(cloneUrl()) : '');
   const cloneTarget = () =>
     cloneParent() && effectiveCloneName() ? joinPath(cloneParent(), effectiveCloneName()) : '';
+  const [cloneOpts, setCloneOpts] = createSignal(EMPTY_CLONE_OPTIONS);
+  const clonePayload = createMemo(() => toClonePayload(cloneOpts()));
+  const cloneOptsError = () => cloneOptionsError(clonePayload());
+  const [cloneId, setCloneId] = createSignal<string | null>(null);
+  const [cloneProgress, setCloneProgress] = createSignal<CloneProgress | null>(null);
+  const [cancelling, setCancelling] = createSignal(false);
+  let unlistenProgress: (() => void) | undefined;
+  onCleanup(() => unlistenProgress?.());
 
   const openPaths = createMemo(() => new Set(openRepos().map(r => pathKey(r.path))));
   const isOpen = (path: string) => openPaths().has(pathKey(path));
@@ -76,28 +93,57 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
   async function clone() {
     const url = cloneUrl().trim();
     const target = cloneTarget();
-    if (!url || !target || busy()) return;
+    if (!url || !target || busy() || cloneOptsError() || cloneUrlError()) return;
     setError(null);
     setBusy('clone');
+    setCancelling(false);
+    setCloneProgress(null);
+    const id = crypto.randomUUID();
+    const name = effectiveCloneName();
+    setCloneId(id);
+    upsertTask({ id, label: `Cloning ${name}`, percent: null });
     try {
-      const repo = await invoke<ManagedRepo>('cmd_clone', { url, parentDir: cloneParent().trim() });
-      try { localStorage.setItem(LAST_CLONE_DIR_KEY, cloneParent()); } catch {}
-      // cmd_clone registers the repo itself; reuse openRepo for tab/recents bookkeeping.
-      try {
-        await openRepo(repo?.path ?? target);
-      } catch {
-        if (repo?.id) {
-          setOpenRepos(prev => (prev.some(r => r.id === repo.id) ? prev : [...prev, repo]));
-          setActiveRepoId(repo.id);
-          notifyRepoChanged();
+      unlistenProgress = await listen<CloneProgress>('clone-progress', (event) => {
+        const p = event.payload;
+        if (p.clone_id !== id) return;
+        if (p.phase === 'warning') {
+          showToast(`${name}: cloned with a warning`, 'warn', p.message ?? undefined);
+          return;
         }
-      }
-      showToast(`Cloned ${repo?.name ?? effectiveCloneName()}`, 'success', target);
+        setCloneProgress(p);
+        upsertTask({ id, label: `Cloning ${name}`, detail: formatCloneProgress(p), percent: p.percent });
+      });
+    } catch {
+      // Not running inside Tauri: no progress events.
+    }
+    try {
+      const repo = await withBackgroundNotice('Clone', name, () => invoke<ManagedRepo>('cmd_clone', {
+        url, parentDir: cloneParent().trim(), interactive: true, options: clonePayload(), cloneId: id,
+      }));
+      try { localStorage.setItem(LAST_CLONE_DIR_KEY, cloneParent()); } catch {}
+      adoptRepo(repo);
+      notifyRepoChanged();
+      showToast(`Cloned ${repo.name}`, 'success', repo.path);
       closeModal();
     } catch (e) {
       setError({ message: errorMessage(e, 'Clone failed') });
     } finally {
+      unlistenProgress?.();
+      unlistenProgress = undefined;
+      endTask(id);
+      setCloneId(null);
       setBusy(null);
+    }
+  }
+
+  async function cancelClone() {
+    const id = cloneId();
+    if (!id) return;
+    setCancelling(true);
+    try {
+      await invoke('cmd_cancel_clone', { cloneId: id });
+    } catch (e) {
+      setError({ message: errorMessage(e, 'Could not cancel the clone') });
     }
   }
 
@@ -133,15 +179,23 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
       footer={
         <>
           <Show when={tab() === 'open'}>
-            <button class="btn-secondary" style="margin-right:auto" onClick={browse} disabled={!!busy()}>Browse…</button>
+            <button class="btn-secondary" onClick={browse} disabled={!!busy()}>Browse…</button>
+            <button class="btn-secondary" style="margin-right:auto" onClick={() => openModal('init-repo')} disabled={!!busy()}>New repository…</button>
             <button class="btn-secondary" onClick={() => closeModal()}>Cancel</button>
           </Show>
           <Show when={tab() === 'clone'}>
-            <button class="btn-secondary" style="margin-right:auto" onClick={() => closeModal()} disabled={busy() === 'clone'}>Cancel</button>
+            <Show
+              when={busy() === 'clone'}
+              fallback={<button class="btn-secondary" style="margin-right:auto" onClick={() => closeModal()}>Cancel</button>}
+            >
+              <button class="btn-secondary" style="margin-right:auto" onClick={cancelClone} disabled={cancelling()}>
+                {cancelling() ? 'Cancelling…' : 'Cancel clone'}
+              </button>
+            </Show>
             <button
               class="btn-primary"
               onClick={clone}
-              disabled={!cloneUrl().trim() || !cloneTarget() || !!busy()}
+              disabled={!cloneUrl().trim() || !cloneTarget() || !!busy() || !!cloneOptsError() || !!cloneUrlError()}
             >
               {busy() === 'clone' ? 'Cloning…' : 'Clone'}
             </button>
@@ -225,8 +279,12 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
               disabled={busy() === 'clone'}
               onInput={e => { setCloneUrl(e.currentTarget.value); setError(null); }}
             />
-            <Show when={cloneUrl().trim() && !looksLikeCloneUrl(cloneUrl())}>
-              <div class="repo-picker-hint">This doesn't look like a Git URL — cloning may fail.</div>
+            <Show when={cloneUrlError()} fallback={
+              <Show when={cloneUrl().trim() && !looksLikeCloneUrl(cloneUrl())}>
+                <div class="repo-picker-hint">This doesn't look like a Git URL — cloning may fail.</div>
+              </Show>
+            }>
+              {(msg) => <div class="repo-picker-hint" role="alert">{msg()}</div>}
             </Show>
 
             <label class="form-label" style="margin-top:10px">Clone into folder</label>
@@ -245,13 +303,20 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab }) {
             <Show when={cloneTarget()}>
               <div class="repo-picker-hint">Will clone into <code>{cloneTarget()}</code></div>
             </Show>
+
+            <AccountRepoBrowser disabled={busy() === 'clone'} onPick={(url) => { setCloneUrl(url); setError(null); }} />
+            <CloneOptionsFields
+              value={cloneOpts()}
+              onChange={setCloneOpts}
+              payload={clonePayload()}
+              url={cloneUrl()}
+              error={cloneOptsError()}
+              disabled={busy() === 'clone'}
+            />
           </div>
 
           <Show when={busy() === 'clone'}>
-            <div class="repo-picker-progress">
-              <div class="spinner" />
-              <span>Cloning {effectiveCloneName()}… this can take a while for large repositories.</span>
-            </div>
+            <CloneProgressView progress={cloneProgress()} name={effectiveCloneName()} />
           </Show>
 
           <Show when={error()}>

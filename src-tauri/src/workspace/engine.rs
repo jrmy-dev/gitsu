@@ -55,6 +55,7 @@ fn load_all() -> GitResult<Vec<Workspace>> {
     Ok(out)
 }
 
+#[cfg(test)]
 fn load_one(id: &str) -> GitResult<Workspace> {
     read_workspace(&workspace_path(id)?, id)
 }
@@ -80,6 +81,28 @@ fn update(id: &str, f: impl FnOnce(&mut Workspace) -> GitResult<()>) -> GitResul
     crate::settings_manager::write_atomic_locked(&path, &json).map_err(GitError::Git)
 }
 
+/// Trimmed name (1–80 chars), `#rrggbb` color, icon name of lowercase letters and dashes.
+pub(crate) fn validate_meta(name: &str, color: Option<String>, icon: Option<String>) -> Result<(String, Option<String>, Option<String>), String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err("Workspace names have 1 to 80 characters".into());
+    }
+    let color = color.map(|c| c.trim().to_ascii_lowercase()).filter(|c| !c.is_empty());
+    if let Some(c) = &color {
+        let hex = c.strip_prefix('#').unwrap_or("");
+        if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("'{}' is not a color (#rrggbb)", c));
+        }
+    }
+    let icon = icon.map(|i| i.trim().to_string()).filter(|i| !i.is_empty());
+    if let Some(i) = &icon {
+        if i.len() > 24 || !i.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+            return Err(format!("'{}' is not an icon name", i));
+        }
+    }
+    Ok((name.to_string(), color, icon))
+}
+
 pub struct WorkspaceEngine;
 
 impl WorkspaceEngine {
@@ -88,6 +111,8 @@ impl WorkspaceEngine {
             id: new_id(),
             name,
             repos: vec![],
+            color: None,
+            icon: None,
             created_at: now(),
             updated_at: now(),
         };
@@ -99,13 +124,18 @@ impl WorkspaceEngine {
         load_all()
     }
 
+    #[cfg(test)]
     pub fn get(id: &str) -> GitResult<Workspace> {
         load_one(id)
     }
 
-    pub fn rename(id: &str, new_name: String) -> GitResult<()> {
+    /// Name, color and icon at once (the edit dialog).
+    pub fn update_meta(id: &str, name: String, color: Option<String>, icon: Option<String>) -> GitResult<()> {
+        let (name, color, icon) = validate_meta(&name, color, icon).map_err(GitError::Git)?;
         update(id, |ws| {
-            ws.name = new_name;
+            ws.name = name;
+            ws.color = color;
+            ws.icon = icon;
             Ok(())
         })
     }
@@ -145,55 +175,7 @@ impl WorkspaceEngine {
         })
     }
 
-    pub fn aggregated_commits(workspace_id: &str, limit: usize) -> GitResult<Vec<AggregatedCommit>> {
-        let ws = load_one(workspace_id)?;
-        let limit_per_repo = (limit / ws.repos.len().max(1)).max(20);
-        let mut all: Vec<AggregatedCommit> = Vec::new();
 
-        for repo in &ws.repos {
-            match GitEngine::open_repo(&repo.path) {
-                Err(_) => continue, // repo moved/deleted — skip gracefully
-                Ok(engine) => {
-                    let commits = engine.walk_commits(limit_per_repo).unwrap_or_default();
-                    for commit in commits {
-                        all.push(AggregatedCommit {
-                            commit,
-                            repo_path: repo.path.clone(),
-                            repo_name: repo.name.clone(),
-                            repo_color: repo.color.clone(),
-                        });
-                    }
-                }
-            }
-        }
-
-        all.sort_by_key(|c| std::cmp::Reverse(c.commit.date));
-        all.truncate(limit);
-        Ok(all)
-    }
-
-    pub fn stats(workspace_id: &str) -> GitResult<WorkspaceStats> {
-        let ws = load_one(workspace_id)?;
-        let commits = Self::aggregated_commits(workspace_id, 500)?;
-
-        let day_ago = now().saturating_sub(86400);
-        let commits_today = commits.iter().filter(|c| c.commit.date > day_ago).count();
-
-        let mut repos_with_changes = 0usize;
-        for repo in &ws.repos {
-            if let Ok(status) = GitEngine::get_status(&repo.path) {
-                if !status.staged.is_empty() || !status.unstaged.is_empty() || !status.untracked.is_empty() {
-                    repos_with_changes += 1;
-                }
-            }
-        }
-
-        Ok(WorkspaceStats {
-            total_repos: ws.repos.len(),
-            commits_today,
-            repos_with_changes,
-        })
-    }
 }
 
 #[cfg(test)]
@@ -214,11 +196,25 @@ mod tests {
     }
 
     #[test]
+    fn workspace_meta_validation() {
+        let (n, c, i) = validate_meta("  Team  ", Some("#A1B2C3".into()), Some("folder".into())).unwrap();
+        assert_eq!((n.as_str(), c.as_deref(), i.as_deref()), ("Team", Some("#a1b2c3"), Some("folder")));
+        assert_eq!(validate_meta("x", Some(" ".into()), None).unwrap().1, None);
+        assert!(validate_meta(" ", None, None).is_err());
+        assert!(validate_meta("x", Some("red".into()), None).is_err());
+        assert!(validate_meta("x", Some("url(evil)".into()), None).is_err());
+        assert!(validate_meta("x", None, Some("<svg>".into())).is_err());
+        // Workspaces saved before colors and icons existed still load.
+        let old: Workspace = serde_json::from_str(r#"{"id":"a","name":"n","repos":[],"created_at":1,"updated_at":1}"#).unwrap();
+        assert!(old.color.is_none() && old.icon.is_none());
+    }
+
+    #[test]
     fn test_create_rename_delete() {
         let ws = WorkspaceEngine::create("test-ws".to_string()).unwrap();
         assert_eq!(ws.name, "test-ws");
 
-        WorkspaceEngine::rename(&ws.id, "renamed".to_string()).unwrap();
+        WorkspaceEngine::update_meta(&ws.id, "renamed".to_string(), None, None).unwrap();
         let loaded = WorkspaceEngine::get(&ws.id).unwrap();
         assert_eq!(loaded.name, "renamed");
 
@@ -243,20 +239,6 @@ mod tests {
         WorkspaceEngine::remove_repo(&ws.id, &repo_path).unwrap();
         let after = WorkspaceEngine::get(&ws.id).unwrap();
         assert!(after.repos.is_empty());
-
-        WorkspaceEngine::delete(&ws.id).unwrap();
-    }
-
-    #[test]
-    fn test_aggregated_commits() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo_path = make_repo(&dir);
-        let ws = WorkspaceEngine::create("agg-test".to_string()).unwrap();
-
-        WorkspaceEngine::add_repo(&ws.id, repo_path).unwrap();
-        let commits = WorkspaceEngine::aggregated_commits(&ws.id, 50).unwrap();
-        assert!(!commits.is_empty());
-        assert_eq!(commits[0].commit.message_short, "init");
 
         WorkspaceEngine::delete(&ws.id).unwrap();
     }

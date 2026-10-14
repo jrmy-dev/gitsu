@@ -1,14 +1,16 @@
 import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { activeRepoId, getActiveRepo, notifyRepoChanged, refreshRepoStatus, type ManagedRepo } from './stores/repoStore';
+import { activeRepoId, getActiveRepo, notifyRepoChanged, openRepos, refreshRepoStatus, type ManagedRepo } from './stores/repoStore';
 import { showToast } from './components/Toast';
 import { confirm } from './components/ConfirmDialog';
-import { openModal } from './stores/appStore';
+import { appSettings, openModal, type PullMode } from './stores/appStore';
+import { effectiveSettings } from './stores/repoSettings';
+import { withBackgroundNotice } from './utils/notifications';
 import { detectRepoState } from './components/RepoStateBanner';
 import { errorMessage, toastError } from './utils/errorHandler';
-import type { BranchInfo, ReflogEntry, UndoPlan } from './types';
+import type { BranchInfo, RedoPlan, ReflogEntry, UndoPlan } from './types';
 
-export type SyncOp = 'fetch' | 'pull' | 'push' | 'undo';
+export type SyncOp = 'fetch' | 'pull' | 'push' | 'undo' | 'redo';
 
 // Mutating operation running per repository ("pull", "cherry-pick"...).
 const [busyByRepo, setBusyByRepo] = createSignal<Record<string, string>>({});
@@ -143,6 +145,10 @@ export async function openConflictsIfNeeded(repoId: string): Promise<boolean> {
   }
 }
 
+export const MISSING_FOLDER = 'The repository folder was not found';
+
+const repoName = (repoId: string) => openRepos().find(r => r.id === repoId)?.name;
+
 /** Sync op on `repo` (default: the active one) under the repository lock. */
 function syncOp(
   op: SyncOp,
@@ -150,27 +156,52 @@ function syncOp(
   repo: ManagedRepo | null = getActiveRepo(),
 ): Promise<boolean> {
   if (!repo) return Promise.resolve(false);
+  // Shortcuts and the status bar reach here too: nothing to sync without the folder.
+  if (repo.missing) {
+    showToast(MISSING_FOLDER, 'warn', repo.path);
+    return Promise.resolve(false);
+  }
   return exclusive(repo.id, op, () => fn(repo.id, repo.branch));
 }
 
 export function runFetch(): Promise<boolean> {
   return syncOp('fetch', async (repoId) => {
     try {
-      await invoke('cmd_fetch', { repoId, remote: null });
+      await withBackgroundNotice('Fetch', repoName(repoId), () => invoke('cmd_fetch', { repoId, remote: null, interactive: true }));
       const r = await refreshedRepo(repoId);
-      showToast(`Fetched ${DEFAULT_REMOTE}`, 'success', r ? syncSummary(r.ahead, r.behind) : undefined);
+      showToast(appSettings().fetch_all_remotes ? 'Fetched all remotes' : `Fetched ${DEFAULT_REMOTE}`, 'success', r ? syncSummary(r.ahead, r.behind) : undefined);
     } catch (e) {
       toastError(e, 'Fetch failed');
     }
   });
 }
 
-export function runPull(opts: { rebase?: boolean } = {}): Promise<boolean> {
+/** Fetches every remote (with the prune setting), whatever "Fetch all remotes" says. */
+export function runFetchAll(): Promise<boolean> {
+  return syncOp('fetch', async (repoId) => {
+    try {
+      await withBackgroundNotice('Fetch', repoName(repoId), () => invoke('cmd_fetch', { repoId, remote: null, all: true, interactive: true }));
+      const r = await refreshedRepo(repoId);
+      showToast('Fetched all remotes', 'success', r ? syncSummary(r.ahead, r.behind) : undefined);
+    } catch (e) {
+      toastError(e, 'Fetch failed');
+    }
+  });
+}
+
+export const PULL_MODE_LABELS: Record<PullMode, string> = { 'ff-only': 'fast-forward only', merge: 'merge', rebase: 'rebase' };
+
+/** Pull with `mode`, default: the repository's pull mode, else the "Default pull mode" setting (also used by the status bar). */
+export function runPull(opts: { mode?: PullMode } = {}): Promise<boolean> {
   return syncOp('pull', async (repoId, branch) => {
     try {
-      await invoke('cmd_pull', { repoId, remote: null, rebase: !!opts.rebase });
+      const mode = opts.mode ?? effectiveSettings(repoId).pull_mode;
+      const report = await withBackgroundNotice('Pull', repoName(repoId), () =>
+        invoke<{ lfs_warning: string | null; warning: string | null }>('cmd_pull', { repoId, remote: null, mode, interactive: true }));
       const [r, upstream] = await Promise.all([refreshedRepo(repoId), upstreamOf(repoId, branch)]);
-      showToast(`${opts.rebase ? 'Pulled (rebase)' : 'Pulled'} ${upstream}`, 'success', r ? syncSummary(r.ahead, r.behind) : undefined);
+      showToast(`Pulled ${upstream}${mode === 'merge' ? '' : ` (${PULL_MODE_LABELS[mode]})`}`, 'success', r ? syncSummary(r.ahead, r.behind) : undefined);
+      if (report.warning) showToast('Pulled, with a warning', 'warn', report.warning);
+      if (report.lfs_warning) showToast('Git LFS objects were not downloaded', 'warn', 'Use Pull in the LFS section of the sidebar to retry.', report.lfs_warning);
     } catch (e) {
       const msg = errorMessage(e);
       if (isMissingUpstreamError(msg)) {
@@ -200,7 +231,8 @@ export async function runPush(repo: ManagedRepo | null = getActiveRepo(), opts: 
   }
   return syncOp('push', async (repoId, branch) => {
     try {
-      await invoke('cmd_push', { repoId, remote: null, branch: null, force: opts.force ? true : null });
+      await withBackgroundNotice('Push', repoName(repoId), () =>
+        invoke('cmd_push', { repoId, remote: null, branch: null, force: opts.force ? true : null, interactive: true }));
       const upstream = await upstreamOf(repoId, branch);
       showToast(`${opts.force ? 'Force-pushed' : 'Pushed'} ${branch} to ${upstream}`, 'success');
     } catch (e) {
@@ -213,7 +245,7 @@ export async function runPush(repo: ManagedRepo | null = getActiveRepo(), opts: 
       });
       if (!ok) return;
       try {
-        await invoke('cmd_push', { repoId, remote: DEFAULT_REMOTE, branch, force: null });
+        await withBackgroundNotice('Push', repoName(repoId), () => invoke('cmd_push', { repoId, remote: DEFAULT_REMOTE, branch, force: null, interactive: true }));
         showToast(`Published ${branch} to ${DEFAULT_REMOTE}`, 'success');
       } catch (e2) {
         toastError(e2, 'Push failed');
@@ -292,6 +324,37 @@ export function runUndo(): Promise<boolean> {
         showToast('Undone', 'success', info.summary);
       } catch (e) {
         toastError(e, 'Undo failed');
+      }
+    }, repo);
+  })();
+}
+
+/** Redo button: disabled (with the reason as its label) unless the backend can redo. */
+export function redoButtonState(plan: RedoPlan | null | undefined): { blocked: boolean; label: string } {
+  if (!plan) return { blocked: true, label: 'Redo' };
+  if (!plan.can_redo) return { blocked: true, label: `Nothing to redo${plan.description && plan.description !== 'Nothing to redo' ? ` — ${plan.description}` : ''}` };
+  return { blocked: false, label: `Redo: ${plan.description}` };
+}
+
+/** Restores the state before the last Undo (no confirmation: Undo goes back again). */
+export function runRedo(): Promise<boolean> {
+  const repo = getActiveRepo();
+  if (!repo || isRepoBusy(repo.id)) return Promise.resolve(false);
+  return (async () => {
+    let plan: RedoPlan;
+    try {
+      plan = await invoke<RedoPlan>('cmd_describe_redo', { repoId: repo.id });
+    } catch (e) {
+      toastError(e, 'Redo failed');
+      return false;
+    }
+    if (!plan.can_redo) { showToast('Nothing to redo', 'info', plan.description !== 'Nothing to redo' ? plan.description : undefined); return false; }
+    return syncOp('redo', async (repoId) => {
+      try {
+        await invoke('cmd_redo', { repoId });
+        showToast('Redone', 'success', describeReflogEntry(plan.operation));
+      } catch (e) {
+        toastError(e, 'Redo failed');
       }
     }, repo);
   })();

@@ -1,0 +1,64 @@
+/* Built-in three-way merge tool (conflict resolver › Merge). */
+.mt-root { display: flex; flex-direction: column; flex: 1; min-height: 0; outline: none; }
+.mt-toolbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 10px;
+  border-bottom: 1px solid var(--border); background: var(--bg-2);
+}
+.mt-nav { display: inline-flex; align-items: center; gap: 4px; }
+.mt-nav-label { font-size: 12px; color: var(--fg-2); font-variant-numeric: tabular-nums; padding: 0 4px; }
+.mt-hint { font-size: 11.5px; color: var(--fg-3); }
+.mt-spacer { flex: 1; }
+.mt-dots { display: inline-flex; gap: 3px; max-width: 180px; flex-wrap: wrap; }
+.mt-dot { width: 8px; height: 8px; padding: 0; border-radius: 50%; border: 0; cursor: pointer; background: var(--removed); }
+.mt-dot.resolved, .mt-dot.edited { background: var(--added); }
+.mt-dot.current { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 3px var(--accent); }
+
+.mt-panes { display: grid; grid-template-columns: 1fr 1fr; flex: 1 1 45%; min-height: 120px; border-bottom: 1px solid var(--border); }
+.mt-panes.with-base { grid-template-columns: 1fr 1fr 1fr; }
+.mt-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.mt-pane + .mt-pane { border-left: 1px solid var(--border); }
+.mt-pane-header {
+  display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: 11.5px; color: var(--fg-3);
+  background: var(--bg-2); border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mt-side-a { color: var(--added); font-weight: 600; }
+.mt-side-b { color: var(--lane-1); font-weight: 600; }
+.mt-pane-body {
+  position: relative; flex: 1; min-height: 0; overflow: auto;
+  font-family: var(--code-font, var(--font-mono)); font-size: var(--code-size, 12px); line-height: 1.6;
+}
+.mt-block { position: relative; min-width: max-content; }
+.mt-line {
+  display: grid; grid-template-columns: 44px 16px 1fr; width: 100%; padding: 0; border: 0; margin: 0;
+  background: transparent; color: var(--fg-2); font: inherit; text-align: left;
+}
+.mt-ln { color: var(--fg-4); text-align: right; padding-right: 6px; user-select: none; font-size: 0.875em; }
+.mt-check { color: var(--accent); text-align: center; user-select: none; }
+.mt-code { white-space: pre; padding-right: 12px; tab-size: var(--code-tab-size, 4); }
+.mt-auto { background: color-mix(in oklch, var(--added) 12%, transparent); }
+.mt-auto-other { background: color-mix(in oklch, var(--fg) 4%, transparent); }
+.mt-auto-other .mt-code { opacity: 0.6; text-decoration: line-through; text-decoration-color: color-mix(in oklch, var(--fg) 30%, transparent); }
+.mt-auto-base { background: color-mix(in oklch, var(--fg) 5%, transparent); }
+.mt-conflict { background: color-mix(in oklch, var(--removed) 12%, transparent); border-left: 2px solid color-mix(in oklch, var(--removed) 60%, transparent); }
+.mt-conflict.current { background: color-mix(in oklch, var(--removed) 20%, transparent); border-left-color: var(--accent); }
+.mt-line-pick { cursor: pointer; }
+.mt-line-pick:hover { background: color-mix(in oklch, var(--accent) 12%, transparent); }
+.mt-line-pick:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.mt-line-pick.picked { background: color-mix(in oklch, var(--added) 22%, transparent); }
+.mt-gap { height: 3px; background: color-mix(in oklch, var(--fg) 12%, transparent); }
+.mt-gap-conflict { height: auto; padding: 0 10px 0 60px; font-size: 11px; color: var(--fg-3); font-style: italic; background: transparent; }
+.mt-tag {
+  position: absolute; right: 6px; top: 1px; font-size: 10px; color: var(--added); pointer-events: none;
+  font-family: var(--font-sans, inherit);
+}
+
+.mt-output { display: flex; flex-direction: column; flex: 1 1 55%; min-height: 160px; }
+.mt-output-header { color: var(--fg-2); overflow: visible; }
+.mt-counter { font-size: 11.5px; color: var(--added); }
+.mt-counter.bad { color: var(--removed); }
+.mt-output-host { flex: 1; min-height: 0; overflow: hidden; }
+.mt-output-host .cm-editor { height: 100%; }
+.mt-out-conflict { background: color-mix(in oklch, var(--added) 10%, transparent); }
+.mt-out-conflict.unresolved { background: color-mix(in oklch, var(--removed) 14%, transparent); }
+.mt-out-conflict.current { box-shadow: inset 2px 0 0 var(--accent); }
+.mt-out-conflict.empty { background: transparent; box-shadow: inset 0 2px 0 color-mix(in oklch, var(--accent) 70%, transparent); }

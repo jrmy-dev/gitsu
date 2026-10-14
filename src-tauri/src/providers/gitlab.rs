@@ -1,17 +1,8 @@
+use crate::providers::api::{Api, Req};
 use crate::providers::types::*;
 
-pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
-    let client = super::http_client();
-    let resp = client
-        .get("https://gitlab.com/api/v4/user")
-        .header("PRIVATE-TOKEN", token)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("GitLab: {}", resp.status()));
-    }
-    let d: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+pub async fn get_user(api: &Api) -> Result<ProviderUser, String> {
+    let d = api.send(&Req::get("/user")).await?;
     Ok(ProviderUser {
         id: d["id"].as_u64().unwrap_or(0).to_string(),
         login: d["username"].as_str().unwrap_or("").to_string(),
@@ -21,95 +12,53 @@ pub async fn get_user(token: &str) -> Result<ProviderUser, String> {
     })
 }
 
-pub async fn list_prs(token: &str, owner: &str, repo: &str) -> Result<Vec<PR>, String> {
-    // The project is addressed by its full path as a single escaped segment ("group%2Fsub%2Frepo").
-    let encoded = super::path_segment(&format!("{}/{}", owner, repo))?;
-    let url = format!(
-        "https://gitlab.com/api/v4/projects/{}/merge_requests?state=opened&per_page=50",
-        encoded
-    );
-    let client = super::http_client();
-    let resp = client
-        .get(&url)
-        .header("PRIVATE-TOKEN", token)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("GitLab: {}", resp.status()));
-    }
-    let data: Vec<serde_json::Value> = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(data.iter().map(parse_mr).collect())
+/// The project is addressed by its full path as a single escaped segment ("group%2Fsub%2Frepo").
+pub fn project_path(owner: &str, repo: &str) -> Result<String, String> {
+    Ok(format!("/projects/{}", super::path_segment(&format!("{}/{}", owner, repo))?))
 }
 
-pub async fn create_pr(token: &str, owner: &str, repo: &str, data: &CreatePRData) -> Result<PR, String> {
-    // The project is addressed by its full path as a single escaped segment ("group%2Fsub%2Frepo").
-    let encoded = super::path_segment(&format!("{}/{}", owner, repo))?;
-    let url = format!("https://gitlab.com/api/v4/projects/{}/merge_requests", encoded);
-    let body = serde_json::json!({
-        "title": data.title,
-        "description": data.description,
-        "source_branch": data.head,
-        "target_branch": data.base,
-    });
-    let client = super::http_client();
-    let resp = client
-        .post(&url)
-        .header("PRIVATE-TOKEN", token)
-        .json(&body)
-        .send()
+/// CI of a commit; an unreachable or refusing service reads as no checks.
+pub async fn get_commit_status(api: &Api, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
+    Ok(commit_status(api, owner, repo, sha)
         .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("GitLab: {}", resp.status()));
-    }
-    let mr: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
-    Ok(parse_mr(&mr))
+        .unwrap_or(CommitStatus { state: StatusState::Unknown, description: None, contexts: vec![] }))
 }
 
-pub async fn get_commit_status(token: &str, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
-    // The project is addressed by its full path as a single escaped segment ("group%2Fsub%2Frepo").
-    let encoded = super::path_segment(&format!("{}/{}", owner, repo))?;
-    let url = format!(
-        "https://gitlab.com/api/v4/projects/{}/statuses/{}",
-        encoded,
-        super::path_segment(sha)?
-    );
-    let client = super::http_client();
-    let resp = client
-        .get(&url)
-        .header("PRIVATE-TOKEN", token)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Ok(CommitStatus { state: StatusState::Unknown, description: None, contexts: vec![] });
-    }
-    let data: Vec<serde_json::Value> = resp.json().await.map_err(|e| e.to_string())?;
+/// CI of a commit, failing when the service does not answer (rate limit, permissions).
+pub async fn commit_status(api: &Api, owner: &str, repo: &str, sha: &str) -> Result<CommitStatus, String> {
+    let path = format!("{}/repository/commits/{}/statuses", project_path(owner, repo)?, super::path_segment(sha)?);
+    let body = api.send(&Req::get(path)).await?;
+    let data = body.as_array().cloned().unwrap_or_default();
     let overall = compute_overall_status(&data.iter().map(|s| s["status"].as_str().unwrap_or("")).collect::<Vec<_>>());
     let contexts = data.iter().map(|s| StatusContext {
         context: s["name"].as_str().unwrap_or("").to_string(),
-        state: match s["status"].as_str().unwrap_or("") {
-            "success" => StatusState::Success,
-            "failed" => StatusState::Failure,
-            "running" | "pending" => StatusState::Pending,
-            _ => StatusState::Unknown,
-        },
+        state: parse_job_state(s["status"].as_str().unwrap_or("")),
         description: s["description"].as_str().map(|s| s.to_string()),
         target_url: s["target_url"].as_str().map(|s| s.to_string()),
     }).collect();
     Ok(CommitStatus { state: overall, description: None, contexts })
 }
 
-fn compute_overall_status(statuses: &[&str]) -> StatusState {
+pub fn parse_job_state(s: &str) -> StatusState {
+    match s {
+        "success" => StatusState::Success,
+        "failed" | "canceled" => StatusState::Failure,
+        "running" | "pending" | "created" | "waiting_for_resource" | "preparing" | "scheduled" => StatusState::Pending,
+        _ => StatusState::Unknown,
+    }
+}
+
+pub fn compute_overall_status(statuses: &[&str]) -> StatusState {
     if statuses.contains(&"failed") { StatusState::Failure }
     else if statuses.iter().any(|s| *s == "running" || *s == "pending") { StatusState::Pending }
     else if !statuses.is_empty() && statuses.iter().all(|s| *s == "success") { StatusState::Success }
     else { StatusState::Unknown }
 }
 
-fn parse_mr(mr: &serde_json::Value) -> PR {
+pub fn parse_mr(mr: &serde_json::Value) -> PR {
+    let draft = mr["draft"].as_bool().or(mr["work_in_progress"].as_bool()).unwrap_or(false);
     let state = match mr["state"].as_str().unwrap_or("opened") {
+        "opened" if draft => PRState::Draft,
         "opened" => PRState::Open,
         "merged" => PRState::Merged,
         _ => PRState::Closed,
@@ -124,7 +73,14 @@ fn parse_mr(mr: &serde_json::Value) -> PR {
         head_branch: mr["source_branch"].as_str().unwrap_or("").to_string(),
         base_branch: mr["target_branch"].as_str().unwrap_or("").to_string(),
         url: mr["web_url"].as_str().unwrap_or("").to_string(),
-        created_at: 0,
-        updated_at: 0,
+        created_at: epoch(&mr["created_at"]),
+        updated_at: epoch(&mr["updated_at"]),
+        draft,
+        head_sha: mr["sha"].as_str().map(str::to_string),
+        author_login: mr["author"]["username"].as_str().unwrap_or("").to_string(),
+        assignees: names(&mr["assignees"], "username"),
+        reviewers: names(&mr["reviewers"], "username"),
+        labels: mr["labels"].as_array().map(|a| a.iter().filter_map(|l| l.as_str().or(l["name"].as_str()).map(str::to_string)).collect()).unwrap_or_default(),
+        from_fork: !mr["source_project_id"].is_null() && mr["source_project_id"] != mr["target_project_id"],
     }
 }

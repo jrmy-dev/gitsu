@@ -6,6 +6,24 @@ export interface RemoteRepoRef {
   provider: HostedProvider;
   owner: string;
   name: string;
+  /** Self-hosted server (`host[:port]` as configured in Settings › Accounts); absent for public services. */
+  host?: string;
+  /** Name of the local remote it was found on (`origin`…), when known. */
+  remoteName?: string;
+}
+
+/** Self-hosted servers by host name (port stripped: SSH remotes use another port). */
+const customHosts = new Map<string, { provider: HostedProvider; host: string }>();
+
+/** Replaces the configured self-hosted servers (GitHub Enterprise, GitLab self-managed). */
+export function setCustomHosts(list: { provider: HostedProvider; host: string }[]): void {
+  customHosts.clear();
+  for (const h of list) customHosts.set(h.host.toLowerCase().replace(/:\d+$/, ''), h);
+}
+
+/** The `provider` / `host` arguments of the provider commands for a remote. */
+export function accountArgs(remote: { provider: HostedProvider; host?: string }): { provider: HostedProvider; host: string | null } {
+  return { provider: remote.provider, host: remote.host ?? null };
 }
 
 const HOSTS: Record<string, HostedProvider> = {
@@ -24,13 +42,14 @@ export function parseRemoteUrl(url: string): RemoteRepoRef | null {
   if (!m) return null;
   // Exact hosts: a suffix match would accept "evilgithub.com" and send it the provider token.
   const host = m[1].toLowerCase().replace(/^www\./, '');
-  const provider: HostedProvider | null = HOSTS[host] ?? null;
+  const custom = customHosts.get(m[1].toLowerCase());
+  const provider: HostedProvider | null = HOSTS[host] ?? custom?.provider ?? null;
   if (!provider) return null;
   const parts = m[2].replace(/\.git$/i, '').split('/').filter(Boolean);
   if (parts.length < 2) return null;
   const name = parts[parts.length - 1];
   const owner = parts.slice(0, -1).join('/');
-  return { provider, owner, name };
+  return HOSTS[host] || !custom ? { provider, owner, name } : { provider, owner, name, host: custom.host };
 }
 
 /** Folder name `git clone <url>` would create ("https://x/y/repo.git" -> "repo"). */
@@ -62,6 +81,8 @@ export interface RepoStatusLike {
   missing?: boolean;
   untracked_count?: number;
   conflicted_count?: number;
+  /** Fingerprint of changed paths, states and file stamps (edits the counts do not show). */
+  content_key?: string;
 }
 
 /** True when a status poll found something other views should reload for. */
@@ -76,7 +97,8 @@ export function repoStatusChanged(a: RepoStatusLike | null | undefined, b: RepoS
     || a.last_fetch !== b.last_fetch
     || !!a.missing !== !!b.missing
     || (a.untracked_count ?? 0) !== (b.untracked_count ?? 0)
-    || (a.conflicted_count ?? 0) !== (b.conflicted_count ?? 0);
+    || (a.conflicted_count ?? 0) !== (b.conflicted_count ?? 0)
+    || (a.content_key ?? '') !== (b.content_key ?? '');
 }
 
 /** Human label for git2's RepositoryState (snake_case / PascalCase), or null when clean. */
@@ -102,8 +124,13 @@ export function formatRelativeSecs(ts: number | null | undefined, nowSecs = Date
   return `${Math.floor(diff / 86400)}d ago`;
 }
 
-/** Splits "origin/feature/api" into remote + branch. */
-export function splitRemoteBranch(fullName: string): { remote: string; branch: string } {
+/**
+ * Splits "origin/feature/api" into remote + branch. Remote names may contain `/` ("team/fork"):
+ * the longest known remote that prefixes the name wins; without one, the first `/` splits.
+ */
+export function splitRemoteBranch(fullName: string, remotes: readonly string[] = []): { remote: string; branch: string } {
+  const known = remotes.filter(r => r && fullName.startsWith(`${r}/`)).sort((a, b) => b.length - a.length)[0];
+  if (known) return { remote: known, branch: fullName.slice(known.length + 1) };
   const i = fullName.indexOf('/');
   if (i < 0) return { remote: '', branch: fullName };
   return { remote: fullName.slice(0, i), branch: fullName.slice(i + 1) };
@@ -180,4 +207,27 @@ export function middleTruncatePath(path: string, max = 56): string {
     head = next;
   }
   return `${head}${sep}…${sep}${last}`;
+}
+
+/**
+ * Runs at most one task per key at a time: a call while the same key's task is still running is
+ * skipped (resolves to false), so slow periodic checks never pile up.
+ */
+export function createInFlightGuard(): (key: string, task: () => Promise<void>) => Promise<boolean> {
+  const running = new Set<string>();
+  return async (key, task) => {
+    if (running.has(key)) return false;
+    running.add(key);
+    try {
+      await task();
+      return true;
+    } finally {
+      running.delete(key);
+    }
+  };
+}
+
+/** Most recent first, without duplicates (by `same`), at most `max` entries. */
+export function pushRecent<T>(list: readonly T[], item: T, max: number, same: (a: T, b: T) => boolean = (a, b) => a === b): T[] {
+  return [item, ...list.filter(x => !same(x, item))].slice(0, max);
 }

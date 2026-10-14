@@ -1,13 +1,18 @@
-import { createResource, createSignal, Show, onCleanup, onMount } from 'solid-js';
+import { createResource, createSignal, For, Show, onCleanup, onMount } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { MenuShell, MenuItem } from './graph/GraphMenu';
-import type { UndoPlan } from '../types';
+import type { RedoPlan, UndoPlan } from '../types';
 import type { JSX } from 'solid-js';
 import { getActiveRepo, activeRepoId, repoVersion } from '../stores/repoStore';
-import { openModal, terminalOpen, setTerminalOpen, prPanelOpen, setPrPanelOpen } from '../stores/appStore';
-import { busyOp, cancelSyncOp, runFetch, runPull, runPush, runUndo, type SyncOp } from '../gitActions';
+import { openModal, terminalOpen, setTerminalOpen, prPanelOpen, setPrPanelOpen, type PullMode } from '../stores/appStore';
+import { busyOp, cancelSyncOp, MISSING_FOLDER, PULL_MODE_LABELS, redoButtonState, runFetch, runFetchAll, runPull, runPush, runRedo, runUndo, type SyncOp } from '../gitActions';
 import { registerGlobalShortcuts, shortcutHint } from '../shortcuts';
 import { BranchSwitcher } from './BranchSwitcher';
+import { effectiveSettings } from '../stores/repoSettings';
+import { openPushDialog, pushToAllRemotes } from '../utils/refActions';
+import { agentsPanelOpen, setAgentsPanelOpen } from '../stores/agentStore';
+
+const PULL_MODES: PullMode[] = ['ff-only', 'merge', 'rebase'];
 import { Icon } from '../icons';
 
 interface ToolbarBtnProps {
@@ -73,7 +78,10 @@ function ToolbarDivider() {
 export function ActionToolbar() {
   const noRepo = () => !getActiveRepo();
   const conflicts = () => getActiveRepo()?.conflicted_count ?? 0;
-  const syncDisabled = () => noRepo() || busyOp() !== null;
+  const missing = () => !!getActiveRepo()?.missing;
+  const syncDisabled = () => noRepo() || missing() || busyOp() !== null;
+  /** Tooltip of a sync button: says why it is disabled when the folder is gone. */
+  const syncLabel = (label: string) => (missing() ? `${label} — ${MISSING_FOLDER}` : label);
   const [syncMenu, setSyncMenu] = createSignal<{ x: number; y: number } | null>(null);
 
   // What Undo would do now; Undo is disabled when the backend says nothing can be undone.
@@ -90,6 +98,12 @@ export function ActionToolbar() {
     if (!p) return 'Undo last operation';
     return p.can_undo ? (p.description || 'Undo last operation') : `Nothing to undo${p.description ? ` — ${p.description}` : ''}`;
   };
+  // Redo is offered after an Undo, while HEAD and the branch are still what the Undo left.
+  const [redoPlan] = createResource(
+    () => { const id = activeRepoId(); return id ? { id, v: repoVersion() } : undefined; },
+    ({ id }) => invoke<RedoPlan>('cmd_describe_redo', { repoId: id }).catch(() => null),
+  );
+  const redo = () => redoButtonState(redoPlan.latest);
   const cancellable = () => busyOp() === 'fetch' || busyOp() === 'pull' || busyOp() === 'push';
 
   onMount(() => {
@@ -110,18 +124,20 @@ export function ActionToolbar() {
 
       <ToolbarDivider />
 
-      {/* Group 2: History — no redo: the backend has no way to replay an undone operation. */}
+      {/* Group 2: History — Undo, and Redo of the last Undo. */}
       <ToolbarBtn icon={busyIcon('undo', <IconUndo />)} label={undoLabel()} kbd={shortcutHint('undo')}
         disabled={syncDisabled() || undoBlocked()} onClick={() => { void runUndo(); }} />
+      <ToolbarBtn icon={busyIcon('redo', <IconRedo />)} label={redo().label} kbd={shortcutHint('redo')}
+        disabled={syncDisabled() || redo().blocked} onClick={() => { void runRedo(); }} />
 
       <ToolbarDivider />
 
       {/* Group 3: Sync */}
-      <ToolbarBtn icon={busyIcon('fetch', <IconFetch />)} label={busyOp() === 'fetch' ? 'Fetching…' : 'Fetch'} kbd={shortcutHint('fetch')} caption="Fetch"
+      <ToolbarBtn icon={busyIcon('fetch', <IconFetch />)} label={busyOp() === 'fetch' ? 'Fetching…' : syncLabel('Fetch')} kbd={shortcutHint('fetch')} caption="Fetch"
         disabled={syncDisabled()} onClick={() => { void runFetch(); }} />
-      <ToolbarBtn icon={busyIcon('pull', <IconPull />)} label={busyOp() === 'pull' ? 'Pulling…' : 'Pull'} kbd={shortcutHint('pull')} caption="Pull"
+      <ToolbarBtn icon={busyIcon('pull', <IconPull />)} label={busyOp() === 'pull' ? 'Pulling…' : syncLabel('Pull')} kbd={shortcutHint('pull')} caption="Pull"
         disabled={syncDisabled()} onClick={() => { void runPull(); }} />
-      <ToolbarBtn icon={busyIcon('push', <IconPush />)} label={busyOp() === 'push' ? 'Pushing…' : 'Push'} kbd={shortcutHint('push')} caption="Push"
+      <ToolbarBtn icon={busyIcon('push', <IconPush />)} label={busyOp() === 'push' ? 'Pushing…' : syncLabel('Push')} kbd={shortcutHint('push')} caption="Push"
         disabled={syncDisabled()} onClick={() => { void runPush(); }} />
       <Show
         when={cancellable()}
@@ -141,7 +157,18 @@ export function ActionToolbar() {
       <Show when={syncMenu()} keyed>
         {(m) => (
           <MenuShell x={m.x} y={m.y} onClose={() => setSyncMenu(null)}>
-            <MenuItem label="Pull (rebase)" hint="rebase local commits" onClick={() => { setSyncMenu(null); void runPull({ rebase: true }); }} />
+            <For each={PULL_MODES}>
+              {(m) => (
+                <MenuItem
+                  label={`Pull (${PULL_MODE_LABELS[m]})`}
+                  hint={effectiveSettings(activeRepoId()).pull_mode === m ? 'default' : undefined}
+                  onClick={() => { setSyncMenu(null); void runPull({ mode: m }); }}
+                />
+              )}
+            </For>
+            <MenuItem label="Fetch all remotes" onClick={() => { setSyncMenu(null); void runFetchAll(); }} />
+            <MenuItem label="Push to…" hint="remote and name" onClick={() => { setSyncMenu(null); openPushDialog(); }} />
+            <MenuItem label="Push to all remotes" onClick={() => { setSyncMenu(null); const id = activeRepoId(); if (id) void pushToAllRemotes(id); }} />
             <MenuItem label="Force push…" hint="with lease" danger onClick={() => { setSyncMenu(null); void runPush(getActiveRepo(), { force: true }); }} />
           </MenuShell>
         )}
@@ -179,6 +206,7 @@ export function ActionToolbar() {
       {/* Group 7: Right cluster */}
       <ToolbarBtn icon={Icon.search(16)}         label="Search history"     kbd={shortcutHint('search')}   tipAlign="right" disabled={noRepo()} onClick={() => openModal('search')} />
       <ToolbarBtn icon={Icon.pullRequest(16)}    label="Pull requests"      tipAlign="right" active={prPanelOpen()} onClick={() => setPrPanelOpen(v => !v)} />
+      <ToolbarBtn icon={<IconAgents />}          label="Agents"             tipAlign="right" active={agentsPanelOpen()} onClick={() => setAgentsPanelOpen(v => !v)} />
       <ToolbarBtn icon={<IconTerminal />}        label="Terminal"           kbd={shortcutHint('terminal')} tipAlign="right" active={terminalOpen()} onClick={() => setTerminalOpen(v => !v)} />
       <ToolbarBtn icon={<IconFolder />}          label="Open repository…"   kbd={shortcutHint('openRepo')} tipAlign="right" onClick={() => openModal('repo-picker')} />
     </div>
@@ -196,6 +224,7 @@ const ico = (paths: JSX.Element) => (
 );
 
 const IconUndo     = () => ico(<path d="M4 7h6.5a3 3 0 0 1 0 6H5M4 7l3-3M4 7l3 3"/>);
+const IconRedo     = () => ico(<path d="M12 7H5.5a3 3 0 0 0 0 6H11M12 7L9 4M12 7l-3 3"/>);
 const IconFetch    = () => ico(<><circle cx="8" cy="8" r="5"/><path d="m6.5 7.5 1.5 1.5 1.5-1.5M8 5v4"/></>);
 const IconPull     = () => ico(<><path d="M8 2v8M5 7l3 3 3-3M3 13h10"/></>);
 const IconPush     = () => ico(<><path d="M8 14V6M5 9l3-3 3 3M3 3h10"/></>);
@@ -206,4 +235,5 @@ const IconCherry   = () => ico(<><circle cx="5.5" cy="11" r="2.5"/><circle cx="1
 const IconTag      = () => ico(<path d="M2 8.5V3a1 1 0 0 1 1-1h5.5L14 7.5l-5.5 5.5L2 8.5Z M6 6a1 1 0 1 0-2 0 1 1 0 0 0 2 0Z"/>);
 const IconConflict = () => ico(<><path d="M8 2 14 13H2L8 2Z"/><path d="M8 6.5v3M8 11.5v.1"/></>);
 const IconTerminal = () => ico(<><rect x="2" y="3" width="12" height="10" rx="1" stroke="currentColor"/><path d="m5 7 2 1.5L5 10M9 10.5h2.5"/></>);
+const IconAgents = () => ico(<><rect x="3" y="5" width="10" height="8" rx="2" stroke="currentColor"/><path d="M8 5V2.5M6 9h.01M10 9h.01M1.5 9v1.5M14.5 9v1.5"/></>);
 const IconFolder   = () => ico(<path d="M2 5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z"/>);

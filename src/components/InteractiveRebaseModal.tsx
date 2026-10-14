@@ -1,19 +1,20 @@
 import { createSignal, createEffect, For, Index, Show, onMount, onCleanup } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../gitActions';
+import { activeModal, openModal } from '../stores/appStore';
 import { ModalFrame } from './modals/ModalFrame';
 import { showToast } from './Toast';
 import { errorMessage } from '../utils/errorHandler';
-import { getActiveRepo, selectedCommitSha } from '../stores/repoStore';
+import { withBackgroundNotice } from '../utils/notifications';
+import { selectedCommitSha } from '../stores/repoStore';
 import { asCommitSha } from './graph/graphStore';
 import { isEditableTarget } from '../shortcuts';
-import type { BranchInfo, RebaseAction, RebaseCommitPlan, RebasePlan, RebasePreview, StatusInfo } from '../types';
+import type { BranchInfo, RebaseAction, RebaseCommitPlan, RebasePlan, RebasePreview, RebaseResult, RebaseRunOptions, StatusInfo } from '../types';
 
 type Step = 'select-onto' | 'plan' | 'preview' | 'applying';
 
-// 'edit' is omitted: the backend rejects it (it cannot pause mid-rebase).
-const UI_ACTIONS: RebaseAction[] = ['pick', 'reword', 'squash', 'fixup', 'drop'];
-const ACTION_KEYS: Record<string, RebaseAction> = { p: 'pick', r: 'reword', s: 'squash', f: 'fixup', d: 'drop' };
+const UI_ACTIONS: RebaseAction[] = ['pick', 'reword', 'edit', 'squash', 'fixup', 'drop'];
+const ACTION_KEYS: Record<string, RebaseAction> = { p: 'pick', r: 'reword', e: 'edit', s: 'squash', f: 'fixup', d: 'drop' };
 
 const ACTION_LABEL: Record<RebaseAction, string> = {
   pick:   'Pick',
@@ -47,10 +48,15 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
   const [rewordingIdx, setRewordingIdx] = createSignal<number | null>(null);
 
   const [dirty, setDirty] = createSignal(false);
+  // Like `rebase.autoStash`: local changes are stashed and restored when the rebase ends.
+  const [autostash, setAutostash] = createSignal(true);
+  const [keepMerges, setKeepMerges] = createSignal(false);
+  const blockedByChanges = () => dirty() && !autostash();
   const selectedSha = asCommitSha(selectedCommitSha());
-  const currentBranch = () => getActiveRepo()?.branch;
+  /** Base preselected by the caller (a branch dropped on another one). */
+  const presetOnto = (activeModal()?.props as { onto?: string } | undefined)?.onto;
 
-  // apply_rebase refuses a dirty tree; checking up front gives a clear message before planning.
+  // Without autostash apply_rebase refuses a dirty tree; checking up front gives a clear message.
   const checkDirty = async (): Promise<boolean> => {
     try {
       const st = await invoke<StatusInfo>('cmd_get_status', { repoId: props.repoId });
@@ -66,9 +72,10 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     void checkDirty();
     try {
       const bs = await invoke<BranchInfo[]>('cmd_list_branches', { repoId: props.repoId });
-      const usable = bs.filter(b => b.name !== currentBranch() && !b.name.endsWith('/HEAD'));
+      // The list's own HEAD flag: the open tab's branch name lags behind a checkout made outside Gitsu.
+      const usable = bs.filter(b => !(b.is_local && b.is_head) && !b.name.endsWith('/HEAD'));
       setBranches(usable);
-      const defaultOnto = selectedSha ?? usable.find(b => b.is_local)?.name ?? usable[0]?.name ?? '';
+      const defaultOnto = presetOnto ?? selectedSha ?? usable.find(b => b.is_local)?.name ?? usable[0]?.name ?? '';
       setOntoRef(defaultOnto);
     } catch (e) {
       setError(errorMessage(e));
@@ -79,7 +86,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     setLoading(true);
     setError(null);
     try {
-      if (await checkDirty()) return;
+      if (await checkDirty() && !autostash()) return;
       const p = await invoke<RebasePlan>('cmd_prepare_rebase', {
         repoId: props.repoId,
         ontoRef: ontoRef(),
@@ -164,16 +171,23 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     }
     setLoading(true);
     setError(null);
-    if (await checkDirty()) { setLoading(false); return; }
+    if (await checkDirty() && !autostash()) { setLoading(false); return; }
     setStep('applying');
+    const options: RebaseRunOptions = { autostash: autostash(), rebase_merges: keepMerges() };
     try {
       await exclusive(props.repoId, 'rebase', async () => {
         try {
-          await invoke('cmd_apply_rebase', { repoId: props.repoId, plan: p });
+          const res = await withBackgroundNotice('Interactive rebase', undefined, () => invoke<RebaseResult>('cmd_apply_rebase', { repoId: props.repoId, plan: p, options }));
+          props.onClose();
+          if (!res.success) {
+            // Paused on an edit step or a conflict: the banner continues, skips or aborts it.
+            showToast(res.conflicts.length ? 'Rebase stopped on conflicts' : 'Rebase paused', res.conflicts.length ? 'warn' : 'info', res.message);
+            if (res.conflicts.length) openModal('conflicts');
+            return;
+          }
           const n = preview()?.estimated_result_commits ?? p.commits.length;
           const onto = /^[0-9a-f]{40}$/i.test(p.onto_branch) ? p.onto_branch.slice(0, 7) : p.onto_branch;
-          showToast('Rebase complete', 'success', `${n} commit${n === 1 ? '' : 's'} onto ${onto}`);
-          props.onClose();
+          showToast('Rebase complete', 'success', `${n} commit${n === 1 ? '' : 's'} onto ${onto}${res.message ? `. ${res.message}` : ''}`);
         } catch (e) {
           setError(errorMessage(e));
           setStep('preview');
@@ -236,7 +250,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
 
   const subtitle = () => {
     if (step() === 'select-onto') return 'Select the base branch';
-    if (step() === 'plan') return `${plan()?.commits.length ?? 0} commits, oldest first · drag or Alt+↑/↓ to reorder · P R S F D to set action`;
+    if (step() === 'plan') return `${plan()?.commits.length ?? 0} commit${plan()?.commits.length === 1 ? '' : 's'}, oldest first · drag or Alt+↑/↓ to reorder · P R E S F D to set action`;
     if (step() === 'preview') return 'Review changes before applying';
     return 'Applying rebase…';
   };
@@ -251,9 +265,9 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     >
       <div class="rebase-body">
 
-        <Show when={dirty() && step() !== 'applying'}>
+        <Show when={blockedByChanges() && step() !== 'applying'}>
           <div class="rebase-dirty-banner">
-            You have uncommitted changes. Commit or stash them before rebasing — the rebase rewrites the working tree.
+            You have uncommitted changes. Commit or stash them, or turn on "Autostash", before rebasing — the rebase rewrites the working tree.
             <button class="btn-secondary rebase-recheck" onClick={() => void checkDirty()}>Re-check</button>
           </div>
         </Show>
@@ -475,6 +489,17 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                   }}</For>
                 </div>
               </Show>
+              <div class="rebase-options">
+                <label title="Stash local changes before the rebase and restore them when it ends (rebase.autoStash)">
+                  <input type="checkbox" checked={autostash()} onChange={e => setAutostash(e.currentTarget.checked)} /> Autostash local changes
+                </label>
+                <label title="Recreate merge commits (--rebase-merges) instead of flattening them. Commits keep Git's order: reordering is ignored.">
+                  <input type="checkbox" checked={keepMerges()} onChange={e => setKeepMerges(e.currentTarget.checked)} /> Keep merges
+                </label>
+              </div>
+              <Show when={prev().plan.commits.some(c => c.action === 'edit')}>
+                <div class="rebase-note">The rebase stops after each "Edit" commit: amend or split it, then press Continue in the banner.</div>
+              </Show>
               <div style={{ padding: '8px 12px', background: 'oklch(0.28 0.04 50 / 0.3)', 'border-radius': '6px', 'font-size': '11.5px', color: 'oklch(0.75 0.06 50)' }}>
                 ⚠ Rebase rewrites history. Do not rebase commits that have already been pushed to a shared branch.
               </div>
@@ -501,7 +526,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
           </Show>
           <button class="btn-secondary" onClick={props.onClose} disabled={loading()}>Cancel</button>
           <Show when={step() === 'select-onto'}>
-            <button class="btn-primary" disabled={loading() || !ontoRef() || dirty()} onClick={handlePrepare}>
+            <button class="btn-primary" disabled={loading() || !ontoRef() || blockedByChanges()} onClick={handlePrepare}>
               {loading() ? '…' : 'Next'}
             </button>
           </Show>
@@ -511,7 +536,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
             </button>
           </Show>
           <Show when={step() === 'preview'}>
-            <button class="btn-primary" disabled={loading() || dirty()} onClick={handleApply}>
+            <button class="btn-primary" disabled={loading() || blockedByChanges()} onClick={handleApply}>
               {loading() ? '…' : 'Apply rebase'}
             </button>
           </Show>

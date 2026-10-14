@@ -1,5 +1,10 @@
 pub mod cache;
 pub mod client;
+pub mod compose;
+pub mod conflict;
 pub mod config;
 pub mod embeddings;
+pub mod models;
 pub mod prompts;
+pub mod secrets;
+pub mod styles;

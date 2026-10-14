@@ -1,4 +1,6 @@
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -28,6 +30,17 @@ pub struct ManagedRepo {
     /// last check. The tab is kept so it comes back once the folder does.
     #[serde(default)]
     pub missing: bool,
+    /// Fingerprint of the changed files (paths, states, index and working-file stamps): a
+    /// change of content the counts do not show still alters it.
+    #[serde(default)]
+    pub content_key: String,
+    /// User-chosen tab label shown instead of the folder name.
+    #[serde(default)]
+    pub alias: Option<String>,
+    /// Normalized shared git dir: identical for a repository and its linked worktrees, which
+    /// the tab bar uses to group them. Empty until the repository was checked once.
+    #[serde(default)]
+    pub common_dir: String,
     /// `path_key` of `path`, computed once off-lock so lookups never touch the disk.
     #[serde(skip)]
     key: String,
@@ -84,9 +97,11 @@ struct PersistedRepo {
     path: String,
     #[serde(default)]
     opened_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    alias: Option<String>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct RepoStatus {
     pub branch: String,
     pub is_dirty: bool,
@@ -97,6 +112,8 @@ pub struct RepoStatus {
     pub ahead: u64,
     pub behind: u64,
     pub last_fetch: Option<u64>,
+    pub content_key: String,
+    pub common_dir: String,
 }
 
 // ── Path normalization ───────────────────────────────────────────────────────
@@ -176,7 +193,7 @@ fn head_branch_name(repo: &git2::Repository) -> String {
     }
 }
 
-fn ahead_behind(repo: &git2::Repository) -> (u64, u64) {
+pub(crate) fn ahead_behind(repo: &git2::Repository) -> (u64, u64) {
     let Ok(head) = repo.head() else { return (0, 0) };
     if !head.is_branch() {
         return (0, 0);
@@ -231,9 +248,21 @@ fn status_of(repo: &git2::Repository) -> RepoStatus {
     // Same options as the staging panel (GitEngine::get_status) so the counts match it.
     let mut opts = git2::StatusOptions::new();
     opts.include_untracked(true).recurse_untracked_dirs(true).include_ignored(false);
+    let mut content = DefaultHasher::new();
+    stamp(&repo.path().join("index")).hash(&mut content);
+    let workdir = repo.workdir().map(Path::to_path_buf);
+    let mut stamped = 0usize;
     if let Ok(statuses) = repo.statuses(Some(&mut opts)) {
         for entry in statuses.iter() {
             let s = entry.status();
+            entry.path_bytes().hash(&mut content);
+            s.bits().hash(&mut content);
+            // Editing a file that is already modified changes neither counts nor states.
+            let in_worktree = s.intersects(git2::Status::WT_NEW | git2::Status::WT_MODIFIED | git2::Status::WT_TYPECHANGE | git2::Status::WT_RENAMED);
+            if let (true, Some(wd), Ok(rel)) = (in_worktree && stamped < MAX_STAMPED_FILES, &workdir, std::str::from_utf8(entry.path_bytes())) {
+                stamp(&wd.join(rel)).hash(&mut content);
+                stamped += 1;
+            }
             if s.is_conflicted() {
                 conflicted += 1;
                 continue;
@@ -280,7 +309,19 @@ fn status_of(repo: &git2::Repository) -> RepoStatus {
         ahead,
         behind,
         last_fetch,
+        content_key: format!("{:016x}", content.finish()),
+        common_dir: normalize_path(&common_dir(repo).to_string_lossy()),
     }
+}
+
+/// Changed working-tree files whose size and modification time enter the content key.
+const MAX_STAMPED_FILES: usize = 5_000;
+
+/// Size and modification time of a file (None when unreadable).
+fn stamp(path: &Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some((meta.len(), modified))
 }
 
 fn apply_status_to(repo: &mut ManagedRepo, status: RepoStatus) {
@@ -293,6 +334,13 @@ fn apply_status_to(repo: &mut ManagedRepo, status: RepoStatus) {
     repo.ahead = status.ahead;
     repo.behind = status.behind;
     repo.last_fetch = status.last_fetch;
+    repo.content_key = status.content_key;
+    repo.common_dir = status.common_dir;
+}
+
+/// Trimmed alias, or None when blank (clearing the alias restores the folder name).
+fn clean_alias(alias: Option<String>) -> Option<String> {
+    alias.map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
 }
 
 /// Validates `path` as a non-bare repository and returns its normalized working directory.
@@ -375,6 +423,9 @@ impl RepoManager {
                 opened_at,
                 last_accessed_at: opened_at,
                 missing: false,
+                content_key: String::new(),
+                alias: clean_alias(entry.alias),
+                common_dir: String::new(),
                 key,
             });
         }
@@ -393,7 +444,12 @@ impl RepoManager {
             repos: self
                 .repos
                 .iter()
-                .map(|r| PersistedRepo { id: r.id.clone(), path: r.path.clone(), opened_at: r.opened_at })
+                .map(|r| PersistedRepo {
+                    id: r.id.clone(),
+                    path: r.path.clone(),
+                    opened_at: r.opened_at,
+                    alias: r.alias.clone(),
+                })
                 .collect(),
             active_id: self.active_repo_id.clone(),
         };
@@ -423,6 +479,9 @@ impl RepoManager {
             opened_at: now(),
             last_accessed_at: now(),
             missing: false,
+            content_key: String::new(),
+            alias: None,
+            common_dir: String::new(),
         };
         apply_status_to(&mut managed, status);
         Ok(managed)
@@ -434,7 +493,8 @@ impl RepoManager {
         let result = if let Some(existing) = self.repos.iter_mut().find(|r| r.key == probed.key) {
             let opened_at = existing.opened_at;
             let id = existing.id.clone();
-            *existing = ManagedRepo { id, opened_at, ..probed };
+            let alias = existing.alias.take();
+            *existing = ManagedRepo { id, opened_at, alias, ..probed };
             existing.clone()
         } else {
             self.repos.push(probed.clone());
@@ -455,12 +515,11 @@ impl RepoManager {
         Ok(repo)
     }
 
+    /// Closing a repository that is no longer open succeeds: the tab showing it must still close.
     pub fn close_repo(&mut self, repo_id: &str) -> Result<Option<PersistJob>, String> {
-        let idx = self
-            .repos
-            .iter()
-            .position(|r| r.id == repo_id)
-            .ok_or_else(|| format!("Repository '{}' is not open", repo_id))?;
+        let Some(idx) = self.repos.iter().position(|r| r.id == repo_id) else {
+            return Ok(None);
+        };
         self.repos.remove(idx);
         if self.active_repo_id.as_deref() == Some(repo_id) {
             // Activate the neighbour tab, like closing a browser tab.
@@ -502,6 +561,26 @@ impl RepoManager {
         }
         self.active_repo_id = Some(repo_id.to_string());
         Ok(self.changed())
+    }
+
+    /// Sets or clears (None / blank) the tab alias of `repo_id`.
+    pub fn set_alias(
+        &mut self,
+        repo_id: &str,
+        alias: Option<String>,
+    ) -> Result<(ManagedRepo, Option<PersistJob>), String> {
+        let repo = self
+            .repos
+            .iter_mut()
+            .find(|r| r.id == repo_id)
+            .ok_or_else(|| format!("Repository '{}' is not open", repo_id))?;
+        let alias = clean_alias(alias);
+        if repo.alias == alias {
+            return Ok((repo.clone(), None));
+        }
+        repo.alias = alias;
+        let updated = repo.clone();
+        Ok((updated, self.changed()))
     }
 
     #[allow(dead_code)]
@@ -553,6 +632,45 @@ mod tests {
 
     fn p(dir: &tempfile::TempDir) -> String {
         dir.path().to_str().unwrap().to_string()
+    }
+
+    #[test]
+    fn content_key_sees_changes_the_counts_hide() {
+        let dir = make_git_repo();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(dir.path()).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        std::fs::write(dir.path().join("a.txt"), "1\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "1\n").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        let key = || check_repo(&p(&dir)).unwrap();
+
+        std::fs::write(dir.path().join("a.txt"), "2\n").unwrap();
+        let modified = key();
+        assert_eq!(modified.unstaged_count, 1);
+        std::fs::write(dir.path().join("a.txt"), "2\n3\n").unwrap();
+        let edited_again = key();
+        assert_eq!(edited_again.unstaged_count, 1);
+        assert_ne!(modified.content_key, edited_again.content_key, "editing a modified file");
+
+        // Another file modified instead: same counts.
+        git(&["checkout", "--", "a.txt"]);
+        std::fs::write(dir.path().join("b.txt"), "2\n").unwrap();
+        let swapped = key();
+        assert_eq!(swapped.unstaged_count, 1);
+        assert_ne!(swapped.content_key, edited_again.content_key, "another file modified");
+
+        // Staging more of an already staged file changes only the index.
+        git(&["add", "b.txt"]);
+        let staged = key();
+        std::fs::write(dir.path().join("b.txt"), "2\n3\n").unwrap();
+        git(&["add", "b.txt"]);
+        let restaged = key();
+        assert_eq!((restaged.staged_count, restaged.unstaged_count), (staged.staged_count, staged.unstaged_count));
+        assert_ne!(restaged.content_key, staged.content_key, "index rewritten");
+        assert_eq!(key().content_key, restaged.content_key, "stable without changes");
     }
 
     #[test]
@@ -609,6 +727,16 @@ mod tests {
         manager.close_repo(&repo.id).unwrap();
         assert!(manager.get_active_repo().is_err());
         assert!(manager.list_repos().is_empty());
+    }
+
+    #[test]
+    fn closing_a_repo_that_is_not_open_succeeds() {
+        let dir = make_git_repo();
+        let mut manager = RepoManager::new();
+        let repo = manager.open_repo(p(&dir)).unwrap();
+        manager.close_repo(&repo.id).unwrap();
+        assert!(manager.close_repo(&repo.id).unwrap().is_none());
+        assert!(manager.close_repo("unknown").unwrap().is_none());
     }
 
     #[test]
@@ -741,6 +869,72 @@ mod tests {
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["missing"], serde_json::json!(false));
         assert!(v.get("key").is_none());
+    }
+
+    #[test]
+    fn test_alias_persists_and_survives_reopen() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = store_dir.path().join("open_repos.json");
+        let dir = make_git_repo();
+        let id = {
+            let mut m = RepoManager::with_store(store.clone());
+            let r = m.open_repo(p(&dir)).unwrap();
+            let (updated, job) = m.set_alias(&r.id, Some("  Work  ".into())).unwrap();
+            assert_eq!(updated.alias.as_deref(), Some("Work"));
+            job.expect("alias changed").run();
+            // Same alias again: nothing to persist.
+            assert!(m.set_alias(&r.id, Some("Work".into())).unwrap().1.is_none());
+            // Re-opening the same folder keeps the alias.
+            assert_eq!(m.open_repo(p(&dir)).unwrap().alias.as_deref(), Some("Work"));
+            r.id
+        };
+        let mut restored = RepoManager::with_store(store.clone());
+        assert_eq!(restored.get_repo(&id).unwrap().alias.as_deref(), Some("Work"));
+
+        let (cleared, job) = restored.set_alias(&id, Some("   ".into())).unwrap();
+        assert!(cleared.alias.is_none());
+        job.unwrap().run();
+        let json = std::fs::read_to_string(&store).unwrap();
+        assert!(!json.contains("alias"), "cleared alias is not written: {json}");
+        assert!(RepoManager::with_store(store).get_repo(&id).unwrap().alias.is_none());
+        assert!(restored.set_alias("nope", None).is_err());
+    }
+
+    #[test]
+    fn test_old_store_without_alias_loads() {
+        let store_dir = tempfile::tempdir().unwrap();
+        let store = store_dir.path().join("open_repos.json");
+        let path = if cfg!(windows) { r"Z:\Old\Repo" } else { "/old/repo" };
+        std::fs::write(&store, serde_json::json!({ "repos": [{ "id": "1", "path": path }] }).to_string()).unwrap();
+        let m = RepoManager::with_store(store);
+        assert!(m.get_repo("1").unwrap().alias.is_none());
+    }
+
+    #[test]
+    fn test_worktrees_share_common_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main");
+        let wt = dir.path().join("wt");
+        std::fs::create_dir_all(&main).unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(&main).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        git(&["init", "--initial-branch=main"]);
+        git(&["config", "user.email", "t@t.com"]);
+        git(&["config", "user.name", "T"]);
+        git(&["commit", "--allow-empty", "-m", "base"]);
+        git(&["worktree", "add", "-b", "side", wt.to_str().unwrap()]);
+        let other = make_git_repo();
+
+        let mut m = RepoManager::new();
+        let a = m.open_repo(main.to_string_lossy().into_owned()).unwrap();
+        let b = m.open_repo(wt.to_string_lossy().into_owned()).unwrap();
+        let c = m.open_repo(p(&other)).unwrap();
+        assert!(!a.common_dir.is_empty());
+        assert_eq!(path_key(&a.common_dir), path_key(&b.common_dir));
+        assert_ne!(path_key(&a.common_dir), path_key(&c.common_dir));
+        assert_ne!(a.id, b.id);
     }
 
     #[test]

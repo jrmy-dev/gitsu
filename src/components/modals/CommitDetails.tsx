@@ -2,13 +2,19 @@ import type { JSX } from 'solid-js';
 import { createResource, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
-import { Avatar } from '../../icons';
+import { exactDate, formatDate } from '../../utils/dateFormat';
+import { AuthorAvatar } from '../graph/AuthorAvatar';
 import type { CommitDetailsInfo, CommitStatus } from '../../types';
 import type { StatusState } from '../../types';
 import { parseIssueLinks } from '../../utils/issueLinks';
-import { parseRemoteUrl } from '../../utils/shellUtils';
+import { accountArgs } from '../../utils/shellUtils';
+import { findHostedRemote } from '../PRPanel';
 import { statusCode, statusClass } from '../../utils/fileStatus';
 import { errorMessage } from '../../utils/errorHandler';
+import { copyHostingLink, openHostingLink } from '../../utils/refActions';
+import { SignatureBadge } from '../SignatureBadge';
+import { openFileView } from '../../stores/fileViewStore';
+import { explainCommits } from '../../actions/aiActions';
 
 function CIBadge(props: { state: StatusState }) {
   const colors: Record<StatusState, string> = {
@@ -57,19 +63,17 @@ export function CommitDetails(props: {
   const [ciStatus] = createResource<CommitStatus | null, { sha: string; repoId: string }>(
     () => (props.sha && props.repoId ? { sha: props.sha, repoId: props.repoId } : undefined),
     async ({ sha, repoId }) => {
-      let provider: string = 'github';
+      let account: { provider: string; host: string | null } = { provider: 'github', host: null };
       let owner = props.repoOwner;
       let name = props.repoName;
       if (!owner || !name) {
-        const remotes = await invoke<[string, string][]>('cmd_list_remotes', { repoId }).catch(() => []);
-        const origin = remotes.find(([n]) => n === 'origin') ?? remotes[0];
-        const hosted = origin ? parseRemoteUrl(origin[1]) : null;
+        const hosted = await findHostedRemote(repoId);
         if (!hosted) return null;
-        provider = hosted.provider; owner = hosted.owner; name = hosted.name;
+        account = accountArgs(hosted); owner = hosted.owner; name = hosted.name;
       }
-      const authed = await invoke<boolean>('cmd_is_provider_authenticated', { provider }).catch(() => false);
+      const authed = await invoke<boolean>('cmd_is_provider_authenticated', account).catch(() => false);
       if (!authed) return null;
-      return invoke<CommitStatus>('cmd_get_commit_status', { provider, repoOwner: owner, repoName: name, sha })
+      return invoke<CommitStatus>('cmd_get_commit_status', { ...account, repoOwner: owner, repoName: name, sha })
         .catch(() => null);
     }
   );
@@ -85,6 +89,9 @@ export function CommitDetails(props: {
       footer={
         <>
           <button class="btn-secondary" onClick={() => navigator.clipboard.writeText(props.sha ?? '')}>Copy SHA</button>
+          <button class="btn-secondary" disabled={!props.sha} onClick={() => void copyHostingLink(props.repoId, { kind: 'commit', sha: props.sha ?? '' })}>Copy link</button>
+          <button class="btn-secondary" disabled={!props.sha} onClick={() => void openHostingLink(props.repoId, { kind: 'commit', sha: props.sha ?? '' })}>Open on the web</button>
+          <button class="btn-secondary" disabled={!props.sha} title="Explain this commit with your AI provider" onClick={() => { if (props.sha) explainCommits([props.sha]); }}>Explain with AI</button>
           <button class="btn-primary" onClick={() => { props.onClose?.(); }}>Close</button>
         </>
       }
@@ -97,13 +104,13 @@ export function CommitDetails(props: {
         {(d) => (
           <div class="commit-detail">
             <div class="top">
-              <Avatar name={d().author} col={1} size={38}/>
+              <AuthorAvatar name={d().author} email={d().author_email} size={38} />
               <div>
                 <div class="who">{d().author}
                   <span style={{ color: "var(--fg-4)", "font-weight": "400" }}> · </span>
                   <span style={{ color: "var(--fg-3)", "font-family": "var(--font-mono)", "font-size": "11.5px" }}>{d().author_email}</span>
                 </div>
-                <div class="when">{new Date(d().date * 1000).toLocaleString('en', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</div>
+                <div class="when" title={exactDate(d().date)}>{formatDate(d().date)}</div>
                 <Show when={d().message !== d().message_short}>
                   <div class="body-md">{d().message}</div>
                 </Show>
@@ -129,6 +136,8 @@ export function CommitDetails(props: {
               <div class="v" style={{ "font-family": "var(--font-mono)", "font-size": "11px" }}>{d().sha}</div>
               <div class="k">parents</div>
               <div class="v">{d().parents.join(', ')}</div>
+              <div class="k">signature</div>
+              <div class="v"><SignatureBadge repoId={props.repoId} sha={d().sha} showUnsigned /></div>
             </div>
 
             <Show when={d().changed_files.length > 0}>
@@ -145,7 +154,14 @@ export function CommitDetails(props: {
                         {f.additions > 0 && <span style={{ color: "var(--add)" }}>+{f.additions}</span>}
                         {f.deletions > 0 && <span style={{ color: "var(--rem)" }}>−{f.deletions}</span>}
                       </div>
-                      <div/>
+                      <div class="files-changed-actions">
+                        <button class="diff-tool-btn" title="Commits that changed this file"
+                          onClick={() => { props.onClose?.(); void openFileView(props.repoId, f.path, 'history'); }}>History</button>
+                        <Show when={f.status !== 'Deleted'}>
+                          <button class="diff-tool-btn" title="Blame the file as of this commit"
+                            onClick={() => { props.onClose?.(); void openFileView(props.repoId, f.path, 'blame', { rev: props.sha ?? undefined }); }}>Blame</button>
+                        </Show>
+                      </div>
                     </div>
                   )}</For>
                 </div>

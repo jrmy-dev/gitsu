@@ -33,19 +33,60 @@ pub fn request_cancel(repo_path: &str) -> GitResult<()> {
     Ok(())
 }
 
+/// Cancellation key of an operation without a repository yet (a clone).
+pub(crate) fn clone_cancel_key(clone_id: &str) -> String {
+    format!("clone:{}", clone_id)
+}
+
+pub(crate) fn request_cancel_key(key: &str) {
+    crate::util::lock(cancelled()).insert(key.to_string());
+}
+
+pub(crate) fn clear_cancel_key(key: &str) {
+    crate::util::lock(cancelled()).remove(key);
+}
+
+thread_local! {
+    /// Inside `as_one_operation`: the steps must not clear a cancellation requested between them.
+    static IN_ONE_OPERATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Clears a stale cancellation request before a new operation starts.
 pub(crate) fn begin_operation(repo: &Repository) {
+    if IN_ONE_OPERATION.with(|c| c.get()) {
+        return;
+    }
     crate::util::lock(cancelled()).remove(&cancel_key(repo));
+}
+
+/// Runs several network steps (one per remote) as one operation: the cancellation flag is
+/// cleared once, before the first step, so Cancel between two remotes stops the rest.
+pub(crate) fn as_one_operation<T>(repo: &Repository, f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0;
+            IN_ONE_OPERATION.with(|c| c.set(outer));
+        }
+    }
+    begin_operation(repo);
+    let _restore = Restore(IN_ONE_OPERATION.with(|c| c.replace(true)));
+    f()
 }
 
 pub(crate) fn is_cancelled(key: &str) -> bool {
     crate::util::lock(cancelled()).contains(key)
 }
 
-/// Authentication callbacks plus progress hooks that abort the transfer once the user
-/// cancels (libgit2 stops when a progress callback returns false).
-pub(crate) fn callbacks<'a>(repo: &Repository) -> RemoteCallbacks<'a> {
-    let mut cb = auth::make_callbacks_for_repo(repo);
+/// Authentication session for a network operation of `repo` on `url` (see `auth::AuthSession`).
+pub(crate) fn session(repo: &Repository, url: &str) -> auth::AuthSession {
+    auth::AuthSession::new(url, Some(repo))
+}
+
+/// The session's authentication callbacks plus progress hooks that abort the transfer once
+/// the user cancels (libgit2 stops when a progress callback returns false).
+pub(crate) fn callbacks<'a>(session: &'a auth::AuthSession, repo: &Repository) -> RemoteCallbacks<'a> {
+    let mut cb = session.callbacks();
     let key = cancel_key(repo);
     let k = key.clone();
     cb.transfer_progress(move |_| !is_cancelled(&k));
@@ -145,16 +186,6 @@ impl<'r> ResolvedRemote<'r> {
                 }
             }
         }
-    }
-
-    /// Current value of `remote_ref` on the server (None when it does not exist).
-    pub fn remote_ref_oid(&mut self, repo: &Repository, remote_ref: &str) -> GitResult<Option<Oid>> {
-        let conn = self
-            .remote
-            .connect_auth(Direction::Push, Some(callbacks(repo)), None)
-            .map_err(|e| git_err(format!("Cannot connect to '{}': {}", self.name, e.message())))?;
-        let found = conn.list()?.iter().find(|h| h.name() == remote_ref).map(|h| h.oid());
-        Ok(found)
     }
 }
 

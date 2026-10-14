@@ -1,23 +1,37 @@
 import { createSignal, createEffect, createMemo, onMount, onCleanup, Show, ErrorBoundary } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
+import { listen } from '@tauri-apps/api/event';
+import type { HookRun } from './types';
 import { Titlebar } from './components/Titlebar';
+import { CherryPickPanel } from './components/modals/CherryPickPanel';
+import { ApplyPatchModal } from './components/modals/ApplyPatchModal';
+import { ActivityPanel } from './components/ActivityPanel';
+import { activityOpen, startActivityFeed } from './stores/activityStore';
 import { ActionToolbar } from './components/ActionToolbar';
 import { StatusBar } from './components/StatusBar';
 import { Sidebar } from './components/Sidebar';
 import { Graph } from './components/Graph';
 import { Diff } from './components/Diff';
+import { WorktreeWipPanel } from './components/graph/WorktreeWipPanel';
+import { selectedWorktreeWip } from './components/graph/graphStore';
 import { Staging } from './components/Staging';
 import { ToastContainer } from './components/ToastContainer';
-import { RadialMenu } from './components/RadialMenu';
+import { DropMenu } from './components/DropMenu';
 import { CommitFilter } from './components/CommitFilter';
 import { IntegratedTerminal } from './components/IntegratedTerminal';
+import { activeSessionOf, insertPaths, isOverTerminal } from './stores/terminalStore';
 import { ConfirmProvider } from './components/ConfirmDialog';
+import { CredentialPromptHost } from './components/CredentialPrompt';
+import { listenCredentialRequests } from './stores/credentialPrompts';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { BisectBanner } from './components/BisectBanner';
+import { RepoManagement } from './components/RepoManagement';
+import { managementOpen, setManagementOpen } from './stores/repoLibrary';
 
 // Modals
 import { RepoPicker } from './components/modals/RepoPicker';
+import { InitRepoModal } from './components/modals/InitRepoModal';
 import { CommitDetails } from './components/modals/CommitDetails';
 import { AISettings } from './components/modals/AISettings';
 import { NewBranch } from './components/modals/NewBranch';
@@ -25,19 +39,36 @@ import { Stash } from './components/modals/Stash';
 import { SemanticSearch } from './components/modals/SemanticSearch';
 import { BisectModal } from './components/modals/Bisect';
 import { PRPanel } from './components/PRPanel';
+import { AgentsPanel } from './components/AgentsPanel';
+import { agentsPanelOpen, startAgentStatusFeed } from './stores/agentStore';
 import { ConflictResolver } from './components/ConflictResolver';
 import { SettingsPanel } from './components/SettingsPanel';
 import { InteractiveRebaseModal } from './components/InteractiveRebaseModal';
 import { WorktreeManager } from './components/WorktreeManager';
+import { RepoToolsModals } from './components/repoTools/RepoToolsModals';
+import { HostingModals } from './components/hosting/HostingModals';
 import { MergeModal } from './components/modals/MergeModal';
 import { CherryPickModal } from './components/modals/CherryPickModal';
 import { NewTag } from './components/modals/NewTag';
 import { StashActions } from './components/modals/StashActions';
-import { FileAtCommit, type FileAtCommitProps } from './components/modals/FileAtCommit';
+import { FileViewPanel } from './components/fileview/FileViewPanel';
+import { fileView } from './stores/fileViewStore';
 import { CompareRefs, type CompareRefsProps } from './components/modals/CompareRefs';
+import { RefDialogs } from './components/modals/RefDialogs';
+import { RepoSettingsDialog } from './components/modals/RepoSettingsDialog';
+import { WhatsNew, type WhatsNewProps } from './components/modals/WhatsNew';
+import { UpdateBanner } from './components/UpdateBanner';
+import { scheduleUpdateChecks } from './stores/updateStore';
+import { loadRepoSettings } from './stores/repoSettings';
 import { MissingRepoPanel } from './components/MissingRepo';
 import { Splitter } from './components/Splitter';
-import { panelSizes, setPanelSize, savePanelSizes, resetPanelSize } from './stores/layoutStore';
+import { panelSizes, setPanelSize, savePanelSizes, resetPanelSize, hiddenPanels } from './stores/layoutStore';
+import { applyStoredZoom } from './stores/zoomStore';
+import { CommandPalette } from './components/CommandPalette';
+import { ShortcutOverlay } from './components/modals/ShortcutOverlay';
+import { AIHost } from './components/ai/AIHost';
+import './actions/appActions';
+import { showUpgradeNotices } from './actions/notices';
 
 import {
   terminalOpen,
@@ -60,58 +91,130 @@ import {
   setOpenRepos,
   setRepoVersion,
   notifyRepoChanged,
+  adoptRepo,
+  guardWindowClose,
   type ManagedRepo,
 } from './stores/repoStore';
 import { registerGlobalShortcuts } from './shortcuts';
 import { isRepoBusy } from './gitActions';
 import { errorMessage, toastError } from './utils/errorHandler';
-import { repoStatusChanged } from './utils/shellUtils';
+import { createInFlightGuard, repoStatusChanged } from './utils/shellUtils';
 import { showToast } from './components/Toast';
 
 export type ViewId = 'main' | 'details' | 'ai' | 'repo' | 'empty' | 'loading' | 'workspace';
 export type DiffMode = 'inline' | 'split';
 
+/** Repositories the file watcher cannot cover are polled this often while focused. */
 const STATUS_POLL_MS = 5000;
+/** Safety net behind the watcher (missed events, network drives). */
+const SLOW_POLL_MS = 60000;
 const FOCUS_DEBOUNCE_MS = 250;
+
+interface WatchState { repo_id: string; watching: boolean; reason: string | null }
+/** `own`: only a Gitsu operation changed it; its caller already reloaded the active tab. */
+interface RepoChangedEvent { repo_id: string; repo: ManagedRepo; own?: boolean }
+interface LaunchResult { path: string; repo: ManagedRepo | null; error: string | null }
+
+/** Repositories opened with `gitsu <path>` (at startup or from a second launch). */
+async function takeLaunchRequests(): Promise<void> {
+  let results: LaunchResult[];
+  try {
+    results = await invoke<LaunchResult[]>('cmd_take_launch_requests');
+  } catch {
+    return;
+  }
+  for (const r of results) {
+    if (r.repo) {
+      adoptRepo(r.repo);
+      notifyRepoChanged();
+    } else {
+      showToast('Could not open from the command line', 'error', r.error ?? r.path);
+    }
+  }
+}
+
+// A status over a slow share (WSL's 9P) can take longer than the poll interval.
+const statusPollGuard = createInFlightGuard();
 
 /** Lightweight status poll: only bumps repoVersion (full reload of views) when something changed. */
 async function pollActiveRepoStatus(): Promise<void> {
   const id = activeRepoId();
   if (!id) return;
-  let updated: ManagedRepo;
-  try {
-    updated = await invoke<ManagedRepo>('cmd_refresh_repo_status', { repoId: id });
-  } catch {
-    return;
-  }
-  const before = openRepos().find(r => r.id === id);
-  if (!before) return;
-  setOpenRepos(prev => prev.map(r => (r.id === id ? updated : r)));
-  if (activeRepoId() === id && repoStatusChanged(before, updated)) setRepoVersion(v => v + 1);
+  await statusPollGuard(id, async () => {
+    let updated: ManagedRepo;
+    try {
+      updated = await invoke<ManagedRepo>('cmd_refresh_repo_status', { repoId: id });
+    } catch {
+      return;
+    }
+    const before = openRepos().find(r => r.id === id);
+    if (!before) return;
+    setOpenRepos(prev => prev.map(r => (r.id === id ? updated : r)));
+    if (activeRepoId() === id && repoStatusChanged(before, updated)) setRepoVersion(v => v + 1);
+  });
 }
 
 export default function App() {
   const [dropActive, setDropActive] = createSignal(false);
 
   let unlistenDrop: (() => void) | undefined;
+  let unlistenHooks: (() => void) | undefined;
+  let unlistenCredentials: (() => void) | undefined;
+  let unlistenRepoChanged: (() => void) | undefined;
+  let unlistenLaunch: (() => void) | undefined;
+  let unlistenClose: (() => void) | undefined;
   let disposed = false;
-  onCleanup(() => { disposed = true; unlistenDrop?.(); });
+  let unlistenActivity: (() => void) | undefined;
+  onCleanup(() => { disposed = true; unlistenDrop?.(); unlistenHooks?.(); unlistenCredentials?.(); unlistenRepoChanged?.(); unlistenLaunch?.(); unlistenClose?.(); unlistenActivity?.(); });
   onCleanup(registerGlobalShortcuts());
+  onCleanup(scheduleUpdateChecks());
 
-  // ── Refresh on focus + light periodic polling while focused ───────────────
+  // ── File watchers (one per open tab), refresh on focus, fallback polling ───
+  const [watchStates, setWatchStates] = createSignal<Record<string, WatchState>>({});
+  const reportedWatchFailures = new Set<string>();
+  let watchSeq = 0;
+  const watchedIds = createMemo(() => openRepos().filter(r => !r.missing).map(r => r.id).sort().join('|'));
+  createEffect(() => {
+    const ids = watchedIds() ? watchedIds().split('|') : [];
+    const seq = ++watchSeq;
+    invoke<WatchState[]>('cmd_set_watched_repos', { repoIds: ids })
+      .then((states) => {
+        if (seq !== watchSeq) return;
+        setWatchStates(Object.fromEntries(states.map(s => [s.repo_id, s])));
+        for (const s of states) {
+          if (s.watching || reportedWatchFailures.has(s.repo_id)) continue;
+          reportedWatchFailures.add(s.repo_id);
+          const name = openRepos().find(r => r.id === s.repo_id)?.name ?? 'repository';
+          showToast('Live refresh unavailable', 'warn', `${name} · checked every 5 s instead`, s.reason ?? undefined);
+        }
+      })
+      .catch(() => { if (seq === watchSeq) setWatchStates({}); });
+  });
+  const watched = (id: string) => !!watchStates()[id]?.watching;
+
   let focusTimer: ReturnType<typeof setTimeout> | undefined;
   const onFocus = () => {
     clearTimeout(focusTimer);
     focusTimer = setTimeout(() => { if (activeRepoId()) notifyRepoChanged(); }, FOCUS_DEBOUNCE_MS);
   };
   window.addEventListener('focus', onFocus);
+  const visible = () => document.visibilityState === 'visible';
   const pollTimer = setInterval(() => {
-    if (document.hasFocus() && document.visibilityState === 'visible') void pollActiveRepoStatus();
+    const id = activeRepoId();
+    if (id && !watched(id) && document.hasFocus() && visible()) void pollActiveRepoStatus();
   }, STATUS_POLL_MS);
+  const slowPollTimer = setInterval(() => { if (visible()) void pollActiveRepoStatus(); }, SLOW_POLL_MS);
   onCleanup(() => {
     window.removeEventListener('focus', onFocus);
     clearTimeout(focusTimer);
     clearInterval(pollTimer);
+    clearInterval(slowPollTimer);
+  });
+
+  // Repository settings of the active tab (skip hooks, pull mode, signing overrides).
+  createEffect(() => {
+    const id = activeRepoId();
+    if (id) void loadRepoSettings(id).catch(() => {});
   });
 
   // ── Auto-fetch (Settings > General); 0 disables it ────────────────────────
@@ -151,9 +254,10 @@ export default function App() {
     if ((e.target as HTMLElement | null)?.closest?.('.terminal-panel')) return;
     if (activeModal()) {
       // ModalFrame closes itself; only close modals that don't use it.
-      if (!document.querySelector('.modal-backdrop')) closeModal();
+      if (!document.querySelector('.modal-backdrop:not(.motion-ghost)')) closeModal();
       return;
     }
+    if (managementOpen()) { setManagementOpen(false); return; }
     if (prPanelOpen()) setPrPanelOpen(false);
   };
   window.addEventListener('keydown', onKeyDown);
@@ -172,22 +276,88 @@ export default function App() {
   }
 
   onMount(async () => {
+    applyStoredZoom();
     await loadAppSettings();
     await initRepos();
+    showUpgradeNotices(appSettings().key_bindings ?? {});
+
+    // Release notes once after an update (the backend remembers the last version shown).
+    invoke<string | null>('cmd_take_whats_new')
+      .then((since) => { if (since && !activeModal()) openModal('whats-new', { since } satisfies WhatsNewProps); })
+      .catch(() => {});
 
     try {
       const unlisten = await getCurrentWebviewWindow().onDragDropEvent((event) => {
         const p = event.payload;
-        if (p.type === 'enter' || p.type === 'over') setDropActive(true);
+        if (p.type === 'enter' || p.type === 'over') setDropActive(!isOverTerminal(p.position));
         else if (p.type === 'leave') setDropActive(false);
         else if (p.type === 'drop') {
           setDropActive(false);
-          if (p.paths?.length) void openDropped(p.paths);
+          if (!p.paths?.length) return;
+          // Over the terminal a drop types the quoted paths instead of opening repositories.
+          const session = isOverTerminal(p.position) ? activeSessionOf(activeRepoId()) : null;
+          if (session) insertPaths(session.id, p.paths);
+          else void openDropped(p.paths);
         }
       });
       if (disposed) unlisten(); else unlistenDrop = unlisten;
     } catch {
       // Not running inside Tauri (tests / plain browser) — drag & drop simply unavailable.
+    }
+
+    void startAgentStatusFeed();
+    void startActivityFeed().then(stop => { if (disposed) stop(); else unlistenActivity = stop; });
+
+    try {
+      const unlisten = await guardWindowClose(getCurrentWebviewWindow());
+      if (disposed) unlisten(); else unlistenClose = unlisten;
+    } catch {
+      // Not running inside Tauri: there is no window close to guard.
+    }
+
+    try {
+      // A failed pre-hook already fails its operation (with the output); a failed post-hook
+      // (post-commit, post-checkout…) does not, so it is reported here.
+      const unlisten = await listen<HookRun>('hook-run', (event) => {
+        const run = event.payload;
+        if (run.success || run.blocking) return;
+        const repoName = run.repo_path.split(/[\\/]/).filter(Boolean).pop() ?? run.repo_path;
+        const reason = run.exit_code === null ? 'could not run' : `exit code ${run.exit_code}`;
+        showToast(`The ${run.hook} hook failed`, 'warn', `${repoName} · ${reason}`, run.output || undefined);
+      });
+      if (disposed) unlisten(); else unlistenHooks = unlisten;
+    } catch {
+      // Not running inside Tauri.
+    }
+
+    try {
+      // The watcher only emits when the status or the refs really changed.
+      const unlisten = await listen<RepoChangedEvent>('repo-changed', (event) => {
+        const { repo_id, repo, own } = event.payload;
+        if (!openRepos().some(r => r.id === repo_id)) return;
+        setOpenRepos(prev => prev.map(r => (r.id === repo_id ? repo : r)));
+        if (activeRepoId() === repo_id && !own) setRepoVersion(v => v + 1);
+      });
+      if (disposed) unlisten(); else unlistenRepoChanged = unlisten;
+    } catch {
+      // Not running inside Tauri.
+    }
+
+    try {
+      const unlisten = await listen('launch-request', () => { void takeLaunchRequests(); });
+      if (disposed) unlisten(); else unlistenLaunch = unlisten;
+    } catch {
+      // Not running inside Tauri.
+    }
+    // A path given at startup was opened before the listener existed.
+    void takeLaunchRequests();
+
+    try {
+      // Credentials / trust questions from a running fetch, pull, push or clone.
+      const unlisten = await listenCredentialRequests();
+      if (disposed) unlisten(); else unlistenCredentials = unlisten;
+    } catch {
+      // Not running inside Tauri.
     }
   });
 
@@ -198,7 +368,7 @@ export default function App() {
   let centerBodyEl: HTMLDivElement | undefined;
   const px = (v: number | null) => (v == null ? undefined : `${v}px`);
   const rectOf = (sel: string, root: ParentNode | undefined = mainEl) => root?.querySelector(sel)?.getBoundingClientRect();
-  const showDiff = () => !!(selectedCommitSha() || selectedFilePath());
+  const showDiff = () => !!(selectedCommitSha() || selectedFilePath() || fileView());
 
   return (
     <ErrorBoundary fallback={(err, reset) => <CrashScreen error={err} reset={reset} />}>
@@ -210,6 +380,7 @@ export default function App() {
         <BisectBanner />
         <div
           class="app-main"
+          classList={{ 'sidebar-hidden': hiddenPanels().sidebar, 'right-hidden': hiddenPanels().right }}
           ref={mainEl}
           style={{ position: 'relative', overflow: 'hidden', '--sidebar-w': px(panelSizes().sidebar), '--right-w': px(panelSizes().right) }}
         >
@@ -251,10 +422,18 @@ export default function App() {
                     onCommit={savePanelSizes}
                     onReset={() => resetPanelSize('graphSplit')}
                   />
-                  <Diff
-                    repoId={activeRepoId()}
-                    selectedSha={selectedCommitSha()}
-                  />
+                  <Show when={fileView()} fallback={
+                    <Show when={selectedWorktreeWip()} fallback={
+                      <Diff
+                        repoId={activeRepoId()}
+                        selectedSha={selectedCommitSha()}
+                      />
+                    }>
+                      {(w) => <WorktreeWipPanel wip={w()} />}
+                    </Show>
+                  }>
+                    {(view) => <FileViewPanel view={view()} />}
+                  </Show>
                 </Show>
               </div>
             </div>
@@ -278,6 +457,12 @@ export default function App() {
           <Show when={prPanelOpen()}>
             <PRPanel repoId={activeRepoId()} />
           </Show>
+          <Show when={agentsPanelOpen()}>
+            <AgentsPanel repoId={activeRepoId()} />
+          </Show>
+          <Show when={managementOpen()}>
+            <RepoManagement />
+          </Show>
         </div>
         <Show when={terminalOpen()}>
           <Splitter
@@ -292,11 +477,13 @@ export default function App() {
             onCommit={savePanelSizes}
             onReset={() => resetPanelSize('terminal')}
           />
-          {/* Keyed on the repo so the shell always starts in the active repository. */}
-          <Show when={activeRepoId() ?? 'none'} keyed>
-            {(id) => <IntegratedTerminal repoId={id === 'none' ? null : id} />}
-          </Show>
+          {/* Sessions live in terminalStore: switching tabs switches to that repository's sessions. */}
+          <IntegratedTerminal repoId={activeRepoId()} />
         </Show>
+        <Show when={activityOpen()}>
+          <ActivityPanel />
+        </Show>
+        <UpdateBanner />
         <StatusBar />
         <Show when={dropActive()}>
           <div class="app-drop-overlay">
@@ -305,16 +492,28 @@ export default function App() {
         </Show>
         {/* Modals, overlays, toasts */}
         <ToastContainer />
-        <RadialMenu />
+        <DropMenu />
+        <CredentialPromptHost />
         <Show when={activeModal()?.name === 'repo-picker'}>
-          <RepoPicker onClose={() => closeModal()} initialTab={activeModal()?.props === 'clone' ? 'clone' : 'open'} />
+          <RepoPicker
+            onClose={() => closeModal()}
+            initialTab={activeModal()?.props === 'clone' ? 'clone' : 'open'}
+            initialFilter={(activeModal()?.props as { filter?: string } | undefined)?.filter}
+          />
+        </Show>
+        {/* Keyed on the modal state: reopening the palette in another mode starts fresh. */}
+        <Show when={activeModal()?.name === 'palette' && activeModal()} keyed>
+          {(_state) => <CommandPalette />}
+        </Show>
+        <Show when={activeModal()?.name === 'shortcuts'}>
+          <ShortcutOverlay />
+        </Show>
+        <Show when={activeModal()?.name === 'init-repo'}>
+          <InitRepoModal />
         </Show>
         {/* Repo-bound modals mount only with an open repository (keyed: one instance per repo). */}
         <Show when={activeModal()?.name === 'commit-details' && activeRepoId()} keyed>
           {(id) => <CommitDetails sha={activeModal()?.props as string} repoId={id} onClose={() => closeModal()} />}
-        </Show>
-        <Show when={activeModal()?.name === 'file-at-commit' && activeRepoId()} keyed>
-          {(id) => <FileAtCommit repoId={id} target={activeModal()?.props as FileAtCommitProps} />}
         </Show>
         <Show when={activeModal()?.name === 'compare' && activeRepoId()} keyed>
           {(id) => <CompareRefs repoId={id} refs={activeModal()?.props as CompareRefsProps} />}
@@ -349,15 +548,31 @@ export default function App() {
         <Show when={activeModal()?.name === 'merge'}>
           <MergeModal />
         </Show>
+        <Show when={activeModal()?.name === 'apply-patch' && activeRepoId()} keyed>
+          <ApplyPatchModal />
+        </Show>
+        <Show when={activeModal()?.name === 'cherry-pick-sequence' && activeRepoId()} keyed>
+          <CherryPickPanel />
+        </Show>
         <Show when={activeModal()?.name === 'cherry-pick'}>
           <CherryPickModal />
         </Show>
         <Show when={activeModal()?.name === 'new-tag'}>
           <NewTag />
         </Show>
+        <AIHost />
         <Show when={activeModal()?.name === 'add-worktree' && activeRepoId()} keyed>
           {(id) => <WorktreeManager repoId={id} onClose={() => closeModal()} />}
         </Show>
+        <Show when={activeModal()?.name === 'whats-new'}>
+          <WhatsNew {...((activeModal()?.props ?? {}) as WhatsNewProps)} />
+        </Show>
+        <Show when={activeModal()?.name === 'repo-settings' && (activeModal()?.props as string | undefined)} keyed>
+          {(id) => <RepoSettingsDialog repoId={id} />}
+        </Show>
+        <RefDialogs />
+        <RepoToolsModals />
+        <HostingModals />
       </div>
     </ConfirmProvider>
     </ErrorBoundary>

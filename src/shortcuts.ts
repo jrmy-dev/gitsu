@@ -1,117 +1,93 @@
-import { activeModal, openModal, setTerminalOpen } from './stores/appStore';
+import { activeModal } from './stores/appStore';
 import { isDialogOpen } from './components/ConfirmDialog';
+import { isCredentialPromptOpen } from './stores/credentialPrompts';
 import { getActiveRepo } from './stores/repoStore';
-import { runFetch, runPull, runPush, runUndo } from './gitActions';
+import { showToast } from './components/Toast';
+import {
+  actionForKey, actionState, allActions, bindingsOf, runAction, CATEGORY_ORDER,
+  type ActionCategory, type AppAction,
+} from './actions/registry';
+import { formatShortcut, hasCommandModifier, isEditableTarget, isFunctionKey, isMac, parseSpec } from './keys';
 
-/**
- * Shortcut specs use `Mod` for the platform command key (⌘ on macOS, Ctrl elsewhere),
- * e.g. 'Mod+Shift+F'. The key part is matched against `KeyboardEvent.key` so the
- * shortcut follows the printed key on non-QWERTY layouts (AZERTY users press the
- * key labelled Z for undo).
- */
-export type ShortcutId =
-  | 'fetch' | 'pull' | 'push' | 'newBranch' | 'undo'
-  | 'terminal' | 'openRepo' | 'search' | 'settings';
+export { isMac, formatShortcut, matchShortcut, isEditableTarget } from './keys';
 
-interface ShortcutDef {
-  id: ShortcutId;
-  label: string;
-  spec: string;
-  /** Whether the shortcut fires while the user is typing in a text field. */
-  inInput: boolean;
-  /** Needs an open repository to make sense. */
-  needsRepo: boolean;
-  run: () => void;
+/** Display hint for an action's first binding, e.g. "Ctrl+Shift+F" or "⌘⇧F"; '' when unbound. */
+export function shortcutHint(id: string): string {
+  const spec = bindingsOf(id)[0];
+  return spec ? formatShortcut(spec) : '';
 }
 
-export const isMac: boolean = (() => {
-  if (typeof navigator === 'undefined') return false;
-  const p = (navigator as any).userAgentData?.platform ?? navigator.platform ?? navigator.userAgent;
-  return /mac/i.test(p);
-})();
+export interface ShortcutRow { id: string; action: string; kbd: string; category: ActionCategory }
 
-const MAC_SYMBOLS: Record<string, string> = { Mod: '⌘', Shift: '⇧', Alt: '⌥', Ctrl: '⌃' };
-
-export function formatShortcut(spec: string, mac: boolean = isMac): string {
-  const parts = spec.split('+');
-  if (mac) return parts.map(p => MAC_SYMBOLS[p] ?? p.toUpperCase()).join('');
-  return parts.map(p => (p === 'Mod' ? 'Ctrl' : p.length === 1 ? p.toUpperCase() : p)).join('+');
+/** Bound actions grouped by category (registry order inside a category), for overlay and settings. */
+export function shortcutRows(): ShortcutRow[] {
+  const rows: ShortcutRow[] = [];
+  for (const cat of CATEGORY_ORDER) {
+    for (const a of allActions()) {
+      if (a.category !== cat) continue;
+      const specs = bindingsOf(a.id);
+      if (!specs.length) continue;
+      rows.push({ id: a.id, action: a.title, kbd: specs.map(s => formatShortcut(s)).join(' / '), category: cat });
+    }
+  }
+  return rows;
 }
 
 type KeyLike = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>;
 
-export function matchShortcut(e: KeyLike, spec: string, mac: boolean = isMac): boolean {
-  const parts = spec.split('+');
-  const key = parts[parts.length - 1];
-  const wantMod = parts.includes('Mod');
-  const wantShift = parts.includes('Shift');
-  const wantAlt = parts.includes('Alt');
-  const mod = mac ? e.metaKey : e.ctrlKey;
-  // The "other" modifier must be up so Ctrl+Z on macOS doesn't trigger ⌘Z.
-  const otherMod = mac ? e.ctrlKey : e.metaKey;
-  if (mod !== wantMod || e.shiftKey !== wantShift || e.altKey !== wantAlt || otherMod) return false;
-
-  const pressed = (e.key ?? '').toLowerCase();
-  if (pressed === key.toLowerCase()) return true;
-  // Backquote and comma are often dead keys / shifted on non-US layouts: also accept the physical key.
-  if (key === '`' && e.code === 'Backquote') return true;
-  if (key === ',' && e.code === 'Comma') return true;
-  return false;
-}
-
-export function isEditableTarget(target: EventTarget | null): boolean {
-  const el = target as HTMLElement | null;
-  if (!el || typeof el.tagName !== 'string') return false;
-  if (el.isContentEditable) return true;
-  const tag = el.tagName.toUpperCase();
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = ((el as HTMLInputElement).type ?? 'text').toLowerCase();
-    return !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file'].includes(type);
+/**
+ * The global action bound to the pressed combo, or null when it must not fire now:
+ * - `inEditable`: typing in a field or the terminal; only `inInput` actions bound to a combo
+ *   with Ctrl / ⌘ / Alt (or an F-key) fire, so single letters never steal typed text;
+ * - `inTerminal`: the shell owns the keyboard (readline uses Ctrl+letter, Ctrl+/ = ^_ …);
+ *   only the combos of `terminalAllows` reach the app;
+ * - `overlayOpen`: a modal or confirm dialog is open; only `overModal` actions fire, so
+ *   Mod+B / Mod+O… can't replace a modal with unsaved work (rebase plan, manual merge edit)
+ *   and Mod+Z can't stack an undo confirmation over it.
+ */
+export function findShortcut(
+  e: KeyLike, inEditable: boolean, hasRepo: boolean, overlayOpen = false, inTerminal = false, mac = isMac,
+): AppAction | null {
+  const hit = actionForKey(e, 'global');
+  if (!hit) return null;
+  const { action: a, spec } = hit;
+  if (inEditable || inTerminal) {
+    const { mods, key } = parseSpec(spec);
+    const commandCombo = hasCommandModifier(spec) || isFunctionKey(key);
+    if (!a.inInput || !commandCombo) return null;
+    if (inTerminal && !terminalAllows(mods, key, mac)) return null;
   }
-  return false;
+  if (a.needsRepo && !hasRepo) return null;
+  if (overlayOpen && !a.overModal) return null;
+  return a;
 }
-
-export const SHORTCUTS: ShortcutDef[] = [
-  { id: 'fetch',     label: 'Fetch',           spec: 'Mod+Shift+F', inInput: true,  needsRepo: true,  run: () => { void runFetch(); } },
-  { id: 'pull',      label: 'Pull',            spec: 'Mod+Shift+L', inInput: true,  needsRepo: true,  run: () => { void runPull(); } },
-  { id: 'push',      label: 'Push',            spec: 'Mod+Shift+U', inInput: true,  needsRepo: true,  run: () => { void runPush(); } },
-  { id: 'newBranch', label: 'New branch',      spec: 'Mod+B',       inInput: false, needsRepo: true,  run: () => openModal('new-branch') },
-  { id: 'undo',      label: 'Undo',            spec: 'Mod+Z',       inInput: false, needsRepo: true,  run: () => { void runUndo(); } },
-  { id: 'terminal',  label: 'Toggle terminal', spec: 'Mod+`',       inInput: true,  needsRepo: false, run: () => setTerminalOpen(v => !v) },
-  { id: 'openRepo',  label: 'Open repository', spec: 'Mod+O',       inInput: true,  needsRepo: false, run: () => openModal('repo-picker') },
-  { id: 'search',    label: 'Search history',  spec: 'Mod+P',       inInput: true,  needsRepo: true,  run: () => openModal('search') },
-  { id: 'settings',  label: 'Settings',        spec: 'Mod+,',       inInput: true,  needsRepo: false, run: () => openModal('settings') },
-];
-
-/** Display hint for a shortcut, e.g. "Ctrl+Shift+F" or "⌘⇧F". */
-export function shortcutHint(id: ShortcutId): string {
-  const def = SHORTCUTS.find(s => s.id === id);
-  return def ? formatShortcut(def.spec) : '';
-}
-
-/** Rows for a settings "Shortcuts" table, formatted for the current platform. */
-export function shortcutRows(): { action: string; kbd: string }[] {
-  return SHORTCUTS.map(s => ({ action: s.label, kbd: formatShortcut(s.spec) }));
-}
-
-/** Shortcuts that may run over an open modal / confirm (they don't replace or mutate anything). */
-const OVER_MODAL: ReadonlySet<ShortcutId> = new Set<ShortcutId>(['terminal']);
 
 /**
- * `overlayOpen`: a modal or confirm dialog is open. Other shortcuts are then ignored so
- * Mod+B / Mod+O... can't replace a modal with unsaved work (rebase plan, manual merge edit)
- * and Mod+Z can't stack an undo confirmation over it.
+ * Combos the terminal lets through to the app: Ctrl+` (toggle), Ctrl+Tab / Ctrl+Shift+Tab,
+ * Ctrl+digit (tabs), F-keys, Ctrl+Shift+letter off macOS and any ⌘ combo on macOS.
+ * Everything else (Ctrl+letter, Ctrl+/, Ctrl+-, Ctrl+, …) goes to the shell.
  */
-export function findShortcut(e: KeyLike, inEditable: boolean, hasRepo: boolean, overlayOpen = false): ShortcutDef | null {
-  for (const s of SHORTCUTS) {
-    if (!matchShortcut(e, s.spec)) continue;
-    if (inEditable && !s.inInput) return null;
-    if (s.needsRepo && !hasRepo) return null;
-    if (overlayOpen && !OVER_MODAL.has(s.id)) return null;
-    return s;
-  }
-  return null;
+export function terminalAllows(mods: ReadonlySet<string>, key: string, mac: boolean = isMac): boolean {
+  if (isFunctionKey(key)) return true;
+  if (mac && mods.has('Mod')) return true;
+  if (!mods.has('Mod') && !mods.has('Ctrl')) return false;
+  if (key === '`' || key === 'Tab' || /^[0-9]$/.test(key)) return true;
+  return !mac && /^[a-z]$/i.test(key) && mods.has('Shift');
+}
+
+/** Ctrl / ⌘ + these letters open WebView2's print, open, save, find… dialogs. */
+const BROWSER_DIALOG_KEYS = new Set(['p', 'o', 's', 'f', 'g', 'h', 'j', 'u']);
+
+/**
+ * While a modal is open, an app combo that may not fire is still swallowed so WebView2 does
+ * not open its own dialogs over it, except in text fields where the native editing keys
+ * (Ctrl+Z, Ctrl+A…) must keep working; there only the browser-dialog combos are blocked.
+ */
+export function blockNativeCombo(e: KeyLike, editable: boolean, mac: boolean = isMac): boolean {
+  if (!findShortcut(e, false, true, false, false, mac)) return false;
+  if (!editable) return true;
+  const cmd = mac ? e.metaKey : e.ctrlKey;
+  return cmd && !e.altKey && BROWSER_DIALOG_KEYS.has((e.key ?? '').toLowerCase());
 }
 
 let unregister: (() => void) | null = null;
@@ -124,17 +100,24 @@ export function registerGlobalShortcuts(): () => void {
   if (unregister) return unregister;
   const handler = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.repeat || e.isComposing) return;
-    const overlayOpen = !!activeModal() || isDialogOpen();
-    const s = findShortcut(e, isEditableTarget(e.target), !!getActiveRepo(), overlayOpen);
-    if (!s) {
-      // Still keep WebView2's print / open-file dialogs away while a modal is open.
-      if (overlayOpen && findShortcut(e, false, true)) e.preventDefault();
+    const overlayOpen = !!activeModal() || isDialogOpen() || isCredentialPromptOpen();
+    const target = e.target as HTMLElement | null;
+    const inTerminal = !!target?.closest?.('.terminal-panel');
+    const editable = isEditableTarget(target);
+    const a = findShortcut(e, editable, !!getActiveRepo(), overlayOpen, inTerminal);
+    if (!a) {
+      if (overlayOpen && blockNativeCombo(e, editable)) e.preventDefault();
       return;
     }
     // Ctrl+P / Ctrl+O would otherwise open WebView2's print / file dialogs.
     e.preventDefault();
     e.stopPropagation();
-    s.run();
+    const st = actionState(a);
+    if (!st.enabled) {
+      if (st.reason) showToast(st.reason, 'info', a.title);
+      return;
+    }
+    runAction(a);
   };
   window.addEventListener('keydown', handler);
   unregister = () => {

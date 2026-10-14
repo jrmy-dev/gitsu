@@ -9,15 +9,15 @@ export function Install() {
   const platform = useMemo(detectPlatform, []);
 
   return (
-    <section id="install" className="section" aria-labelledby="install-title">
+    <section id="install" className="section install" aria-labelledby="install-title">
       <div className="wrap grid">
-        <div className="install-head">
+        <header className="install-head" data-reveal>
           <p className="kicker"><LaneMark /> install</p>
           <h2 id="install-title">Install Gitsu</h2>
           <p className="lead">Files come straight from the latest release on GitHub.</p>
-        </div>
+        </header>
 
-        <div className="install-list">
+        <div className="install-list" data-reveal>
           <p className="status" role="status">
             {release.status === "loading" && "Reading the latest release from GitHub…"}
             {release.status === "ready" && `Version ${release.version}`}
@@ -32,10 +32,9 @@ export function Install() {
           )}
 
           {release.status === "error" && (
-            <p className="notice">
+            <p className="notice notice-error">
               The file list couldn't be loaded from GitHub just now. The installers are listed
-              on{" "}
-              <a href={RELEASES_URL}>the releases page</a>.
+              on <a href={RELEASES_URL}>the releases page</a>.
             </p>
           )}
 
@@ -62,20 +61,32 @@ export function Install() {
           </p>
         </div>
 
-        <div className="source">
-          <h3>Or build from source</h3>
-          <pre className="terminal">
-            <code>
-              <span className="prompt">$ </span>git clone {REPO_URL}{"\n"}
-              <span className="prompt">$ </span>cd gitsu &amp;&amp; pnpm install{"\n"}
-              <span className="prompt">$ </span>pnpm tauri build
-            </code>
-          </pre>
-          <p>
-            You need stable Rust, Node 22 and pnpm 11. Per-system details are in the{" "}
-            <a href={`${REPO_URL}#build-from-source`}>README</a>.
-          </p>
-        </div>
+        <aside className="install-side" data-reveal>
+          <div className="updates">
+            <h3>Updates</h3>
+            <p>
+              Gitsu checks for a new release shortly after it starts and every six hours, then
+              offers it in a bar you can dismiss, skip or postpone. After an update, a “What's
+              new” note lists what changed. Until releases are signed, the update opens on the
+              releases page instead of installing itself. Settings › About turns the check off.
+            </p>
+          </div>
+
+          <div className="source">
+            <h3>Or build from source</h3>
+            <pre className="terminal">
+              <code>
+                <span className="prompt">$ </span>git clone {REPO_URL}{"\n"}
+                <span className="prompt">$ </span>cd gitsu &amp;&amp; pnpm install{"\n"}
+                <span className="prompt">$ </span>pnpm tauri build
+              </code>
+            </pre>
+            <p>
+              You need stable Rust, Node 22 and pnpm 11. Per-system details are in the{" "}
+              <a href={`${REPO_URL}#build-from-source`}>README</a>.
+            </p>
+          </div>
+        </aside>
       </div>
     </section>
   );

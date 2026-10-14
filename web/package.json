@@ -4,8 +4,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc && vite build",
+    "shots": "node scripts/sync-shots.mjs",
+    "dev": "node scripts/sync-shots.mjs && vite",
+    "build": "node scripts/sync-shots.mjs && tsc && vite build",
     "preview": "vite preview"
   },
   "devDependencies": {

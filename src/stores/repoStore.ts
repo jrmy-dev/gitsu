@@ -1,7 +1,10 @@
 import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { errorMessage } from '../utils/errorHandler';
 import { dedupeByPath, pathKey } from '../utils/shellUtils';
+import type { AuthorInfo } from '../types';
+import { confirm } from '../components/ConfirmDialog';
 
 export interface ManagedRepo {
   id:               string;
@@ -22,6 +25,12 @@ export interface ManagedRepo {
   last_accessed_at: number;
   /** The folder was unavailable (deleted, unmounted, no longer a repo) at the last check. */
   missing?:         boolean;
+  /** Changes when changed files are edited, swapped or restaged (see `repoStatusChanged`). */
+  content_key?:     string;
+  /** User-chosen tab label (persisted by the backend), shown instead of `name`. */
+  alias?:           string | null;
+  /** Shared git dir: equal for a repository and its linked worktrees ('' until checked). */
+  common_dir?:      string;
 }
 
 export type DiffMode      = 'inline' | 'split';
@@ -38,6 +47,8 @@ export interface CommitDraft {
   push:     boolean;
   /** Conventional "type!:" marker. */
   breaking?: boolean;
+  /** Appended as `Co-authored-by:` trailers. */
+  coAuthors?: AuthorInfo[];
 }
 
 export interface BisectState {
@@ -59,6 +70,8 @@ export interface SidebarSections {
   stash:      boolean;
   worktrees:  boolean;
   submodules: boolean;
+  lfs:        boolean;
+  gitflow?:   boolean;
 }
 
 const RECENT_KEY   = 'gitsu_recent_repos';
@@ -76,7 +89,7 @@ export const [commitScope,       setCommitScope]       = createSignal<CommitScop
 export const [commitCount,       setCommitCount]       = createSignal(0);
 export const [sidebarSections,   setSidebarSections]   = createSignal<SidebarSections>({
   local: true, remotes: true, prs: false, tags: false,
-  stash: false, worktrees: false, submodules: false,
+  stash: false, worktrees: false, submodules: false, lfs: false,
 });
 export const [commitDraft,       setCommitDraft]       = createSignal<CommitDraft>({
   template: 'conventional', type: 'feat', scope: '',
@@ -94,6 +107,40 @@ export function notifyRepoChanged(): void {
   setRepoVersion(v => v + 1);
   const id = activeRepoId();
   if (id) refreshRepoStatus(id).catch(() => {});
+}
+
+/**
+ * Views with unsaved work in the active repository (the file editor) answer whether it may be
+ * left: true / false right away, or a promise when the user has to confirm.
+ */
+let repoLeaveGuard: (() => boolean | Promise<boolean>) | null = null;
+
+export function setRepoLeaveGuard(fn: (() => boolean | Promise<boolean>) | null): void {
+  repoLeaveGuard = fn;
+}
+
+/** Runs `then` once the active repository may be left (at once when nothing is unsaved). */
+function whenRepoLeft(then: () => void): Promise<boolean> {
+  const ok = repoLeaveGuard ? repoLeaveGuard() : true;
+  if (ok === true) { then(); return Promise.resolve(true); }
+  if (ok === false) return Promise.resolve(false);
+  return ok.then(yes => { if (yes) then(); return yes; }, () => false);
+}
+
+export async function mayLeaveActiveRepo(): Promise<boolean> {
+  return repoLeaveGuard ? repoLeaveGuard() : true;
+}
+
+/** What `guardWindowClose` needs from the Tauri window. */
+export interface CloseRequestSource {
+  onCloseRequested(handler: (e: { preventDefault(): void }) => void | Promise<void>): Promise<() => void>;
+}
+
+/** Closing the window asks before discarding unsaved editor changes, like leaving the repository. */
+export function guardWindowClose(win: CloseRequestSource): Promise<() => void> {
+  return win.onCloseRequested(async (e) => {
+    if (!(await mayLeaveActiveRepo().catch(() => true))) e.preventDefault();
+  });
 }
 
 export const getActiveRepo = (): ManagedRepo | null => {
@@ -134,10 +181,27 @@ export function removeRecentRepo(path: string) {
   } catch {}
 }
 
+/** Replaces the checked tab in place (tab order never changes); unknown ids are ignored. */
+export function applyCheckedRepo(list: readonly ManagedRepo[], checked: ManagedRepo): ManagedRepo[] {
+  return list.map(r => (r.id === checked.id ? checked : r));
+}
+
 export async function initRepos(): Promise<void> {
   try {
     const saved = JSON.parse(localStorage.getItem(SECTIONS_KEY) ?? '{}');
     setSidebarSections(prev => ({ ...prev, ...saved }));
+  } catch {}
+
+  // Restored tabs start unchecked (no branch, no common git dir for worktree grouping); the
+  // backend checks them in the background and emits each result. Listen before listing so
+  // no result is missed, and keep results that arrive before the list over its older copy.
+  const checked = new Map<string, ManagedRepo>();
+  let listed = false;
+  try {
+    await listen<ManagedRepo>('repo-checked', ({ payload }) => {
+      if (listed) setOpenRepos(prev => applyCheckedRepo(prev, payload));
+      else checked.set(payload.id, payload);
+    });
   } catch {}
 
   // The backend persists open tabs (open_repos.json) and restores them at startup;
@@ -146,6 +210,8 @@ export async function initRepos(): Promise<void> {
   try {
     repos = await invoke<ManagedRepo[]>('cmd_list_open_repos');
   } catch {}
+  repos = repos.map(r => checked.get(r.id) ?? r);
+  listed = true;
   setOpenRepos(repos);
   if (repos.length === 0) return;
 
@@ -159,22 +225,69 @@ export async function initRepos(): Promise<void> {
   invoke('cmd_set_active_repo', { repoId: activeId }).catch(() => {});
 }
 
+/** `\\wsl$\<distro>\…` or `\\wsl.localhost\<distro>\…` (either slash, optional `\\?\UNC\`). */
+export function isWslPath(path: string): boolean {
+  return /^(\\\\|\/\/)(\?[\\/]UNC[\\/])?wsl(\$|\.localhost)[\\/]/i.test(path.trim());
+}
+
+/** libgit2 refused the folder because another user owns it (WSL, shared drives). */
+export function isOwnershipError(message: string): boolean {
+  return /not owned by current user/i.test(message);
+}
+
+/** Asks whether to trust a repository owned by another user, and records it (safe.directory). */
+async function trustAndRetry(path: string, message: string): Promise<ManagedRepo | null> {
+  const wsl = isWslPath(path);
+  const ok = await confirm({
+    title: 'Trust this repository?',
+    message: `${wsl ? 'This repository is inside a WSL distribution and belongs to its Linux user' : 'This folder belongs to another user'}, so Git refuses to open it until you trust it. Trusting adds it to safe.directory in your global Git config (for this folder only). Only trust repositories whose content you trust: their configuration can run commands.`,
+    detail: `${path}\n${message}`,
+    confirmLabel: 'Trust and open',
+  });
+  if (!ok) return null;
+  await invoke('cmd_trust_repo_path', { path });
+  return invoke<ManagedRepo>('cmd_register_repo', { path });
+}
+
 export async function openRepo(path: string): Promise<ManagedRepo> {
   let repo: ManagedRepo;
   try {
     repo = await invoke<ManagedRepo>('cmd_register_repo', { path });
   } catch (e) {
-    throw new Error(errorMessage(e, 'Failed to open repository'));
+    const message = errorMessage(e, 'Failed to open repository');
+    if (!isOwnershipError(message)) throw new Error(message);
+    let trusted: ManagedRepo | null;
+    try {
+      trusted = await trustAndRetry(path, message);
+    } catch (err) {
+      throw new Error(errorMessage(err, 'Could not trust the repository'));
+    }
+    if (!trusted) throw new Error(message);
+    repo = trusted;
   }
   setOpenRepos(prev => {
     const exists = prev.find(r => r.id === repo.id);
     return exists ? prev.map(r => r.id === repo.id ? repo : r) : [...prev, repo];
   });
+  saveRecentRepo(repo);
+  // Kept unsaved edits: the repository is open in a background tab.
+  if (repo.id !== activeRepoId()) {
+    await whenRepoLeft(() => {
+      setActiveRepoId(repo.id);
+      setSelectedCommitSha(null);
+      setSelectedFilePath(null);
+    });
+  }
+  return repo;
+}
+
+/** Shows a repository the backend already registered (clone, command line) as the active tab. */
+export function adoptRepo(repo: ManagedRepo): void {
+  setOpenRepos(prev => (prev.some(r => r.id === repo.id) ? prev.map(r => (r.id === repo.id ? repo : r)) : [...prev, repo]));
   setActiveRepoId(repo.id);
   setSelectedCommitSha(null);
   setSelectedFilePath(null);
   saveRecentRepo(repo);
-  return repo;
 }
 
 export async function closeRepo(repoId: string): Promise<void> {
@@ -190,12 +303,16 @@ export async function closeRepo(repoId: string): Promise<void> {
   setOpenRepos(remaining);
 }
 
-export function switchRepo(repoId: string): void {
-  setActiveRepoId(repoId);
-  setSelectedCommitSha(null);
-  setSelectedFilePath(null);
-  setCommitFilter('');
-  invoke('cmd_set_active_repo', { repoId }).catch(() => {});
+/** Activates a tab; false when the user kept unsaved edits of the current one instead. */
+export function switchRepo(repoId: string): Promise<boolean> {
+  if (repoId === activeRepoId()) return Promise.resolve(true);
+  return whenRepoLeft(() => {
+    setActiveRepoId(repoId);
+    setSelectedCommitSha(null);
+    setSelectedFilePath(null);
+    setCommitFilter('');
+    invoke('cmd_set_active_repo', { repoId }).catch(() => {});
+  });
 }
 
 export async function refreshRepoStatus(repoId: string): Promise<void> {

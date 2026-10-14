@@ -6,8 +6,8 @@ export function GitsuMark({ size = 28 }: { size?: number }) {
         d="M16 3c5 0 9 3.6 9 8.5v6c0 1.4-.9 2.5-2.2 2.5H9.2C7.9 20 7 18.9 7 17.5v-6C7 6.6 11 3 16 3z"
         fill="var(--persimmon)"
       />
-      <circle cx="16" cy="11" r="2.4" fill="var(--ink)" />
-      <circle cx="16.7" cy="10.3" r="0.7" fill="var(--paper)" />
+      <circle cx="16" cy="11" r="2.4" fill="oklch(0.18 0.04 30)" />
+      <circle cx="16.7" cy="10.3" r="0.7" fill="oklch(0.96 0.005 60)" />
       {[
         "M9.5 20v6.5c0 .8.4 1.5 1.2 1.5s1.3-.7 1.3-1.5V20",
         "M14 20v8c0 .8.4 1.5 1 1.5s1-.7 1-1.5v-8",
@@ -35,39 +35,7 @@ export function LaneMark({ animate = false }: { animate?: boolean }) {
       />
       <circle cx="7" cy="13" r="3" fill="var(--lane-0)" />
       <circle cx="16" cy="4" r="3" fill="var(--lane-1)" />
-      <circle cx="27" cy="13" r="3" fill="var(--paper)" stroke="var(--lane-0)" strokeWidth="2" />
+      <circle cx="27" cy="13" r="3" fill="var(--bg)" stroke="var(--lane-0)" strokeWidth="2" />
     </svg>
-  );
-}
-
-interface CropProps {
-  src: string;
-  alt: string;
-  /** Region to show, in pixels of the source image. */
-  region: { x: number; y: number; w: number; h: number };
-  source: { w: number; h: number };
-  lazy?: boolean;
-}
-
-/**
- * Shows one region of a full-window screenshot at a readable size, keeping a single
- * source file per screenshot so it can be regenerated with `pnpm screenshots`.
- */
-export function Crop({ src, alt, region, source, lazy = true }: CropProps) {
-  return (
-    <div className="crop" style={{ aspectRatio: `${region.w} / ${region.h}` }}>
-      <img
-        src={src}
-        alt={alt}
-        width={source.w}
-        height={source.h}
-        loading={lazy ? "lazy" : undefined}
-        style={{
-          width: `${(source.w / region.w) * 100}%`,
-          left: `${(-region.x / region.w) * 100}%`,
-          top: `${(-region.y / region.h) * 100}%`,
-        }}
-      />
-    </div>
   );
 }

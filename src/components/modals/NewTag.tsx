@@ -2,7 +2,8 @@ import { createSignal, createResource, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
-import { activeModal, closeModal } from '../../stores/appStore';
+import { activeModal, appSettings, closeModal } from '../../stores/appStore';
+import { effectiveSettings } from '../../stores/repoSettings';
 import { getActiveRepo, selectedCommitSha } from '../../stores/repoStore';
 import { asCommitSha } from '../graph/graphStore';
 import { showToast } from '../Toast';
@@ -10,6 +11,7 @@ import { errorMessage, toastError } from '../../utils/errorHandler';
 import { findHeadSha, WIP_SHA } from '../graph/graphModel';
 import type { CommitInfo } from '../../types';
 import { validateRefName } from '../../utils/refNames';
+import { gitConfigBool, type ConfigValue } from '../../utils/gitConfig';
 
 export function NewTag() {
   const presetSha = () => (activeModal()?.props as { sha?: string } | undefined)?.sha;
@@ -26,6 +28,17 @@ export function NewTag() {
     catch { return [] as string[]; }
   });
   const pushRemote = () => (remotes()?.includes('origin') ? 'origin' : remotes()?.[0]);
+
+  // Signing defaults to the "Sign tags" setting or `tag.gpgSign`; untouched, the backend decides the same way.
+  const [signConfig] = createResource(() => getActiveRepo()?.id, async (repoId) => {
+    try {
+      const values = await invoke<ConfigValue[]>('cmd_get_git_config', { repoId, section: 'signing' });
+      const get = (k: string) => values.find(v => v.key === k)?.effective ?? null;
+      return { tagGpgSign: gitConfigBool(get('tag.gpgSign')), format: get('gpg.format') ?? 'openpgp' };
+    } catch { return { tagGpgSign: false, format: 'openpgp' }; }
+  });
+  const [signChoice, setSignChoice] = createSignal<boolean | null>(null);
+  const sign = () => signChoice() ?? (effectiveSettings(getActiveRepo()?.id).gpg_sign_tags || !!signConfig()?.tagGpgSign);
 
   const [notesBusy, setNotesBusy] = createSignal(false);
   const [notesError, setNotesError] = createSignal<string | null>(null);
@@ -75,11 +88,12 @@ export function NewTag() {
             name: tag,
             sha,
             message: annotated() ? message().trim() : null,
+            sign: annotated() ? signChoice() : null,
           });
           const remote = pushRemote();
           if (push() && remote) {
             try {
-              await invoke('cmd_push_tags', { repoId: r.id, remote });
+              await invoke('cmd_push_tags', { repoId: r.id, remote, interactive: true });
               showToast(`Tag ${tag} created and pushed`, 'success', `${sha} → ${remote}`);
             } catch (e) {
               toastError(e, `Tag ${tag} created, but push failed`);
@@ -153,9 +167,18 @@ export function NewTag() {
           <textarea
             class="form-input form-textarea"
             placeholder="Release v1.0.0"
+            spellcheck={appSettings().commit_spellcheck}
             value={message()}
             onInput={e => setMessage(e.currentTarget.value)}
           />
+        </Show>
+
+        <label class="form-checkbox" style="margin-top:8px">
+          <input type="checkbox" checked={annotated() && sign()} disabled={!annotated()} onChange={e => setSignChoice(e.currentTarget.checked)} />
+          Sign the tag{signConfig() ? ` (${signConfig()!.format === 'ssh' ? 'SSH' : signConfig()!.format === 'x509' ? 'X.509' : 'OpenPGP'})` : ''}
+        </label>
+        <Show when={!annotated()}>
+          <p class="settings-hint">A lightweight tag is only a name for a commit, with no tag object to carry a signature. Make it annotated to sign it.</p>
         </Show>
 
         <label class="form-checkbox" style="margin-top:8px" title={pushRemote() ? '' : 'No remote configured'}>

@@ -9,6 +9,7 @@ import { ConfirmProvider, confirm } from '../components/ConfirmDialog';
 import { activeModal, closeModal } from '../stores/appStore';
 import { exclusive, isRepoBusy } from '../gitActions';
 import { findShortcut } from '../shortcuts';
+import '../actions/appActions';
 
 const TARGET: CommitMenuTarget = { sha: 'a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0', message_short: 'feat: x', author: 'Ann', date: 0 };
 

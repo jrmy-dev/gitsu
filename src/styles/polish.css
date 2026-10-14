@@ -1,0 +1,342 @@
+/* ============================================================
+   Gitsu — design system layer (loaded last)
+   Motion, elevation, spacing, type and icon scales, form controls,
+   and the enter / exit motion of every floating surface.
+   ============================================================ */
+
+/* ── Tokens ────────────────────────────────────────────────────────────── */
+:root {
+  color-scheme: dark;
+
+  /* Motion: short, transform/opacity only. */
+  --ease-standard:   cubic-bezier(.2, 0, 0, 1);
+  --ease-emphasized: cubic-bezier(.16, 1, .3, 1);
+  --ease-exit:       cubic-bezier(.4, 0, 1, 1);
+  --dur-instant: 80ms;
+  --dur-fast:    120ms;
+  --dur-base:    160ms;
+  --dur-slow:    220ms;
+
+  /* Spacing scale (4px grid, with 2px / 6px half steps for dense rows). */
+  --space-2xs: 2px;
+  --space-xs:  4px;
+  --space-sm:  6px;
+  --space-md:  8px;
+  --space-lg:  12px;
+  --space-xl:  16px;
+  --space-2xl: 24px;
+  --space-3xl: 32px;
+
+  /* Radii: completes --radius-sm/md/lg/xl. */
+  --radius-full: 999px;
+
+  /* Type scale: completes --fs-xs/sm/md/lg. */
+  --fs-2xs: 10px;
+  --fs-xl:  18px;
+  --fs-2xl: 22px;
+  --lh-tight:  1.25;
+  --lh-normal: 1.45;
+  --fw-medium:   500;
+  --fw-semibold: 600;
+
+  /* Icon sizes. */
+  --icon-xs: 10px;
+  --icon-sm: 12px;
+  --icon-md: 14px;
+  --icon-lg: 16px;
+
+  /* Elevation: 1 raised, 2 menus / popovers / toasts, 3 dialogs. */
+  --elev-1: 0 1px 2px oklch(0 0 0 / 0.30);
+  --elev-2: 0 0 0 1px oklch(0 0 0 / 0.20), 0 10px 28px -6px oklch(0 0 0 / 0.55), 0 2px 6px oklch(0 0 0 / 0.25);
+  --elev-3: inset 0 1px 0 oklch(1 0 0 / 0.04), 0 0 0 1px oklch(0 0 0 / 0.25), 0 28px 70px -16px oklch(0 0 0 / 0.70), 0 10px 24px -8px oklch(0 0 0 / 0.40);
+  --scrim: oklch(0.08 0.005 60 / 0.55);
+
+  /* Form controls (checkbox, radio, switch). */
+  --control-size: 14px;
+  --control-bg: oklch(0.19 0.006 60);
+  --control-bg-hover: oklch(0.23 0.006 60);
+  --control-border: oklch(0.44 0.006 60);
+  --control-border-hover: oklch(0.56 0.006 60);
+  --switch-track: oklch(0.34 0.006 60);
+  --switch-track-hover: oklch(0.40 0.006 60);
+  --switch-knob: oklch(0.97 0.003 60);
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+  --elev-1: 0 1px 2px oklch(0 0 0 / 0.08);
+  --elev-2: 0 0 0 1px oklch(0 0 0 / 0.05), 0 10px 28px -8px oklch(0 0 0 / 0.18), 0 2px 6px oklch(0 0 0 / 0.06);
+  --elev-3: 0 0 0 1px oklch(0 0 0 / 0.05), 0 28px 64px -16px oklch(0 0 0 / 0.26), 0 10px 22px -10px oklch(0 0 0 / 0.14);
+  --scrim: oklch(0.22 0.01 60 / 0.34);
+  --control-bg: oklch(1 0 0);
+  --control-bg-hover: oklch(0.97 0.003 60);
+  --control-border: oklch(0.70 0.006 60);
+  --control-border-hover: oklch(0.55 0.006 60);
+  --switch-track: oklch(0.80 0.006 60);
+  --switch-track-hover: oklch(0.74 0.006 60);
+  --switch-knob: oklch(1 0 0);
+}
+
+/* ── Keyframes ─────────────────────────────────────────────────────────── */
+@keyframes g-fade-in   { from { opacity: 0; } }
+@keyframes g-fade-out  { to   { opacity: 0; } }
+@keyframes g-pop-in    { from { opacity: 0; transform: translateY(6px) scale(0.98); } }
+@keyframes g-pop-out   { to   { opacity: 0; transform: scale(0.98); } }
+@keyframes g-menu-in   { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes g-menu-up   { from { opacity: 0; transform: translateY(4px); } }
+@keyframes g-menu-out  { to   { opacity: 0; transform: translateY(-2px); } }
+@keyframes g-toast-in  { from { opacity: 0; transform: translateY(10px) scale(0.98); } }
+@keyframes g-toast-in-top { from { opacity: 0; transform: translateY(-10px) scale(0.98); } }
+@keyframes g-toast-out { to   { opacity: 0; transform: translateX(12px) scale(0.98); } }
+@keyframes g-rise      { from { opacity: 0; transform: translateY(3px); } }
+@keyframes g-shimmer   { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+
+/* ── Dialogs ───────────────────────────────────────────────────────────── */
+.modal-backdrop,
+.confirm-backdrop,
+.palette-backdrop,
+.scrim {
+  background: var(--scrim);
+  animation: g-fade-in var(--dur-base) var(--ease-standard) backwards;
+}
+.modal-frame, .modal-frame.gitsu-fadein,
+.confirm-dialog, .confirm-dialog.gitsu-fadein,
+.modal {
+  border-radius: var(--radius-xl);
+  box-shadow: var(--elev-3);
+  animation: g-pop-in var(--dur-slow) var(--ease-emphasized) backwards;
+}
+.palette, .palette.gitsu-fadein {
+  box-shadow: var(--elev-3);
+  animation: g-menu-in var(--dur-base) var(--ease-emphasized) backwards;
+}
+
+/* ── Menus and popovers ────────────────────────────────────────────────── */
+.gmenu, .wt-menu, .sb-ctx-menu, .bsw-pop, .author-filter-pop, .cp-popover {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elev-2);
+  animation: g-menu-in var(--dur-base) var(--ease-emphasized) backwards;
+}
+/* Anchored above its trigger (composer), so it rises instead. */
+.coauthor-popover {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elev-2);
+  animation: g-menu-up var(--dur-base) var(--ease-emphasized) backwards;
+}
+.gmenu-item, .wt-menu-item, .sb-ctx-item {
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-instant) var(--ease-standard), color var(--dur-instant) var(--ease-standard);
+}
+
+/* ── Exit motion (src/utils/exitMotion.ts keeps a detached copy while it fades) ── */
+.motion-ghost, .motion-ghost * { pointer-events: none !important; }
+.motion-ghost.modal-backdrop,
+.motion-ghost.confirm-backdrop,
+.motion-ghost.palette-backdrop {
+  animation: g-fade-out var(--dur-fast) var(--ease-exit) forwards;
+}
+.motion-ghost .modal-frame,
+.motion-ghost .confirm-dialog,
+.motion-ghost .palette {
+  animation: g-pop-out var(--dur-fast) var(--ease-exit) forwards;
+}
+.motion-ghost.gmenu, .motion-ghost > .gmenu,
+.motion-ghost.wt-menu, .motion-ghost > .wt-menu,
+.motion-ghost.sb-ctx-menu, .motion-ghost > .sb-ctx-menu,
+.motion-ghost.bsw-pop, .motion-ghost > .bsw-pop {
+  animation: g-menu-out var(--dur-instant) var(--ease-exit) forwards;
+}
+
+/* ── Toasts ────────────────────────────────────────────────────────────── */
+.toast {
+  border-radius: var(--radius-lg);
+  box-shadow: var(--elev-2);
+  animation: g-toast-in var(--dur-slow) var(--ease-emphasized) backwards;
+}
+:root[data-toast-position^="top"] .toast { animation-name: g-toast-in-top; }
+.toast.leaving { animation: g-toast-out var(--dur-base) var(--ease-exit) forwards; pointer-events: none; }
+
+/* ── Buttons: press feedback and smooth state changes ──────────────────── */
+.btn, .btn-primary, .btn-secondary, .btn-danger, .toolbar-btn, .titlebar-btn, .icon-btn-sm,
+.diff-tool-btn, .sb-terminal-toggle, .repo-tab-new, .composer-commit-btn, .sidebar-add-btn {
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    color var(--dur-fast) var(--ease-standard),
+    opacity var(--dur-fast) var(--ease-standard),
+    transform var(--dur-instant) var(--ease-standard);
+}
+:is(.btn, .btn-primary, .btn-secondary, .toolbar-btn, .titlebar-btn, .icon-btn-sm,
+    .diff-tool-btn, .sb-terminal-toggle, .repo-tab-new, .composer-commit-btn):active:not(:disabled):not(.disabled) {
+  transform: scale(0.97);
+}
+
+/* ── Tabs, lists, navigation ───────────────────────────────────────────── */
+.repo-tab, .settings-nav-item, .file-row, .sb-row, .wt-row, .recent-repo-row,
+.conflict-file-row, .palette-option, .author-filter-row {
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+/* Settings: the newly shown page eases in. */
+.settings-content > .settings-section { animation: g-rise var(--dur-base) var(--ease-emphasized) backwards; }
+
+/* Graph rows are recycled by the virtualizer while scrolling: no transition on the row itself,
+   only the hover tint eases in (selection lands on the hovered row when clicked). */
+.gr-row:hover { transition: background-color var(--dur-instant) var(--ease-standard); }
+
+/* ── Skeleton loading ──────────────────────────────────────────────────── */
+.sk { background: var(--bg-2); border-radius: var(--radius-sm); }
+.sk::after {
+  background: linear-gradient(90deg, transparent, oklch(1 0 0 / 0.06), transparent);
+  animation: g-shimmer 1.4s var(--ease-standard) infinite;
+}
+:root[data-theme="light"] .sk::after { background: linear-gradient(90deg, transparent, oklch(1 0 0 / 0.65), transparent); }
+.gr-skeleton { position: absolute; inset: 0 0 auto 0; display: flex; flex-direction: column; pointer-events: none; }
+.gr-sk-row {
+  display: flex; align-items: center; gap: var(--space-lg);
+  height: var(--row-h); padding: 0 var(--space-xl);
+  border-bottom: 1px solid var(--border);
+}
+.gr-sk-row .sk-dot { width: 10px; height: 10px; border-radius: var(--radius-full); flex-shrink: 0; }
+.gr-sk-row .sk-line { height: 8px; border-radius: var(--radius-full); }
+.gr-sk-row .sk-meta { height: 8px; width: 72px; margin-left: auto; border-radius: var(--radius-full); flex-shrink: 0; }
+
+/* ── Checkboxes and radios ─────────────────────────────────────────────── */
+input[type="checkbox"],
+input[type="radio"] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+  width: var(--control-size);
+  height: var(--control-size);
+  margin: 0;
+  vertical-align: -2px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--control-bg);
+  color: var(--accent-fg);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard),
+    transform var(--dur-instant) var(--ease-standard);
+}
+input[type="radio"] { border-radius: var(--radius-full); }
+input[type="checkbox"]::before,
+input[type="radio"]::before {
+  content: "";
+  grid-area: 1 / 1;
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity var(--dur-fast) var(--ease-standard), transform var(--dur-base) var(--ease-emphasized);
+}
+input[type="checkbox"]::before {
+  width: 10px; height: 10px;
+  background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2 4.1 7.3 8 2.9' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2 5.2 4.1 7.3 8 2.9' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+input[type="checkbox"]:indeterminate::before {
+  -webkit-mask: none; mask: none;
+  width: 8px; height: 2px; border-radius: 1px;
+}
+input[type="radio"]::before {
+  width: 6px; height: 6px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+}
+input[type="checkbox"]:hover:not(:disabled),
+input[type="radio"]:hover:not(:disabled) {
+  border-color: var(--control-border-hover);
+  background-color: var(--control-bg-hover);
+}
+input[type="checkbox"]:checked,
+input[type="checkbox"]:indeterminate,
+input[type="radio"]:checked {
+  border-color: var(--accent);
+  background-color: var(--accent);
+}
+input[type="checkbox"]:checked:hover:not(:disabled),
+input[type="checkbox"]:indeterminate:hover:not(:disabled),
+input[type="radio"]:checked:hover:not(:disabled) {
+  border-color: var(--accent-2);
+  background-color: var(--accent-2);
+}
+input[type="checkbox"]:checked::before,
+input[type="checkbox"]:indeterminate::before,
+input[type="radio"]:checked::before {
+  opacity: 1;
+  transform: none;
+}
+input[type="checkbox"]:active:not(:disabled),
+input[type="radio"]:active:not(:disabled) { transform: scale(0.9); }
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+input[type="checkbox"]:disabled,
+input[type="radio"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+/* Native accent-color no longer applies: keep a single look everywhere. */
+.wt-check-spacer { width: var(--control-size); }
+
+/* ── Switches: on/off settings ─────────────────────────────────────────── */
+.settings-content .form-checkbox > input[type="checkbox"],
+.repo-settings .form-checkbox > input[type="checkbox"] {
+  width: 28px;
+  height: 16px;
+  padding: 1px;
+  place-content: center start;
+  border-color: transparent;
+  border-radius: var(--radius-full);
+  background: var(--switch-track);
+}
+.settings-content .form-checkbox > input[type="checkbox"]::before,
+.repo-settings .form-checkbox > input[type="checkbox"]::before {
+  -webkit-mask: none; mask: none;
+  width: 12px; height: 12px;
+  border-radius: var(--radius-full);
+  background: var(--switch-knob);
+  box-shadow: 0 1px 2px oklch(0 0 0 / 0.35);
+  opacity: 1;
+  transform: none;
+  transition: transform var(--dur-base) var(--ease-emphasized);
+}
+.settings-content .form-checkbox > input[type="checkbox"]:hover:not(:disabled),
+.repo-settings .form-checkbox > input[type="checkbox"]:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--switch-track-hover);
+}
+.settings-content .form-checkbox > input[type="checkbox"]:checked,
+.repo-settings .form-checkbox > input[type="checkbox"]:checked {
+  border-color: transparent;
+  background: var(--accent);
+}
+.settings-content .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
+.repo-settings .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) {
+  background: var(--accent-2);
+}
+.settings-content .form-checkbox > input[type="checkbox"]:checked::before,
+.repo-settings .form-checkbox > input[type="checkbox"]:checked::before { transform: translateX(12px); }
+.settings-content .form-checkbox > input[type="checkbox"]:active:not(:disabled),
+.repo-settings .form-checkbox > input[type="checkbox"]:active:not(:disabled) { transform: none; }
+.settings-content .form-checkbox,
+.repo-settings .form-checkbox { gap: 10px; line-height: var(--lh-normal); }
+
+/* ── App version in the status bar ─────────────────────────────────────── */
+.sb-version {
+  height: 18px; padding: 0 6px; margin-left: -8px;
+  border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--fg-4);
+  font: inherit; font-size: var(--fs-2xs); letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+}
+.sb-version:hover { background: var(--bg-3); color: var(--fg-2); }
+
+/* ── Brand mark on the welcome screen ──────────────────────────────────── */
+.welcome-mark { display: inline-flex; margin-bottom: var(--space-md); animation: g-rise var(--dur-slow) var(--ease-emphasized) backwards; }

@@ -5,6 +5,7 @@ import type { CommitScope } from '../stores/repoStore';
 import { shortcutHint } from '../shortcuts';
 import { Icon } from '../icons';
 import { matchInfo, jumpToMatch } from './graph/graphStore';
+import { AuthorFilter } from './graph/AuthorFilter';
 
 interface CommitFilterProps { count: number }
 
@@ -37,15 +38,16 @@ export function CommitFilter(props: CommitFilterProps) {
         <input
           class="filter-input"
           type="text"
-          placeholder="Search message, author, SHA or ref…"
+          placeholder="Search message, author, SHA, ref… (author: file: sha: message:)"
+          title="Searches the whole history. Terms: author:name, file:path, sha:prefix, message:text; quotes for spaces."
           value={commitFilter()}
           onInput={e => setCommitFilter(e.currentTarget.value)}
           onKeyDown={onKeyDown}
         />
         <Show when={matchInfo()}>
           {(m) => (
-            <span class="filter-matches" classList={{ none: m().count === 0 }} title="Enter: next match · Shift+Enter: previous">
-              {m().count === 0 ? 'No matches' : `${m().position || '–'} / ${m().count}`}
+            <span class="filter-matches" classList={{ none: m().count === 0 && !m().partial }} title={m().partial ? 'Still searching the history… Enter: next match · Shift+Enter: previous' : 'Enter: next match · Shift+Enter: previous'}>
+              {m().count === 0 ? (m().partial ? 'Searching…' : 'No matches') : `${m().position || '–'} / ${m().count}${m().partial ? '+' : ''}`}
             </span>
           )}
         </Show>
@@ -73,6 +75,8 @@ export function CommitFilter(props: CommitFilterProps) {
         </button>
       </div>
 
+      <AuthorFilter />
+
       <div class="filter-scope">
         {SCOPES.map(s => (
           <button
@@ -86,7 +90,7 @@ export function CommitFilter(props: CommitFilterProps) {
         ))}
       </div>
 
-      <span class="filter-count">{props.count} commits</span>
+      <span class="filter-count">{props.count} commit{props.count === 1 ? '' : 's'}</span>
     </div>
   );
 }

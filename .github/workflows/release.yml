@@ -89,10 +89,34 @@ jobs:
         with:
           workspaces: src-tauri
       - run: pnpm install --frozen-lockfile
+      # Signed updater packages and latest.json when tauri.conf.json carries the public key.
+      # Without the key the release goes out as before and installed apps get "a new version
+      # is available" notices. With the key but without the secret the job fails: installed
+      # signed builds would otherwise find no latest.json and never update.
+      - name: Updater artifacts
+        shell: bash
+        env:
+          HAS_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          pubkey=$(node -p "(require('./src-tauri/tauri.conf.json').plugins?.updater?.pubkey || '').trim()")
+          if [ -n "$pubkey" ] && [ "$HAS_SIGNING_KEY" != "true" ]; then
+            echo "::error::tauri.conf.json has an updater pubkey but the TAURI_SIGNING_PRIVATE_KEY secret is missing or empty"
+            exit 1
+          fi
+          if [ -n "$pubkey" ]; then
+            node -e "const fs=require('fs');const f='src-tauri/tauri.conf.json';const c=JSON.parse(fs.readFileSync(f,'utf8'));c.bundle.createUpdaterArtifacts=true;fs.writeFileSync(f,JSON.stringify(c,null,2)+'\n')"
+            echo "Updater artifacts enabled"
+          else
+            echo "::notice::No updater pubkey in tauri.conf.json: releasing without updater artifacts"
+          fi
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: v${{ needs.release.outputs.version }}
           releaseName: Gitsu v${{ needs.release.outputs.version }}
           args: ${{ matrix.args }}
+          # Uploads latest.json when the bundles have updater signatures (skipped otherwise).
+          includeUpdaterJson: true

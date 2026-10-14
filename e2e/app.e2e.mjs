@@ -44,7 +44,7 @@ before(async () => {
 // A failed scenario must not leave a dialog that blocks the next one.
 beforeEach(async () => {
   if (!page) return;
-  for (let i = 0; i < 3 && await page.locator('[role=dialog], [role=alertdialog]').count(); i++) {
+  for (let i = 0; i < 3 && await page.locator('[role=dialog], [role=alertdialog], .gmenu').count(); i++) {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(150);
   }
@@ -261,12 +261,14 @@ test('bisect finds the commit that introduced api.js', async () => {
   await dialogButton('Start bisect').click();
   await page.getByRole('button', { name: 'Good', exact: true }).waitFor({ timeout: 15_000 });
 
-  for (let step = 0; step < 10; step++) {
+  for (let step = 0; step < 20; step++) {
     const banner = page.getByRole('button', { name: 'Good', exact: true });
     if (!(await banner.isVisible().catch(() => false))) break;
     const bad = fs.existsSync(path.join(fx.demo, 'api.js'));
     const current = git(fx.demo, ['rev-parse', 'HEAD']);
-    await page.getByRole('button', { name: bad ? 'Bad' : 'Good', exact: true }).click();
+    // The banner is redrawn after each step: a click that misses it is retried on the next turn.
+    const clicked = await page.getByRole('button', { name: bad ? 'Bad' : 'Good', exact: true }).click({ timeout: 5_000 }).then(() => true, () => false);
+    if (!clicked) continue;
     await waitForGit(() => git(fx.demo, ['rev-parse', 'HEAD']) !== current, 'bisect moved', 10_000).catch(() => {});
   }
   await waitForGit(() => git(fx.demo, ['branch', '--show-current']) === 'main', 'original branch restored');
@@ -286,6 +288,239 @@ test('terminal runs git in the repository', async () => {
     assert.match(await page.locator('.xterm-rows').innerText(), /main/);
   });
   await toolbar('Terminal').click();
+});
+
+// ── Added flows: palette, drag and drop, merge tool, rebase, stash, remotes, file history ──
+
+const sidebarBranch = (name) => page.locator(`.sidebar-branch-row[title^="${name} ·"]`).first();
+const sidebarRemote = (name) => page.locator(`.sidebar-remote-row[title^="${name} "]`).first();
+const refresh = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+/** Commits a file on the current branch with the Git CLI. */
+function commitFile(file, content, message) {
+  fs.writeFileSync(path.join(fx.demo, file), content);
+  git(fx.demo, ['add', file]);
+  git(fx.demo, ['commit', '-qm', message]);
+}
+
+/** Leaves the fixture on main with a clean tree before a scenario sets up its own state. */
+function cleanMain() {
+  if (git(fx.demo, ['status', '--porcelain'])) git(fx.demo, ['stash', 'push', '-q', '-u', '-m', 'e2e cleanup']);
+  if (git(fx.demo, ['branch', '--show-current']) !== 'main') git(fx.demo, ['checkout', '-q', 'main']);
+}
+
+/** Pointer drag (the app's drag and drop is pointer based): press, move in steps, release. */
+async function dragTo(from, to) {
+  await from.scrollIntoViewIfNeeded();
+  await to.scrollIntoViewIfNeeded();
+  const a = await from.boundingBox();
+  const b = await to.boundingBox();
+  const ax = a.x + Math.min(a.width / 2, 60), ay = a.y + a.height / 2;
+  const bx = b.x + Math.min(b.width / 2, 60), by = b.y + b.height / 2;
+  await page.mouse.move(ax, ay);
+  await page.mouse.down();
+  for (let i = 1; i <= 8; i++) await page.mouse.move(ax + (bx - ax) * i / 8, ay + (by - ay) * i / 8);
+  await page.mouse.up();
+}
+
+/** The message cell of a graph row: grabbing the row at its left edge would drag its branch pill. */
+const graphMsg = (subject) => page.locator('.gr-row', { hasText: subject }).first().locator('.gr-msg');
+const dropItem = (name) => page.locator('.gmenu [role=menuitem]', { hasText: name }).first();
+
+test('command palette runs actions and pickers', async () => {
+  cleanMain();
+  await refresh();
+  await page.keyboard.press('Control+p');
+  const input = page.locator('[role=dialog] input').first();
+  await input.fill('checkout branch');
+  await page.keyboard.press('Enter');
+  await page.locator('[role=option]', { hasText: 'feature/login' }).first().waitFor();
+  await input.fill('feature/login');
+  await page.keyboard.press('Enter');
+  await waitForGit(() => git(fx.demo, ['branch', '--show-current']) === 'feature/login', 'checked out from the picker');
+
+  await page.keyboard.press('Control+p');
+  await page.locator('[role=dialog] input').first().fill('new branch');
+  await page.keyboard.press('Enter');
+  await modal().getByText('Branch name').waitFor();
+  await page.keyboard.press('Escape');
+  git(fx.demo, ['checkout', '-q', 'main']);
+});
+
+test('drag a branch onto the current branch merges it', async () => {
+  cleanMain();
+  git(fx.demo, ['checkout', '-qb', 'dnd/merge']);
+  commitFile('dnd-merge.txt', 'from the branch\n', 'feat: dnd merge source');
+  git(fx.demo, ['checkout', '-q', 'main']);
+  commitFile('dnd-main.txt', 'on main\n', 'feat: dnd main side');
+  await refresh();
+  await sidebarBranch('dnd/merge').waitFor();
+
+  await dragTo(sidebarBranch('dnd/merge'), sidebarBranch('main'));
+  await dropItem('Merge dnd/merge into main').click();
+  await dialogButton('Merge').click();
+  await waitForGit(() => git(fx.demo, ['log', '-1', '--format=%s']).includes('dnd/merge'), 'merge commit created');
+  assert.equal(git(fx.demo, ['rev-list', '--parents', '-n', '1', 'HEAD']).split(' ').length, 3);
+});
+
+test('drag the current branch onto another rebases it', async () => {
+  cleanMain();
+  git(fx.demo, ['checkout', '-qb', 'dnd/base']);
+  commitFile('dnd-base.txt', 'base\n', 'feat: dnd base');
+  git(fx.demo, ['checkout', '-q', 'main']);
+  git(fx.demo, ['checkout', '-qb', 'dnd/topic']);
+  commitFile('dnd-topic.txt', 'topic\n', 'feat: dnd topic');
+  await refresh();
+  await sidebarBranch('dnd/base').waitFor();
+
+  await dragTo(sidebarBranch('dnd/topic'), sidebarBranch('dnd/base'));
+  await dropItem('Rebase dnd/topic onto dnd/base').click();
+  await dialogButton('Rebase').click();
+  await waitForGit(() => {
+    try { git(fx.demo, ['merge-base', '--is-ancestor', 'dnd/base', 'dnd/topic']); return true; } catch { return false; }
+  }, 'dnd/topic rebased onto dnd/base');
+  assert.equal(git(fx.demo, ['log', '-1', '--format=%s', 'dnd/topic']), 'feat: dnd topic');
+  git(fx.demo, ['checkout', '-q', 'main']);
+});
+
+test('drag a local branch onto its remote branch pushes it', async () => {
+  cleanMain();
+  git(fx.demo, ['checkout', '-qb', 'dnd/push']);
+  commitFile('dnd-push.txt', 'one\n', 'feat: dnd push one');
+  git(fx.demo, ['push', '-q', '-u', 'origin', 'dnd/push']);
+  commitFile('dnd-push.txt', 'one\ntwo\n', 'feat: dnd push two');
+  git(fx.demo, ['checkout', '-q', 'main']);
+  await refresh();
+  await sidebarRemote('origin/dnd/push').waitFor();
+
+  await dragTo(sidebarBranch('dnd/push'), sidebarRemote('origin/dnd/push'));
+  await dropItem('Push dnd/push to origin/dnd/push').click();
+  await waitForGit(() => git(fx.origin, ['rev-parse', 'dnd/push']) === git(fx.demo, ['rev-parse', 'dnd/push']), 'remote branch updated');
+});
+
+test('drag a commit onto the HEAD row cherry-picks it', async () => {
+  cleanMain();
+  git(fx.demo, ['checkout', '-qb', 'dnd/pick']);
+  commitFile('dnd-pick.txt', 'picked\n', 'feat: dnd pick me');
+  git(fx.demo, ['checkout', '-q', 'main']);
+  await refresh();
+  await page.locator('.gr-row', { hasText: 'dnd pick me' }).first().waitFor();
+
+  await dragTo(graphMsg('dnd pick me'), page.locator('.gr-row.head .gr-msg').first());
+  await dropItem('Cherry-pick').click();
+  await waitForGit(() => git(fx.demo, ['log', '-1', '--format=%s']) === 'feat: dnd pick me', 'commit cherry-picked onto main');
+  assert.ok(fs.existsSync(path.join(fx.demo, 'dnd-pick.txt')));
+});
+
+test('dropping a commit on another commit opens no menu', async () => {
+  cleanMain();
+  git(fx.demo, ['checkout', '-qb', 'dnd/none']);
+  commitFile('dnd-none.txt', '1\n', 'feat: dnd none first');
+  commitFile('dnd-none.txt', '1\n2\n', 'feat: dnd none second');
+  git(fx.demo, ['checkout', '-q', 'main']);
+  await refresh();
+  await graphMsg('dnd none second').waitFor();
+  const head = git(fx.demo, ['rev-parse', 'HEAD']);
+  await dragTo(graphMsg('dnd none second'), graphMsg('dnd none first'));
+  await page.waitForTimeout(500);
+  assert.equal(await page.locator('.gmenu').count(), 0, 'no drop menu');
+  assert.equal(await page.locator('.dnd-ghost').count(), 0, 'no drag chip left behind');
+  assert.equal(await page.evaluate(() => document.body.classList.contains('dnd-dragging')), false);
+  assert.equal(git(fx.demo, ['rev-parse', 'HEAD']), head);
+});
+
+test('merge conflict resolved in the built-in merge tool', async () => {
+  cleanMain();
+  git(fx.demo, ['checkout', '-qb', 'mt/theirs']);
+  commitFile('mt.txt', 'shared\ntheirs line\n', 'feat: merge tool theirs');
+  git(fx.demo, ['checkout', '-q', 'main']);
+  commitFile('mt.txt', 'shared\nours line\n', 'feat: merge tool ours');
+  await refresh();
+
+  await toolbar('Merge').click();
+  await modal().locator('select').selectOption('mt/theirs');
+  await modal().getByRole('button', { name: 'Merge', exact: true }).click();
+  await page.getByRole('button', { name: 'A then B', exact: true }).waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'A then B', exact: true }).click();
+  await page.getByRole('button', { name: 'Save and mark resolved' }).click();
+  await waitForGit(() => git(fx.demo, ['diff', '--cached', '--name-only']).includes('mt.txt') && !git(fx.demo, ['diff', '--name-only', '--diff-filter=U']), 'mt.txt resolved and staged');
+  await page.getByRole('button', { name: /Commit merge/ }).click();
+  await waitForGit(() => !fs.existsSync(path.join(fx.demo, '.git', 'MERGE_HEAD')), 'merge committed');
+  assert.equal(fs.readFileSync(path.join(fx.demo, 'mt.txt'), 'utf8').replace(/\r\n/g, '\n'), 'shared\nours line\ntheirs line\n');
+});
+
+test('interactive rebase reorders by drag, stops on edit and continues', async () => {
+  cleanMain();
+  git(fx.demo, ['checkout', '-qb', 'irb']);
+  for (const n of [1, 2, 3]) commitFile(`irb${n}.txt`, `${n}\n`, `feat: irb step ${n}`);
+  await refresh();
+
+  await toolbar('Interactive rebase').click();
+  await modal().locator('select').first().selectOption('main');
+  await modal().getByRole('button', { name: /Next/ }).click();
+  const planRow = (t) => modal().locator('div[style*="grid-template-columns"]', { hasText: t }).first();
+  await planRow('irb step 3').waitFor();
+  // Drag step 3 by its handle above step 1.
+  await dragTo(planRow('irb step 3').locator('> div').first(), planRow('irb step 1'));
+  await planRow('irb step 2').locator('select').selectOption('edit');
+  await modal().getByRole('button', { name: /Preview/ }).click();
+  await modal().getByRole('button', { name: /Apply rebase/ }).click();
+
+  await waitForGit(() => fs.existsSync(path.join(fx.demo, '.git', 'rebase-merge')), 'rebase stopped to edit');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await waitForGit(() => !fs.existsSync(path.join(fx.demo, '.git', 'rebase-merge')), 'rebase finished');
+  assert.equal(git(fx.demo, ['branch', '--show-current']), 'irb');
+  assert.deepEqual(git(fx.demo, ['log', '--format=%s', '-3']).split('\n'), ['feat: irb step 2', 'feat: irb step 1', 'feat: irb step 3']);
+  git(fx.demo, ['checkout', '-q', 'main']);
+});
+
+test('stash only the selected files', async () => {
+  cleanMain();
+  fs.appendFileSync(path.join(fx.demo, 'app.js'), 'stash this\n');
+  fs.appendFileSync(path.join(fx.demo, 'README.md'), 'keep this\n');
+  await refresh();
+  await page.locator('.file-row', { hasText: 'README.md' }).first().waitFor();
+
+  await toolbar('Stash').click();
+  await modal().locator('input').first().fill('partial stash');
+  await modal().locator('label', { hasText: 'Only the selected files' }).locator('input').check();
+  await modal().locator('label.restore-files-row', { hasText: 'app.js' }).locator('input').check();
+  await dialogButton('Stash').click();
+  await waitForGit(() => git(fx.demo, ['stash', 'list']).includes('partial stash'), 'partial stash created');
+  assert.equal(git(fx.demo, ['stash', 'show', '--name-only', 'stash@{0}']), 'app.js');
+  assert.equal(git(fx.demo, ['status', '--porcelain']), 'M README.md');
+  git(fx.demo, ['checkout', '--', 'README.md']);
+});
+
+test('add a remote and push a branch to it', async () => {
+  cleanMain();
+  const second = path.join(path.dirname(fx.origin), 'second.git');
+  git(path.dirname(fx.origin), ['init', '-q', '--bare', 'second.git']);
+  await refresh();
+
+  await page.getByRole('button', { name: 'Add remote', exact: true }).click();
+  await modal().locator('#remote-name').fill('second');
+  await modal().locator('#remote-url').fill(second.split(path.sep).join('/'));
+  await dialogButton('Add remote').click();
+  await waitForGit(() => git(fx.demo, ['remote']).split('\n').includes('second'), 'remote added');
+
+  await sidebarBranch('main').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Push to…' }).click();
+  await modal().locator('#push-remote').selectOption('second');
+  await dialogButton('Push').click();
+  await waitForGit(() => git(second, ['rev-parse', 'main']) === git(fx.demo, ['rev-parse', 'main']), 'main pushed to second', 30_000);
+});
+
+test('file history lists the commits that changed a file', async () => {
+  await page.keyboard.press('Control+Shift+h');
+  await page.locator('[role=dialog] input').first().fill('app.js');
+  await page.locator('[role=option]', { hasText: 'app.js' }).first().waitFor();
+  await page.keyboard.press('Enter');
+  const list = page.locator('.fv-history-list');
+  await list.locator('.fv-commit', { hasText: 'add app' }).waitFor({ timeout: 15_000 });
+  const subjects = await list.locator('.fv-commit-msg').allInnerTexts();
+  for (const s of ['feat: add app', 'fix: app crash', 'feat: app v3']) assert.ok(subjects.includes(s), `${s} listed (got ${subjects.join(', ')})`);
+  await page.keyboard.press('Escape');
 });
 
 test('no uncaught errors in the page', () => {

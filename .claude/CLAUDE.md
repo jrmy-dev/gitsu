@@ -1,11 +1,11 @@
 # Gitsu — Claude Code Configuration
 
 ## Project Overview
-Gitsu is a blazing-fast, AI-augmented Git client built with Tauri (Rust) + SolidJS. Aims for GitKraken parity with zero subscription.
+Gitsu is a fast, full-featured desktop Git client with optional AI assistance, built with Tauri (Rust) + SolidJS. Free and open source, with no account and no subscription.
 
 **Key Tech Stack:**
 - Backend: Rust + git2-rs + Tauri
-- Frontend: SolidJS + TailwindCSS + Design Tokens
+- Frontend: SolidJS + plain CSS with design tokens (`src/styles/tokens.css`)
 - Testing: Vitest (frontend), cargo test (backend)
 
 **Repository**: github.com/jrmy-dev/gitsu  
@@ -144,22 +144,26 @@ Features are organized by "Pilier" (pillar) for major milestones:
 ### File Organization
 
 **Frontend:**
-- `src/components/` — React components (Graph.tsx, Diff.tsx, etc.)
-- `src/store/` — Global state (repoStore.ts, appState.ts)
-- `src/assets/` — Icons and static assets
-- `src/tokens.css` — Design tokens for theming
+- `src/components/` — SolidJS components (`Graph.tsx`, `Diff.tsx`, `Staging.tsx`, …; subfolders `graph/`, `fileview/`, `mergetool/`, `modals/`, `hosting/`, `repoTools/`, `ai/`)
+- `src/actions/` — Action registry (command palette + key bindings) and the action groups
+- `src/stores/` — Global state (`repoStore.ts`, `appStore.ts`, `tabStore.ts`, …)
+- `src/utils/` — Pure helpers (diff parsing, drop plans, Git config, …), most of them unit-tested
+- `src/styles/` — CSS per area; `src/styles/tokens.css` holds the design tokens
 
 **Backend:**
 - `src-tauri/src/` — Rust source code
-  - `main.rs` — Tauri setup
-  - `git/` — Git operations (ops.rs, diff.rs)
-  - `rebase.rs` — Interactive rebase engine
-  - `settings.rs` — Settings persistence
+  - `main.rs` — Tauri setup and command registration
+  - `commands/` — Tauri command handlers (thin wrappers over the modules below)
+  - `git/` — Git operations (`engine.rs`, `rebase.rs`, `auth.rs`, `conflicts.rs`, …)
+  - `providers/` — GitHub / GitLab / Bitbucket APIs
+  - `ai/`, `agents/`, `terminal/`, `tools/`, `workspace/` — AI features, agent sessions, integrated terminal, external tools, workspaces
+  - `settings.rs`, `settings_manager.rs` — Settings persistence
   - `error.rs` — Error handling
 
 **Tests:**
-- `src-tauri/src/tests/` — Rust tests
-- `src/__tests__/` — Vitest tests (when added)
+- Rust tests live next to the code in `#[cfg(test)]` modules (`cargo test`)
+- `src/__tests__/` — Vitest tests
+- `e2e/` — End-to-end suite driving the real app (`pnpm e2e`, Windows)
 
 ---
 
@@ -237,7 +241,6 @@ Don't use code feature flags. Instead:
 
 ## Links & Resources
 
-- **MVP Spec (archived, outdated)**: ./docs/archive/gitsu-mvp.md
 - **Architecture**: ./docs/ARCHITECTURE.md
 - **Development Guide**: ./docs/DEVELOPMENT.md
 - **User Guide**: ./docs/USER_GUIDE.md

@@ -1,17 +1,28 @@
-import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { setupDialogFocus } from '../utils/a11y';
 import { invoke } from '@tauri-apps/api/core';
-import { setPrPanelOpen, openModal, appSettings } from '../stores/appStore';
-import { getActiveRepo } from '../stores/repoStore';
-import type { BranchInfo, PR } from '../types';
-import { parseRemoteUrl } from '../utils/shellUtils';
+import { prDraft, setPrDraft, setPrPanelOpen, openModal } from '../stores/appStore';
+import type { PR } from '../types';
+import { accountArgs } from '../utils/shellUtils';
+import { currentLogin, findHostedRemote } from '../stores/hostingStore';
+import { filterPrs, type PrScope, type PrStateFilter } from '../utils/hosting';
 import type { RemoteRepoRef } from '../utils/shellUtils';
 import { errorMessage } from '../utils/errorHandler';
 import { openExternal } from '../utils/external';
-import { showToast } from './Toast';
 import { Icon } from '../icons';
+import { formatDate } from '../utils/dateFormat';
+import { openPullRequest } from '../hosting/pullRequests';
+import { openIssues } from '../hosting/issues';
+import { PullRequestCreateForm } from './hosting/PullRequestCreateForm';
 
 interface PRPanelProps { repoId: string | null }
+
+const SCOPES: { id: PrScope; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'mine', label: 'Mine' },
+  { id: 'review', label: 'Review requested' },
+  { id: 'assigned', label: 'Assigned' },
+];
 
 const PROVIDER_LABEL: Record<RemoteRepoRef['provider'], string> = {
   github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket',
@@ -23,27 +34,19 @@ export type PRLoadResult =
   | { kind: 'unauth'; remote: RemoteRepoRef }
   | { kind: 'error'; remote: RemoteRepoRef; message: string };
 
-/** Finds the hosted remote (origin first) of a repo. */
-export async function findHostedRemote(repoId: string): Promise<RemoteRepoRef | null> {
-  const remotes = await invoke<[string, string][]>('cmd_list_remotes', { repoId }).catch(() => []);
-  const ordered = [...remotes].sort(([a], [b]) => (a === 'origin' ? -1 : b === 'origin' ? 1 : 0));
-  for (const [, url] of ordered) {
-    const parsed = parseRemoteUrl(url);
-    if (parsed) return parsed;
-  }
-  return null;
-}
+export { findHostedRemote } from '../stores/hostingStore';
 
-export async function loadPullRequests(repoId: string): Promise<PRLoadResult> {
+export async function loadPullRequests(repoId: string, state: PrStateFilter = 'open'): Promise<PRLoadResult> {
   const remote = await findHostedRemote(repoId);
   if (!remote) return { kind: 'no-remote' };
-  const authed = await invoke<boolean>('cmd_is_provider_authenticated', { provider: remote.provider }).catch(() => false);
+  const authed = await invoke<boolean>('cmd_is_provider_authenticated', accountArgs(remote)).catch(() => false);
   if (!authed) return { kind: 'unauth', remote };
   try {
     const prs = await invoke<PR[]>('cmd_list_prs', {
-      provider: remote.provider,
+      ...accountArgs(remote),
       repoOwner: remote.owner,
       repoName: remote.name,
+      state,
     });
     return { kind: 'ok', prs, remote };
   } catch (e) {
@@ -51,154 +54,39 @@ export async function loadPullRequests(repoId: string): Promise<PRLoadResult> {
   }
 }
 
-/**
- * The repository's default branch: what origin/HEAD points to, else the configured default
- * branch, else main/master when they exist.
- */
-export function defaultBaseBranch(branches: BranchInfo[], configured: string): string {
-  const remoteHead = branches.find(b => !b.is_local && b.name === 'origin/HEAD');
-  if (remoteHead) {
-    const twin = branches.find(b => !b.is_local && b.name.startsWith('origin/') && b.name !== 'origin/HEAD' && b.target_sha === remoteHead.target_sha
-      && (b.name === `origin/${configured}` || b.name === 'origin/main' || b.name === 'origin/master'))
-      ?? branches.find(b => !b.is_local && b.name.startsWith('origin/') && b.name !== 'origin/HEAD' && b.target_sha === remoteHead.target_sha);
-    if (twin) return twin.name.slice('origin/'.length);
-  }
-  const names = new Set(branches.map(b => (b.is_local ? b.name : b.name.replace(/^[^/]+\//, ''))));
-  if (configured && names.has(configured)) return configured;
-  if (names.has('main')) return 'main';
-  if (names.has('master')) return 'master';
-  return configured || 'main';
-}
+export { defaultBaseBranch } from '../utils/hosting';
 
-function relativeDate(secs: number): string {
-  if (!secs) return '';
-  const diff = Math.max(0, Date.now() / 1000 - secs);
-  if (diff < 3600) return `${Math.max(1, Math.floor(diff / 60))}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return `${Math.floor(diff / 86400)}d ago`;
-}
-
-function CreatePRForm(props: { remote: RemoteRepoRef; onCreated: () => void; onCancel: () => void }) {
-  const repo = getActiveRepo();
-  const [title, setTitle] = createSignal('');
-  const [description, setDescription] = createSignal('');
-  const [head, setHead] = createSignal(repo?.branch ?? '');
-  const [base, setBase] = createSignal(appSettings().default_branch || 'main');
-  const [baseTouched, setBaseTouched] = createSignal(false);
-  const [busy, setBusy] = createSignal(false);
-  const [generating, setGenerating] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
-
-  const [branches] = createResource(
-    () => repo?.id,
-    (repoId) => invoke<BranchInfo[]>('cmd_list_branches', { repoId }).catch(() => [] as BranchInfo[]),
-  );
-  createEffect(() => {
-    const list = branches();
-    if (list && !baseTouched()) setBase(defaultBaseBranch(list, appSettings().default_branch));
-  });
-
-  /** Tip of a branch name as typed (local first, then origin/<name>). */
-  const tipOf = (name: string) => {
-    const list = branches() ?? [];
-    return list.find(b => b.is_local && b.name === name)?.target_sha
-      ?? list.find(b => !b.is_local && b.name === `origin/${name}`)?.target_sha
-      ?? list.find(b => b.name === name)?.target_sha
-      ?? null;
-  };
-
-  const generate = async () => {
-    if (!repo || generating()) return;
-    const headSha = tipOf(head().trim());
-    const baseSha = tipOf(base().trim());
-    if (!headSha || !baseSha) { setError('Unknown head or base branch'); return; }
-    setGenerating(true);
-    setError(null);
-    try {
-      const text = await invoke<string>('cmd_generate_pr_summary', { repoId: repo.id, baseSha, headSha });
-      const trimmed = text.trim();
-      // A first "# Title" line fills an empty title; the rest is the description.
-      const m = /^#+\s*(.+)\n+([\s\S]*)$/.exec(trimmed);
-      if (m && !title().trim()) { setTitle(m[1].trim()); setDescription(m[2].trim()); }
-      else setDescription(trimmed);
-    } catch (e) {
-      setError(errorMessage(e, 'Could not generate a description'));
-    } finally {
-      setGenerating(false);
-    }
-  };
-
-  const submit = async () => {
-    if (!title().trim() || !head().trim() || !base().trim() || busy()) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const pr = await invoke<PR>('cmd_create_pr', {
-        provider: props.remote.provider,
-        repoOwner: props.remote.owner,
-        repoName: props.remote.name,
-        title: title().trim(),
-        description: description().trim() || null,
-        head: head().trim(),
-        base: base().trim(),
-      });
-      showToast(`Created pull request #${pr.number}`, 'success', pr.title);
-      props.onCreated();
-    } catch (e) {
-      setError(errorMessage(e, 'Could not create pull request'));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div class="pr-create modal-form">
-      <label class="form-label">Title</label>
-      <input class="form-input" autofocus value={title()} onInput={e => setTitle(e.currentTarget.value)} placeholder="Short summary of the change" />
-      <div class="pr-create-branches">
-        <div style="flex:1">
-          <label class="form-label">From (head)</label>
-          <input class="form-input mono" value={head()} onInput={e => setHead(e.currentTarget.value)} />
-        </div>
-        <span class="pr-create-arrow">→</span>
-        <div style="flex:1">
-          <label class="form-label">Into (base)</label>
-          <input class="form-input mono" value={base()} onInput={e => { setBaseTouched(true); setBase(e.currentTarget.value); }} />
-        </div>
-      </div>
-      <div class="pr-create-desc-label">
-        <label class="form-label">Description</label>
-        <button class="btn-secondary pr-generate-btn" onClick={generate} disabled={generating() || busy()} title="Summarize the commits between base and head with AI">
-          {generating() ? 'Generating…' : 'Generate description'}
-        </button>
-      </div>
-      <textarea class="form-input" rows={5} value={description()} onInput={e => setDescription(e.currentTarget.value)} placeholder="Optional" />
-      <Show when={error()}><div class="repo-picker-error" role="alert"><span>{error()}</span></div></Show>
-      <div class="pr-create-actions">
-        <button class="btn-secondary" onClick={props.onCancel} disabled={busy()}>Cancel</button>
-        <button class="btn-primary" onClick={submit} disabled={busy() || !title().trim() || !head().trim() || !base().trim()}>
-          {busy() ? 'Creating…' : 'Create pull request'}
-        </button>
-      </div>
-      <div class="repo-picker-hint">Push {head() || 'the branch'} first so {PROVIDER_LABEL[props.remote.provider]} can find it.</div>
-    </div>
-  );
-}
 
 export function PRPanel(props: PRPanelProps) {
-  const [creating, setCreating] = createSignal(false);
-  const [result, { refetch }] = createResource<PRLoadResult, string>(
-    () => props.repoId ?? undefined,
-    (repoId) => loadPullRequests(repoId),
+  // A branch dropped on another one opens the panel straight on the new pull request form.
+  const draft = prDraft();
+  setPrDraft(null);
+  const [creating, setCreating] = createSignal(!!draft);
+  const [stateFilter, setStateFilter] = createSignal<PrStateFilter>('open');
+  const [scope, setScope] = createSignal<PrScope>('all');
+  const [query, setQuery] = createSignal('');
+  const [result, { refetch }] = createResource(
+    () => (props.repoId ? { repoId: props.repoId, state: stateFilter() } : undefined),
+    ({ repoId, state }) => loadPullRequests(repoId, state),
+  );
+  const [me] = createResource(
+    () => { const r = result(); return r && r.kind === 'ok' ? r.remote : undefined; },
+    (r) => currentLogin(r),
   );
 
-  const prs = () => {
+  const allPrs = () => {
     const r = result();
     return r?.kind === 'ok' ? r.prs : [];
   };
+  const prs = () => filterPrs(allPrs(), { scope: scope(), query: query(), me: me() ?? null });
   const remote = () => {
     const r = result();
     return r && r.kind !== 'no-remote' ? r.remote : null;
+  };
+
+  const openPr = (number: number) => {
+    const r = remote();
+    if (r && props.repoId) openPullRequest({ repoId: props.repoId, remote: r, number });
   };
 
   // Focus moves into the panel and returns to the toolbar button on close.
@@ -218,14 +106,39 @@ export function PRPanel(props: PRPanelProps) {
           <Show when={result()?.kind === 'ok' && !creating()}>
             <button class="btn-secondary pr-header-btn" onClick={() => setCreating(true)}>New</button>
           </Show>
+          <Show when={result()?.kind === 'ok'}>
+            <button class="btn-secondary pr-header-btn" onClick={() => void openIssues()} title="Issues of this repository">Issues</button>
+          </Show>
+          <button class="btn-secondary pr-header-btn" onClick={() => { setPrPanelOpen(false); openModal('launchpad'); }} title="Your pull requests and issues across connected accounts">Launchpad</button>
           <button class="pr-icon-btn" title="Refresh" aria-label="Refresh" onClick={() => refetch()} disabled={result.loading}>↻</button>
           <button class="modal-close-btn" aria-label="Close" onClick={() => setPrPanelOpen(false)}>×</button>
         </div>
         <div class="pr-body">
+          <Show when={result()?.kind === 'ok' && !creating()}>
+            <div class="hx-filters">
+              <input class="form-input" placeholder="Search title, branch, author, #number…" value={query()} onInput={e => setQuery(e.currentTarget.value)} aria-label="Search pull requests" />
+              <select class="form-input" value={stateFilter()} onChange={e => setStateFilter(e.currentTarget.value as PrStateFilter)} aria-label="State">
+                <option value="open">Open</option>
+                <option value="merged">Merged</option>
+                <option value="closed">Closed</option>
+                <option value="all">All</option>
+              </select>
+              <div class="hx-segment" role="group" aria-label="Show">
+                <For each={SCOPES}>
+                  {(s) => (
+                    <button classList={{ active: scope() === s.id }} aria-pressed={scope() === s.id} disabled={s.id !== 'all' && !me()}
+                      title={s.id !== 'all' && !me() ? 'Needs the connected account' : undefined} onClick={() => setScope(s.id)}>{s.label}</button>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
           <Show when={creating() && remote()}>
             {(r) => (
-              <CreatePRForm
+              <PullRequestCreateForm
                 remote={r()}
+                initialHead={draft?.head}
+                initialBase={draft?.base}
                 onCancel={() => setCreating(false)}
                 onCreated={() => { setCreating(false); refetch(); }}
               />
@@ -241,9 +154,9 @@ export function PRPanel(props: PRPanelProps) {
                   class="pr-row"
                   role="button"
                   tabIndex={0}
-                  title={`Open #${pr.number} in browser`}
-                  onClick={() => openExternal(pr.url)}
-                  onKeyDown={e => { if (e.key === 'Enter') openExternal(pr.url); }}
+                  title={`Open #${pr.number}`}
+                  onClick={() => openPr(pr.number)}
+                  onKeyDown={e => { if (e.key === 'Enter') openPr(pr.number); }}
                 >
                   <span class={`pr-state-dot pr-state-${pr.state.toLowerCase()}`} />
                   <div class="pr-row-body">
@@ -255,9 +168,12 @@ export function PRPanel(props: PRPanelProps) {
                       <code>{pr.head_branch}</code>
                       <span>→</span>
                       <code>{pr.base_branch}</code>
-                      <span class="pr-row-author">· {pr.author} · {relativeDate(pr.updated_at || pr.created_at)}</span>
+                      <span class="pr-row-author">· {pr.author} · {formatDate(pr.updated_at || pr.created_at)}</span>
                     </div>
                   </div>
+                  <button class="pr-icon-btn" title="Open in browser" aria-label={`Open #${pr.number} in browser`}
+                    onClick={e => { e.stopPropagation(); void openExternal(pr.url); }}
+                    onKeyDown={e => e.stopPropagation()}>↗</button>
                 </div>
               )}
             </For>
@@ -288,7 +204,7 @@ export function PRPanel(props: PRPanelProps) {
             {(r) => <p class="staging-empty-hint pr-error">{(r() as { message: string }).message}</p>}
           </Show>
           <Show when={result()?.kind === 'ok' && prs().length === 0 && !creating()}>
-            <p class="staging-empty-hint">No open pull requests.</p>
+            <p class="staging-empty-hint">{allPrs().length === 0 && stateFilter() === 'open' ? 'No open pull requests.' : 'No pull requests match.'}</p>
           </Show>
         </div>
       </div>

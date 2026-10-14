@@ -1,0 +1,154 @@
+import { createResource, createSignal, For, Show, type JSX } from 'solid-js';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
+import { ModalFrame } from './ModalFrame';
+import { appSettings, closeModal, openModal, type PullMode } from '../../stores/appStore';
+import { openRepos } from '../../stores/repoStore';
+import { DEFAULT_REPO_SETTINGS, loadRepoSettings, saveRepoSettings, type RepoSettings } from '../../stores/repoSettings';
+import { PULL_MODE_LABELS } from '../../gitActions';
+import { validateRefName } from '../../utils/refNames';
+import { toastError } from '../../utils/errorHandler';
+import { showToast } from '../Toast';
+
+const onOff = (v: boolean) => (v ? 'on' : 'off');
+
+/** Follow the global setting (`null`), or force on / off for this repository. */
+function TriState(props: { label: string; value: boolean | null; fallback: boolean; fallbackLabel?: string; onChange: (v: boolean | null) => void }): JSX.Element {
+  return (
+    <label class="repo-setting-row">
+      <span>{props.label}</span>
+      <select
+        class="form-input"
+        style="width:200px"
+        value={props.value === null ? 'default' : onOff(props.value)}
+        onChange={e => { const v = e.currentTarget.value; props.onChange(v === 'default' ? null : v === 'on'); }}
+      >
+        <option value="default" selected={props.value === null}>{`${props.fallbackLabel ?? 'Global setting'} (${onOff(props.fallback)})`}</option>
+        <option value="on" selected={props.value === true}>On</option>
+        <option value="off" selected={props.value === false}>Off</option>
+      </select>
+    </label>
+  );
+}
+
+/** Repository settings: overrides of the global settings for one repository (repository value > global > default). */
+export function RepoSettingsDialog(props: { repoId: string }) {
+  const repo = () => openRepos().find(r => r.id === props.repoId);
+  const [draft, setDraft] = createSignal<RepoSettings>(DEFAULT_REPO_SETTINGS);
+  const [targetsText, setTargetsText] = createSignal('');
+  const [busy, setBusy] = createSignal(false);
+  const [loaded] = createResource(() => props.repoId, async (id) => {
+    const s = await loadRepoSettings(id).catch((e) => { toastError(e, 'Could not read the repository settings'); return DEFAULT_REPO_SETTINGS; });
+    setDraft(s);
+    setTargetsText(s.conflict_targets.join(', '));
+    return s;
+  });
+  const patch = (p: Partial<RepoSettings>) => setDraft(d => ({ ...d, ...p }));
+  const g = appSettings;
+
+  const targets = () => targetsText().split(/[,\s]+/).map(t => t.trim()).filter(Boolean);
+  const targetsError = () => targets().map(t => validateRefName(t, 'branch')).find(Boolean) ?? null;
+
+  async function browseTemplate() {
+    try {
+      const picked = await openDialog({ multiple: false, directory: false, defaultPath: repo()?.path, title: 'Commit template' });
+      if (typeof picked === 'string') patch({ commit_template: picked });
+    } catch (e) {
+      toastError(e, 'Could not open the file picker');
+    }
+  }
+
+  async function save() {
+    if (busy() || targetsError()) return;
+    setBusy(true);
+    try {
+      await saveRepoSettings(props.repoId, { ...draft(), conflict_targets: targets() });
+      showToast('Repository settings saved', 'success', repo()?.name);
+      closeModal();
+    } catch (e) {
+      toastError(e, 'Could not save the repository settings');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ModalFrame
+      title="Repository settings"
+      subtitle={repo()?.name}
+      width={560}
+      busy={busy()}
+      onSubmit={save}
+      footer={
+        <>
+          <button class="btn-secondary" style="margin-right:auto" disabled={busy()} onClick={() => { setDraft(DEFAULT_REPO_SETTINGS); setTargetsText(''); }}>Use global settings</button>
+          <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
+          <button class="btn-primary" disabled={busy() || loaded.loading || !!targetsError()} onClick={save}>Save</button>
+        </>
+      }
+    >
+      <div class="modal-form repo-settings">
+        <p class="modal-hint">
+          These values apply to this repository only and win over Settings; "Global setting" follows Settings. They are kept by Gitsu, not in the repository.
+        </p>
+
+        <h3 class="settings-section-title">Commit</h3>
+        <TriState label="Skip hooks by default" value={draft().skip_hooks} fallback={g().skip_hooks_by_default} onChange={v => patch({ skip_hooks: v })} />
+        <label class="form-label" for="repo-template">Commit template</label>
+        <div class="lc-row">
+          <input
+            id="repo-template"
+            class="form-input mono"
+            placeholder="commit.template from Git config"
+            value={draft().commit_template ?? ''}
+            onInput={e => patch({ commit_template: e.currentTarget.value || null })}
+          />
+          <button class="btn-secondary" type="button" onClick={browseTemplate}>Browse…</button>
+        </div>
+        <p class="settings-hint">Absolute, <code>~/…</code> or relative to the working tree. Replaces <code>commit.template</code> for this repository; empty follows it.</p>
+        <TriState label="Sign commits" value={draft().sign_commits} fallback={g().gpg_sign_commits} onChange={v => patch({ sign_commits: v })} />
+        <TriState label="Sign annotated tags" value={draft().sign_tags} fallback={g().gpg_sign_tags} onChange={v => patch({ sign_tags: v })} />
+        <p class="settings-hint">
+          Keys and signing format:{' '}
+          <button class="link-btn" type="button" onClick={() => openModal('settings', 'signing')}>Settings › Signing</button>.
+        </p>
+
+        <h3 class="settings-section-title">Pull</h3>
+        <label class="repo-setting-row">
+          <span>Default pull mode</span>
+          <select
+            class="form-input"
+            style="width:200px"
+            value={draft().pull_mode ?? 'default'}
+            onChange={e => { const v = e.currentTarget.value; patch({ pull_mode: v === 'default' ? null : v as PullMode }); }}
+          >
+            <option value="default" selected={draft().pull_mode === null}>{`Global setting (${PULL_MODE_LABELS[g().pull_mode]})`}</option>
+            <For each={['ff-only', 'merge', 'rebase'] as PullMode[]}>{(m) => <option value={m} selected={draft().pull_mode === m}>{PULL_MODE_LABELS[m]}</option>}</For>
+          </select>
+        </label>
+        <TriState label="Download Git LFS objects after a pull" value={draft().lfs_auto_pull} fallback={true} fallbackLabel="Default" onChange={v => patch({ lfs_auto_pull: v })} />
+        <TriState label="Update submodules after a checkout or pull" value={draft().auto_update_submodules} fallback={g().submodule_auto_update} onChange={v => patch({ auto_update_submodules: v })} />
+        <TriState label="Fetch submodules when fetching" value={draft().fetch_submodules} fallback={g().submodule_fetch_recursive} onChange={v => patch({ fetch_submodules: v })} />
+        <p class="settings-hint">Only initialized submodules are updated or fetched; a failure is reported as a warning.</p>
+
+        <h3 class="settings-section-title">Conflict prediction</h3>
+        <label class="form-label" for="repo-targets">Target branches</label>
+        <input
+          id="repo-targets"
+          class="form-input mono"
+          placeholder={g().conflict_prediction_targets.trim() ? `Global setting: ${g().conflict_prediction_targets}` : 'main, release/2.0'}
+          value={targetsText()}
+          onInput={e => setTargetsText(e.currentTarget.value)}
+        />
+        <Show when={targetsError()} fallback={<p class="settings-hint">The branches the current branch is compared with; empty: Settings › Git › Target branches, else the remote's default branch.</p>}>
+          <p class="settings-hint error">{targetsError()}</p>
+        </Show>
+
+        <h3 class="settings-section-title">Repository management</h3>
+        <label class="form-checkbox">
+          <input type="checkbox" checked={draft().hidden} onChange={e => patch({ hidden: e.currentTarget.checked })} />
+          Hide from the repository management view
+        </label>
+      </div>
+    </ModalFrame>
+  );
+}

@@ -1,30 +1,26 @@
-import { createSignal, createResource, For, Show } from 'solid-js';
+import { createEffect, createSignal, createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
 import { closeModal } from '../../stores/appStore';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { openExternal } from '../../utils/external';
+import { AIStyleSettings } from '../ai/AIStyleSettings';
+import { ModelCombobox } from '../ai/ModelCombobox';
+import { AUTO_MODEL, defaultModel, type ModelList } from '../../utils/aiModels';
 
 const DEFAULT_BASE_URL: Partial<Record<string, string>> = {
   ollama: 'http://localhost:11434',
 };
 
 const PROVIDERS = [
-  { id: 'openrouter', nm: 'OpenRouter',  desc: '300+ models · BYO key',       color: '#7a5cd9' },
-  { id: 'anthropic',  nm: 'Anthropic',   desc: 'Claude Sonnet · Haiku',        color: '#d97757' },
-  { id: 'openai',     nm: 'OpenAI',      desc: 'GPT-4o · GPT-4 Turbo',        color: '#1a7f64' },
-  { id: 'ollama',     nm: 'Ollama',      desc: 'local · llama3 · mistral',     color: '#3b82f6' },
+  { id: 'openrouter', nm: 'OpenRouter',  desc: 'free & paid models · auto',   color: '#7a5cd9' },
+  { id: 'anthropic',  nm: 'Anthropic',   desc: 'Claude models',                color: '#d97757' },
+  { id: 'openai',     nm: 'OpenAI',      desc: 'GPT models',                   color: '#1a7f64' },
+  { id: 'ollama',     nm: 'Ollama',      desc: 'local models · no key',        color: '#3b82f6' },
 ] as const;
 
 type ProviderId = typeof PROVIDERS[number]['id'];
-
-const MODELS: Record<ProviderId, string[]> = {
-  openrouter: ['openai/gpt-4o-mini', 'openai/gpt-4o', 'anthropic/claude-haiku', 'anthropic/claude-sonnet', 'google/gemini-flash-1.5'],
-  anthropic:  ['claude-haiku-4-5-20251001', 'claude-sonnet-4-6', 'claude-opus-4-7'],
-  openai:     ['gpt-4o-mini', 'gpt-4o'],
-  ollama:     ['llama3:8b', 'mistral:7b', 'codellama:7b'],
-};
 
 const TOKEN_URLS: Record<ProviderId, string> = {
   openrouter: 'https://openrouter.ai/keys',
@@ -56,7 +52,7 @@ export function AISettings(props: { onClose?: () => void }) {
       (e) => {
         setLoadError(errorMessage(e, 'Could not load AI settings'));
         return {
-          provider: 'openrouter', model: 'openai/gpt-4o-mini',
+          provider: 'openrouter', model: AUTO_MODEL,
           base_url: null, template: 'conventional', has_key: false,
         };
       },
@@ -64,8 +60,7 @@ export function AISettings(props: { onClose?: () => void }) {
   );
 
   const [provider, setProvider] = createSignal<ProviderId>('openrouter');
-  const [model, setModel] = createSignal('openai/gpt-4o-mini');
-  const [customModel, setCustomModel] = createSignal('');
+  const [model, setModel] = createSignal(AUTO_MODEL);
   const [apiKey, setApiKey] = createSignal('');
   const [template, setTemplate] = createSignal('conventional');
   const [saving, setSaving] = createSignal(false);
@@ -73,6 +68,10 @@ export function AISettings(props: { onClose?: () => void }) {
   const [testOk, setTestOk] = createSignal<boolean | null>(null);
   const [testing, setTesting] = createSignal(false);
   const [baseUrl, setBaseUrl] = createSignal('');
+  // The base URL the model list was read from: follows the field once it is committed (blur / Enter).
+  const [listBaseUrl, setListBaseUrl] = createSignal('');
+  const [listRefresh, setListRefresh] = createSignal(0);
+  let modelInput: HTMLInputElement | undefined;
 
   // Populate from loaded config
   createResource(() => saved(), (data) => {
@@ -81,25 +80,55 @@ export function AISettings(props: { onClose?: () => void }) {
     setProvider(p);
     setTemplate(data.template);
     setBaseUrl(data.base_url ?? '');
-    if (MODELS[p]?.includes(data.model)) {
-      setModel(data.model);
-    } else {
-      setModel('__custom__');
-      setCustomModel(data.model);
-    }
+    setListBaseUrl(data.base_url ?? '');
+    setModel(data.model);
   });
 
-  const effectiveModel = () => model() === '__custom__' ? customModel() : model();
+  const freeCount = () => modelList()?.models.filter(m => m.free).length ?? 0;
   const currentProvider = () => PROVIDERS.find(p => p.id === provider())!;
 
   const effectiveBaseUrl = () => baseUrl().trim() || null;
   // The saved key belongs to the saved provider only.
   const keySaved = () => !!saved()?.has_key && saved()?.provider === provider();
   const needsKey = () => provider() !== 'ollama';
+  const savedModel = () => (saved()?.provider === provider() ? saved()?.model : undefined);
+
+  // Live list of the selected provider's models. A refresh re-reads it and also tries an
+  // unsaved key typed in the form (needed by providers whose list is not public).
+  let refreshed = 0;
+  const [models] = createResource(
+    // Waits for the saved settings so the saved model can be checked against the list.
+    () => !saved.loading && {
+      provider: provider(), baseUrl: listBaseUrl().trim() || null, refresh: listRefresh(), current: savedModel() ?? null,
+    },
+    (src) => {
+      // Only the click on "Refresh list" bypasses the cache, not later provider switches.
+      const forced = src.refresh !== refreshed;
+      refreshed = src.refresh;
+      return invoke<ModelList>('cmd_ai_list_models', {
+        provider: src.provider,
+        baseUrl: src.baseUrl,
+        apiKey: forced && needsKey() ? (apiKey().trim() || null) : null,
+        refresh: forced,
+        current: src.current,
+      });
+    },
+  );
+  const modelList = () => (models.loading || models.error ? undefined : models());
+
+  // A provider without a default model takes the first one it lists.
+  createEffect(() => {
+    const first = modelList()?.models[0];
+    if (!model().trim() && first) setModel(first.id);
+  });
+
+  // A saved id the provider no longer offers (retired or mistyped): kept, but flagged.
+  const unknownSavedModel = () =>
+    modelList()?.current_known === false && model() === savedModel() ? model() : null;
 
   // Tests what is typed in the form (unsaved key / model / URL), not only the stored config.
   const testConnection = async () => {
-    if (!effectiveModel().trim()) { setTestOk(false); setTestMsg('Model name required'); return; }
+    if (!model().trim()) { setTestOk(false); setTestMsg('Model name required'); return; }
     setTesting(true);
     setTestOk(null);
     setTestMsg('Testing…');
@@ -107,7 +136,7 @@ export function AISettings(props: { onClose?: () => void }) {
     try {
       await invoke('cmd_test_ai_connection', {
         provider: provider(),
-        model: effectiveModel().trim(),
+        model: model().trim(),
         baseUrl: effectiveBaseUrl(),
         apiKey: needsKey() ? (apiKey().trim() || null) : null,
       });
@@ -122,7 +151,7 @@ export function AISettings(props: { onClose?: () => void }) {
   };
 
   const handleSave = async () => {
-    const m = effectiveModel().trim();
+    const m = model().trim();
     if (!m) { showToast('Model name required', 'error'); return; }
     setSaving(true);
     try {
@@ -181,10 +210,11 @@ export function AISettings(props: { onClose?: () => void }) {
                 classList={{ active: provider() === p.id }}
                 style={provider() === p.id ? `border-color:${p.color};background:${p.color}1a` : ''}
                 onClick={() => {
+                  const own = saved()?.provider === p.id;
                   setProvider(p.id);
-                  setModel(MODELS[p.id][0]);
-                  setCustomModel('');
-                  setBaseUrl(saved()?.provider === p.id ? saved()?.base_url ?? '' : '');
+                  setModel(own ? saved()!.model : defaultModel(p.id));
+                  setBaseUrl(own ? saved()?.base_url ?? '' : '');
+                  setListBaseUrl(own ? saved()?.base_url ?? '' : '');
                   setTestMsg(''); setTestOk(null);
                 }}
               >
@@ -223,6 +253,12 @@ export function AISettings(props: { onClose?: () => void }) {
             <Show when={!keySaved()}>
               <div style="font-size:11px;color:var(--fg-4);margin-top:4px">Stored in OS keychain — never logged or transmitted.</div>
             </Show>
+            <Show when={provider() === 'openrouter'}>
+              <div class="ai-note model-key-note">
+                Free models cost nothing, but every AI request still needs an OpenRouter key (creating one is free).
+                Auto may pick paid models: without credits, choose a model marked “free”.
+              </div>
+            </Show>
           </div>
         </Show>
 
@@ -234,6 +270,7 @@ export function AISettings(props: { onClose?: () => void }) {
             placeholder={DEFAULT_BASE_URL[provider()] ?? 'Default endpoint'}
             value={baseUrl()}
             onInput={e => setBaseUrl(e.currentTarget.value)}
+            onChange={e => setListBaseUrl(e.currentTarget.value)}
           />
           <Show when={provider() === 'ollama'}>
             <div style="font-size:11px;color:var(--fg-4);margin-top:4px">Ollama runs locally and needs no API key.</div>
@@ -242,24 +279,54 @@ export function AISettings(props: { onClose?: () => void }) {
 
         {/* Model */}
         <div class="modal-form">
-          <label class="form-label">Model</label>
-          <select
-            class="form-input"
+          <div class="model-label-row">
+            <label class="form-label">Model</label>
+            <span class="model-list-status" aria-live="polite">
+              {models.loading
+                ? 'Loading models…'
+                : modelList()?.source === 'fallback'
+                  ? 'Built-in list'
+                  : modelList()
+                    ? `${modelList()!.models.length} models${freeCount() ? ` · ${freeCount()} free` : ''}`
+                    : ''}
+            </span>
+            <button
+              class="btn-secondary model-small-btn"
+              onClick={() => setListRefresh(n => n + 1)}
+              disabled={models.loading}
+              title="Read the provider's model list again"
+            >
+              Refresh list
+            </button>
+          </div>
+          <ModelCombobox
+            provider={provider()}
             value={model()}
-            onChange={e => setModel(e.currentTarget.value)}
-          >
-            <For each={MODELS[provider()]}>{m => <option value={m}>{m}</option>}</For>
-            <option value="__custom__">Custom…</option>
-          </select>
-          <Show when={model() === '__custom__'}>
-            <input
-              class="form-input mono"
-              type="text"
-              placeholder="e.g. openai/gpt-4o or llama3:70b"
-              value={customModel()}
-              onInput={e => setCustomModel(e.currentTarget.value)}
-              style="margin-top:6px"
-            />
+            models={modelList()?.models ?? []}
+            onChange={setModel}
+            ref={el => { modelInput = el; }}
+          />
+          <Show when={models.error}>
+            <div class="ai-note" role="alert">Could not read the model list: {errorMessage(models.error, 'unknown error')}. Any model id can still be typed.</div>
+          </Show>
+          <Show when={modelList()?.source === 'fallback'}>
+            <div class="ai-note" role="status">
+              Live list unavailable{modelList()?.error ? `: ${modelList()!.error}` : ''}.{' '}
+              {modelList()!.models.length
+                ? 'Showing a short built-in list; any model id can still be typed.'
+                : 'Type a model id, or enter the API key and press Refresh list.'}
+            </div>
+          </Show>
+          <Show when={unknownSavedModel()}>
+            <div class="model-warning" role="alert">
+              <span>Model not found in the {currentProvider().nm} model list: <code>{unknownSavedModel()}</code>. Requests may fail.</span>
+              <Show
+                when={provider() === 'openrouter'}
+                fallback={<button class="btn-secondary model-small-btn" onClick={() => modelInput?.focus()}>Choose a model</button>}
+              >
+                <button class="btn-secondary model-small-btn" onClick={() => setModel(AUTO_MODEL)}>Switch to Auto</button>
+              </Show>
+            </div>
           </Show>
         </div>
 
@@ -281,6 +348,7 @@ export function AISettings(props: { onClose?: () => void }) {
           </div>
         </div>
 
+        <AIStyleSettings />
       </div>
     </ModalFrame>
   );
