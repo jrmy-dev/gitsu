@@ -47,3 +47,17 @@ export function branchItems(
 export function pickedShas(list: readonly PickItem[]): string[] {
   return list.filter(i => i.pick).map(i => i.sha);
 }
+
+/**
+ * Why the typed commit cannot be cherry-picked yet, or null. `found` is the lookup result
+ * (undefined while it is pending or not started).
+ */
+export function cherryPickBlocker(input: string, found: boolean | undefined, looking: boolean): string | null {
+  const s = input.trim();
+  if (!s) return 'Enter the SHA of the commit to apply.';
+  if (/\s/.test(s)) return 'A commit SHA contains no spaces.';
+  if (s.length < 7) return 'Enter at least 7 characters of the SHA.';
+  if (looking) return null;
+  if (found === false) return 'No commit with this SHA in the current repository.';
+  return null;
+}

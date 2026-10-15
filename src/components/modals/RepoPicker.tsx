@@ -273,6 +273,8 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; init
             <label class="form-label">Repository URL</label>
             <input
               class="form-input mono"
+              classList={{ invalid: !!cloneUrlError() }}
+              aria-invalid={!!cloneUrlError()}
               autofocus
               placeholder="https://github.com/owner/repo.git or git@github.com:owner/repo.git"
               value={cloneUrl()}
@@ -284,7 +286,7 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; init
                 <div class="repo-picker-hint">This doesn't look like a Git URL — cloning may fail.</div>
               </Show>
             }>
-              {(msg) => <div class="repo-picker-hint" role="alert">{msg()}</div>}
+              {(msg) => <div class="form-error" role="alert">{msg()}</div>}
             </Show>
 
             <label class="form-label" style="margin-top:10px">Clone into folder</label>

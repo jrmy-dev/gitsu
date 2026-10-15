@@ -4,7 +4,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve(nul
 
 import { invoke } from '@tauri-apps/api/core';
 import {
-  clampWidth, columnLayout, DEFAULT_LAYOUT, gridTemplate, moveColumnBefore, parseLayout, resetColumnLayout,
+  clampWidth, columnLayout, DEFAULT_LAYOUT, fitColumns, gridTemplate, moveColumnBefore, parseLayout, resetColumnLayout,
   resizeColumn, setCompact, toggleColumn, updateColumnLayout, visibleColumns,
 } from '../components/graph/columns';
 import { avatarColorIndex, avatarSeed, avatarUrl, blobatarUri, normalizeEmail, svgDataUri } from '../components/graph/avatars';
@@ -60,7 +60,7 @@ describe('graph column layout', () => {
 
   it('builds the grid template from the visible columns', () => {
     const l = moveColumnBefore(toggleColumn(DEFAULT_LAYOUT, 'author'), 'graph', 'refs');
-    expect(gridTemplate(l, 56)).toBe('56px 184px minmax(80px, 1fr) 92px 74px');
+    expect(gridTemplate(l, 56)).toBe('56px 184px minmax(120px, 1fr) 92px 74px');
   });
 
   it('compact narrows the columns, reset restores the defaults', () => {
@@ -145,5 +145,24 @@ describe('changes column stats', () => {
     requestCommitStats('r', ['aaa', 'c']);
     await new Promise(r => setTimeout(r, 100));
     expect(statsCalls()).toHaveLength(1);
+  });
+});
+
+describe('fitColumns', () => {
+  const shown = (w: number) => visibleColumns(fitColumns(DEFAULT_LAYOUT, w, 56)).map(c => c.id);
+  it('keeps everything when the graph is wide', () => {
+    expect(fitColumns(DEFAULT_LAYOUT, 1200, 56)).toBe(DEFAULT_LAYOUT);
+    expect(fitColumns(DEFAULT_LAYOUT, 0, 56)).toBe(DEFAULT_LAYOUT);
+  });
+  it('drops SHA, then author, then date as the width shrinks', () => {
+    expect(shown(700)).not.toContain('sha');
+    expect(shown(700)).toContain('author');
+    expect(shown(560)).not.toContain('author');
+    expect(shown(560)).toContain('date');
+    expect(shown(420)).not.toContain('date');
+  });
+  it('never hides the message or graph columns and leaves the stored layout alone', () => {
+    expect(shown(100)).toEqual(expect.arrayContaining(['graph', 'message']));
+    expect(DEFAULT_LAYOUT.columns.every(c => c.id === 'changes' || c.visible)).toBe(true);
   });
 });

@@ -250,10 +250,38 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
 
   const subtitle = () => {
     if (step() === 'select-onto') return 'Select the base branch';
-    if (step() === 'plan') return `${plan()?.commits.length ?? 0} commit${plan()?.commits.length === 1 ? '' : 's'}, oldest first · drag or Alt+↑/↓ to reorder · P R E S F D to set action`;
+    if (step() === 'plan') return `${plan()?.commits.length ?? 0} commit${plan()?.commits.length === 1 ? '' : 's'}, oldest first`;
     if (step() === 'preview') return 'Review changes before applying';
     return 'Applying rebase…';
   };
+
+  const footerButtons = () => (
+        <>
+          <Show when={step() !== 'select-onto' && step() !== 'applying'}>
+            <button
+              class="btn-secondary"
+              onClick={() => setStep(step() === 'preview' ? 'plan' : 'select-onto')}
+              disabled={loading()}
+            >Back</button>
+          </Show>
+          <button class="btn-secondary" onClick={props.onClose} disabled={loading()}>Cancel</button>
+          <Show when={step() === 'select-onto'}>
+            <button class="btn-primary" disabled={loading() || !ontoRef() || blockedByChanges()} onClick={handlePrepare}>
+              {loading() ? '…' : 'Next'}
+            </button>
+          </Show>
+          <Show when={step() === 'plan'}>
+            <button class="btn-primary" disabled={loading() || !plan()} onClick={handlePreview}>
+              {loading() ? '…' : 'Preview →'}
+            </button>
+          </Show>
+          <Show when={step() === 'preview'}>
+            <button class="btn-primary" disabled={loading() || blockedByChanges()} onClick={handleApply}>
+              {loading() ? '…' : 'Apply rebase'}
+            </button>
+          </Show>
+        </>
+  );
 
   return (
     <ModalFrame
@@ -262,6 +290,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
       width={700}
       busy={step() === 'applying'}
       onClose={props.onClose}
+      footer={footerButtons()}
     >
       <div class="rebase-body">
 
@@ -274,11 +303,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
 
         {/* Error banner */}
         <Show when={error()}>
-          <div style={{
-            padding: '8px 16px', background: 'oklch(0.3 0.08 25 / 0.4)',
-            'border-radius': '6px',
-            'font-size': '12px', color: 'oklch(0.85 0.08 25)',
-          }}>
+          <div class="rebase-error" role="alert">
             {error()}
           </div>
         </Show>
@@ -344,6 +369,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                     {/* Drag handle */}
                     <div
                       style={{ color: 'var(--fg-4)', cursor: draggingIdx() === null ? 'grab' : 'grabbing', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'touch-action': 'none' }}
+                      title="Drag to reorder"
                       onPointerDown={(e) => startRowDrag(e, idx())}
                       onPointerMove={moveRowDrag}
                       onPointerUp={endRowDrag}
@@ -399,7 +425,8 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                     <div style={{ display: 'flex', gap: '2px' }}>
                       <button
                         class="icon-btn-sm"
-                        title="Move up"
+                        title="Move up (Alt+↑)"
+                        aria-label="Move up"
                         disabled={idx() === 0}
                         onClick={(e) => { e.stopPropagation(); handleMoveUp(idx()); }}
                       >
@@ -409,7 +436,8 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                       </button>
                       <button
                         class="icon-btn-sm"
-                        title="Move down"
+                        title="Move down (Alt+↓)"
+                        aria-label="Move down"
                         disabled={idx() === p().commits.length - 1}
                         onClick={(e) => { e.stopPropagation(); handleMoveDown(idx()); }}
                       >
@@ -422,14 +450,14 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                   );
                 }}</Index>
               </div>
-              {/* Action legend */}
-              <div style={{ 'border-top': '1px solid var(--border)', 'padding-top': '6px', 'margin-top': '4px', display: 'flex', gap: '12px', 'flex-wrap': 'wrap' }}>
-                <For each={UI_ACTIONS.map(a => [a, ACTION_COLOR[a]] as [RebaseAction, string])}>{([action, color]) => (
-                  <span style={{ 'font-size': '10px', color, display: 'flex', 'align-items': 'center', gap: '3px' }}>
-                    <span style={{ 'font-weight': 700 }}>{action[0].toUpperCase()}</span>
-                    <span style={{ color: 'var(--fg-4)' }}>{ACTION_LABEL[action]}</span>
+              <div class="rebase-legend">
+                <span class="rebase-legend-title">Keys, with a row selected:</span>
+                <For each={UI_ACTIONS}>{(action) => (
+                  <span class="rebase-legend-item" style={{ color: ACTION_COLOR[action] }}>
+                    <kbd>{action[0].toUpperCase()}</kbd>{ACTION_LABEL[action]}
                   </span>
                 )}</For>
+                <span class="rebase-legend-item"><kbd>Alt+↑/↓</kbd>Move</span>
               </div>
             </div>
           )}
@@ -454,7 +482,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                 </div>
               </div>
               <Show when={prev().removed_commits.length > 0}>
-                <div style={{ padding: '10px 12px', background: 'oklch(0.25 0.05 25 / 0.3)', 'border-radius': '6px', 'border-left': '3px solid var(--removed)' }}>
+                <div class="rebase-group is-drop">
                   <div style={{ 'font-size': '10px', 'font-weight': 700, color: 'var(--removed)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em', 'margin-bottom': '6px' }}>
                     Will be dropped
                   </div>
@@ -470,7 +498,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                 </div>
               </Show>
               <Show when={Object.keys(prev().squashed_into).length > 0}>
-                <div style={{ padding: '10px 12px', background: 'oklch(0.25 0.05 270 / 0.2)', 'border-radius': '6px', 'border-left': '3px solid var(--lane-4)' }}>
+                <div class="rebase-group is-squash">
                   <div style={{ 'font-size': '10px', 'font-weight': 700, color: 'var(--lane-4)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em', 'margin-bottom': '6px' }}>
                     Squash groups
                   </div>
@@ -500,8 +528,8 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
               <Show when={prev().plan.commits.some(c => c.action === 'edit')}>
                 <div class="rebase-note">The rebase stops after each "Edit" commit: amend or split it, then press Continue in the banner.</div>
               </Show>
-              <div style={{ padding: '8px 12px', background: 'oklch(0.28 0.04 50 / 0.3)', 'border-radius': '6px', 'font-size': '11.5px', color: 'oklch(0.75 0.06 50)' }}>
-                ⚠ Rebase rewrites history. Do not rebase commits that have already been pushed to a shared branch.
+              <div class="rebase-warning" role="note">
+                Rebase rewrites history. Do not rebase commits that have already been pushed to a shared branch.
               </div>
             </div>
           )}
@@ -514,33 +542,6 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
             <span style={{ 'font-size': '12.5px', color: 'var(--fg-3)' }}>Applying rebase…</span>
           </div>
         </Show>
-
-        {/* Footer buttons */}
-        <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">
-          <Show when={step() !== 'select-onto' && step() !== 'applying'}>
-            <button
-              class="btn-secondary"
-              onClick={() => setStep(step() === 'preview' ? 'plan' : 'select-onto')}
-              disabled={loading()}
-            >Back</button>
-          </Show>
-          <button class="btn-secondary" onClick={props.onClose} disabled={loading()}>Cancel</button>
-          <Show when={step() === 'select-onto'}>
-            <button class="btn-primary" disabled={loading() || !ontoRef() || blockedByChanges()} onClick={handlePrepare}>
-              {loading() ? '…' : 'Next'}
-            </button>
-          </Show>
-          <Show when={step() === 'plan'}>
-            <button class="btn-primary" disabled={loading() || !plan()} onClick={handlePreview}>
-              {loading() ? '…' : 'Preview →'}
-            </button>
-          </Show>
-          <Show when={step() === 'preview'}>
-            <button class="btn-primary" disabled={loading() || blockedByChanges()} onClick={handleApply}>
-              {loading() ? '…' : 'Apply rebase'}
-            </button>
-          </Show>
-        </div>
       </div>
     </ModalFrame>
   );

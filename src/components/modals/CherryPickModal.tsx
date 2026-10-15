@@ -8,6 +8,7 @@ import { asCommitSha } from '../graph/graphStore';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { openConflictsIfNeeded } from '../../gitActions';
+import { cherryPickBlocker } from '../cherryPickPlan';
 import type { CommitDetailsInfo } from '../../types';
 
 export function CherryPickModal() {
@@ -32,10 +33,12 @@ export function CherryPickModal() {
     },
   );
 
+  const blocker = () => cherryPickBlocker(sha(), commit.loading ? undefined : sha().trim().length >= 7 ? commit() != null : undefined, commit.loading);
+
   async function pick() {
     const r = getActiveRepo();
     const input = sha().trim();
-    if (!r || !input || loading()) return;
+    if (!r || !input || loading() || blocker()) return;
     setLoading(true);
     try {
       await exclusive(r.id, 'cherry-pick', async () => {
@@ -66,7 +69,7 @@ export function CherryPickModal() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!sha().trim() || loading()} onClick={pick}>
+          <button class="btn-primary" disabled={!!blocker() || loading()} onClick={pick}>
             {loading() ? 'Applying…' : 'Cherry-pick'}
           </button>
         </>
@@ -77,10 +80,13 @@ export function CherryPickModal() {
         <input
           class="form-input mono"
           autofocus
-          placeholder="abc1234"
+          placeholder="e.g. abc1234"
           value={sha()}
           onInput={e => setSha(e.currentTarget.value)}
         />
+        <Show when={sha().trim() && blocker()}>
+          {(why) => <p class="form-error" role="status">{why()}</p>}
+        </Show>
         <Show when={commit()}>
           {(c) => (
             <div class="modal-commit-preview">

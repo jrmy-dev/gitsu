@@ -31,7 +31,7 @@ export function WhatsNew(props: WhatsNewProps) {
       footer={
         <>
           <button class="btn-secondary" style="margin-right:auto" onClick={() => void openExternal(RELEASES_URL)}>All releases on GitHub</button>
-          <button class="btn-primary" onClick={closeModal}>Close</button>
+          <button class="btn-secondary" onClick={closeModal}>Close</button>
         </>
       }
     >

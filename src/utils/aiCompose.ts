@@ -210,3 +210,9 @@ export function acceptConflictSuggestion(
   }
   return text.slice(0, hit.start) + resolution + text.slice(hit.start + hit.block.length);
 }
+
+/** Modal subtitle of a recompose: the base is null when the unpushed commits reach the root. */
+export function recomposeSubtitle(commitCount: number, base: string | null | undefined): string {
+  const count = `${commitCount} unpushed commit${commitCount === 1 ? '' : 's'}`;
+  return `${count}${base ? ` above ${base.slice(0, 7)}` : ''} · review before rewriting`;
+}

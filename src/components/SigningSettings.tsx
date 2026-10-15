@@ -188,8 +188,11 @@ export function SigningSettings(): JSX.Element {
           {(k) => (
             <p class="settings-hint">
               {k().gpg_error ? `GnuPG: ${k().gpg_error} ` : ''}
-              {k().ssh_agent_error ? `SSH agent: ${k().ssh_agent_error}. ` : ''}
-              SSH keys are read from {k().ssh_dir ?? '~/.ssh'}. For SSH signatures to show as verified, list the keys you trust in the allowed signers file.
+              SSH keys are read from <code>~/.ssh</code>. For SSH signatures to show as verified, list the keys you trust in the allowed signers file.
+              <Show when={k().ssh_agent_error}>
+                {' '}No SSH agent was reachable, so agent keys are not listed (start the OpenSSH Authentication Agent or ssh-agent, then{' '}
+                <button class="link-btn" type="button" onClick={() => void refetchKeys()}>check again</button>).
+              </Show>
             </p>
           )}
         </Show>

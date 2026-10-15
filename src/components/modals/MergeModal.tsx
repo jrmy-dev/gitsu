@@ -68,6 +68,8 @@ export function MergeModal() {
     return p && p.target === fromBranch() ? predictionNote(p, 'merge') : null;
   };
 
+  const alreadyMerged = () => preview()?.incoming === 0;
+
   const previewText = () => {
     const p = preview();
     if (!p) return null;
@@ -147,7 +149,8 @@ export function MergeModal() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!fromBranch() || loading()} onClick={merge}>
+          <Show when={alreadyMerged()}><span class="modal-why">Nothing to merge</span></Show>
+          <button class="btn-primary" disabled={!fromBranch() || loading() || alreadyMerged()} onClick={merge}>
             {loading() ? 'Merging…' : squash() ? 'Squash and stage' : 'Merge'}
           </button>
         </>
@@ -178,16 +181,17 @@ export function MergeModal() {
         </Show>
         <div class="merge-into">
           <span class="form-label merge-into-label">Into</span>
-          <span class="merge-into-chip" title="Current branch">{repo()?.branch || '(detached HEAD)'}</span>
-          <span class="merge-into-note">current branch</span>
+          <span class="merge-into-chip">{repo()?.branch || '(detached HEAD)'}</span>
+          <span class="merge-into-note">(current branch)</span>
         </div>
         <Show when={previewText()} fallback={<p class="modal-hint">Fast-forwards when possible; otherwise creates a merge commit.</p>}>
-          {(t) => <p class="merge-preview" classList={{ 'is-noop': preview()?.incoming === 0 }} role="status">{t()}</p>}
+          {(t) => <p class="merge-preview form-note info" classList={{ 'is-noop': alreadyMerged() }} role="status">{t()}</p>}
         </Show>
         <label class="form-checkbox" style="margin-top:12px">
           <input type="checkbox" checked={squash()} onChange={e => setSquash(e.currentTarget.checked)} />
-          Squash: stage all its changes as one, then commit them yourself (no merge commit)
+          Squash into one change
         </label>
+        <p class="modal-hint">Stages all its changes without a merge commit; you commit them yourself.</p>
         <Show when={predictionText()}>
           {(t) => <p class="merge-predict" classList={{ bad: prediction.latest?.status === 'conflicts' }} role="status">{t()}</p>}
         </Show>

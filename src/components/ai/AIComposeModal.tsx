@@ -3,12 +3,13 @@ import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from '../modals/ModalFrame';
 import { confirm } from '../ConfirmDialog';
 import { showToast } from '../Toast';
-import { appSettings, closeModal } from '../../stores/appStore';
+import { appSettings, closeModal, openModal } from '../../stores/appStore';
+import { friendlyError } from '../../utils/hosting';
 import { exclusive } from '../../gitActions';
 import { errorMessage } from '../../utils/errorHandler';
 import { ensureAiConsent } from '../../actions/aiActions';
 import {
-  dropGroup, moveGroup, moveUnits, planFromDraft, planProblem, setMessage, splitFiles, toGroupSpecs, unitsByFile,
+  dropGroup, moveGroup, moveUnits, planFromDraft, planProblem, recomposeSubtitle, setMessage, splitFiles, toGroupSpecs, unitsByFile,
   type ChangeUnit, type ComposeDraft, type ComposePlan, type ComposeSource,
 } from '../../utils/aiCompose';
 import '../../styles/ai.css';
@@ -162,7 +163,7 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
     const d = draft();
     if (!d) return props.source.kind === 'working' ? (props.source.scope === 'staged' ? 'From the staged changes' : 'From all working changes') : 'From the unpushed commits';
     return isRange()
-      ? `${d.commits.length} commit${d.commits.length === 1 ? '' : 's'} above ${d.base?.slice(0, 7)} · review before rewriting`
+      ? recomposeSubtitle(d.commits.length, d.base)
       : `${d.units.length} change${d.units.length === 1 ? '' : 's'} · review, then create the commits`;
   };
 
@@ -186,13 +187,29 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
           </button>
           <button class="btn-secondary" disabled={phase() === 'applying'} onClick={() => closeModal()}>Cancel</button>
           <button class="btn-primary" disabled={!draft() || !!problem() || busy()} onClick={() => void apply()}>
-            {phase() === 'applying' ? 'Committing…' : `Create ${plan().groups.length} commit${plan().groups.length === 1 ? '' : 's'}`}
+            {phase() === 'applying' ? 'Committing…' : plan().groups.length === 0 ? 'Create commits' : `Create ${plan().groups.length} commit${plan().groups.length === 1 ? '' : 's'}`}
           </button>
         </>
       }
     >
       <div class="ai-compose">
-        <Show when={error()}>{(msg) => <div class="ai-error" role="alert">{msg()}</div>}</Show>
+        <Show when={error()}>
+          {(msg) => {
+            const f = () => friendlyError(msg());
+            const unreadable = () => /json|parse|valid/i.test(msg());
+            return (
+              <div class="ai-error" role="alert">
+                <strong>{unreadable() ? 'The model’s answer could not be used' : f().title}</strong>
+                <span class="ai-error-hint">{unreadable() ? 'It was not in the expected format. Propose again, or try another model.' : f().hint}</span>
+                <span class="ai-error-detail">{msg()}</span>
+                <span class="ai-error-actions">
+                  <button class="btn-secondary" disabled={busy()} onClick={() => void prepare()}>Retry</button>
+                  <button class="btn-secondary" onClick={() => openModal('settings', 'ai')}>AI provider settings…</button>
+                </span>
+              </div>
+            );
+          }}
+        </Show>
         <Show when={phase() === 'loading'}>
           <div class="ai-progress"><span class="spinner" /> Asking the model to group the changes…</div>
         </Show>
@@ -203,7 +220,7 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
           {(d) => (
             <>
               <Show when={d().excluded.length > 0}>
-                <div class="ai-note">Not sent and not committed (may contain secrets): {d().excluded.join(', ')}</div>
+                <div class="ai-note ai-note-warn" role="note"><strong>Not sent and not committed</strong> — these files may contain secrets: {d().excluded.join(', ')}</div>
               </Show>
               <Show when={d().truncated}>
                 <div class="ai-note">Some diffs were not sent (maximum input size): the model only saw their file names.</div>

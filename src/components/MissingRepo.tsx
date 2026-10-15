@@ -43,10 +43,11 @@ export function MissingRepoPanel(props: { repo: ManagedRepo }) {
   return (
     <div class="app-empty-state missing-repo" role="alert">
       <span class="app-empty-title">Folder not found</span>
-      <span class="app-empty-sub">{props.repo.path} is unavailable (moved, deleted, or on a disconnected drive).</span>
+      <span class="app-empty-sub">{props.repo.name} was moved, deleted, or is on a disconnected drive.</span>
+      <span class="missing-repo-path">{props.repo.path}</span>
       <div class="missing-repo-actions">
         <button class="app-empty-btn" disabled={busy()} onClick={run(locateMissingRepo)}>Locate…</button>
-        <button class="btn-secondary" disabled={busy()} onClick={run(removeMissingRepo)}>Remove</button>
+        <button class="btn-secondary" disabled={busy()} onClick={run(removeMissingRepo)}>Remove from list</button>
       </div>
     </div>
   );

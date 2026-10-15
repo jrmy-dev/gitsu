@@ -2,16 +2,18 @@
 
 .ai-progress { display: flex; align-items: center; gap: 8px; padding: 20px 4px; color: var(--fg-3); font-size: 12.5px; }
 .ai-error { padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; background: var(--rem-soft, rgba(220, 60, 60, 0.12)); color: var(--removed, var(--rem)); font-size: 12px; white-space: pre-wrap; }
+.ai-note-warn { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--warn, var(--modified)); background: var(--fix-soft); color: var(--fg-2); font-size: 12px; }
+.ai-note-warn strong { color: var(--fg); }
 .ai-note { margin-top: 10px; font-size: 11.5px; color: var(--fg-4); }
 .ai-badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; background: var(--bg-3); color: var(--fg-3); font-size: 10.5px; line-height: 16px; }
 
-.ai-explain { min-height: 120px; max-height: 64vh; overflow: auto; }
+.ai-explain { min-height: 120px; max-height: 64vh; overflow: auto; padding-bottom: 8px; }
 .ai-markdown { padding: 4px 2px; max-width: none; }
 
 .ai-working-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
 .ai-working-label { font-size: 10px; font-weight: 600; letter-spacing: .08em; color: var(--fg-4); margin-right: auto; }
 
-.ai-compose { display: flex; flex-direction: column; gap: 8px; max-height: 66vh; overflow: auto; }
+.ai-compose { display: flex; flex-direction: column; gap: 8px; max-height: 66vh; overflow: auto; padding-bottom: 16px; }
 .ai-groups { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .ai-group, .ai-dropped { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--bg-2); }
 .ai-dropped { border-style: dashed; }
@@ -92,3 +94,11 @@
 }
 .model-warning span { margin-right: auto; }
 .model-warning code { font-family: var(--font-mono); }
+
+.ai-progress .spinner { width: 16px; height: 16px; flex: none; }
+.ai-progress .btn-secondary { margin-left: auto; }
+.ai-error { display: flex; flex-direction: column; gap: 4px; white-space: normal; }
+.ai-error strong { color: var(--removed, var(--rem)); font-size: 12.5px; }
+.ai-error-hint { color: var(--fg-2); }
+.ai-error-detail { color: var(--fg-4); font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.ai-error-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }

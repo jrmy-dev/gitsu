@@ -104,6 +104,7 @@ export function GitFlowStartModal(props: { repoId: string }) {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
+          <Show when={!busy() && problem()}><span class="modal-why">{problem()}</span></Show>
           <button class="btn-primary" disabled={busy() || !!problem()} onClick={submit}>{busy() ? 'Starting…' : `Start ${kind()}`}</button>
         </>
       }
@@ -111,17 +112,17 @@ export function GitFlowStartModal(props: { repoId: string }) {
       <div class="modal-form">
         <div class="wt-mode">
           <For each={FLOW_KINDS}>
-            {(k) => <button class="conflict-chip" classList={{ active: kind() === k }} onClick={() => setKind(k)}>{flowLabel(k)}</button>}
+            {(k) => <button class="conflict-chip" classList={{ active: kind() === k }} aria-pressed={kind() === k} onClick={() => setKind(k)}>{flowLabel(k)}</button>}
           </For>
         </div>
         <label class="form-label">{kind() === 'release' || kind() === 'hotfix' ? 'Version' : 'Name'}</label>
-        <input class="form-input mono" autofocus placeholder={kind() === 'feature' ? 'login-page' : '1.2.0'} value={name()} onInput={e => setName(e.currentTarget.value)} />
+        <input class="form-input mono" classList={{ invalid: !!name() && !!problem() }} aria-invalid={!!name() && !!problem()} autofocus placeholder={kind() === 'feature' ? 'login-page' : '1.2.0'} value={name()} onInput={e => setName(e.currentTarget.value)} />
         <Show when={cfg()}>
           {(c) => <p class="settings-hint">Branch <code>{flowPrefix(c(), kind())}{name().trim() || '…'}</code></p>}
         </Show>
         <label class="form-label" style="margin-top:6px">Start from</label>
         <input class="form-input mono" placeholder={cfg() ? flowBase(cfg()!, kind()) : ''} value={base()} onInput={e => setBase(e.currentTarget.value)} />
-        <Show when={name() && problem()}><span class="form-error">{problem()}</span></Show>
+        <Show when={name() && problem()}><span class="form-error" role="alert">{problem()}</span></Show>
       </div>
     </ModalFrame>
   );

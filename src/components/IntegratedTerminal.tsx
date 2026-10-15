@@ -6,8 +6,10 @@ import '../styles/terminal.css';
 import { invoke } from '@tauri-apps/api/core';
 import { appSettings, setTerminalOpen } from '../stores/appStore';
 import { registerDropTarget } from '../dnd';
+import { fitMenu } from '../utils/menuPlacement';
 import { focusFirstMenuItem, handleMenuKey } from '../utils/a11y';
 import { toastError } from '../utils/errorHandler';
+import { confirm } from './ConfirmDialog';
 import {
   activeSessionOf, attachSession, clearSession, closeSession, copySelection, createSession,
   ensureSession, fitSession, focusSession, insertPaths, killSession, pasteClipboard, renameSession,
@@ -214,15 +216,13 @@ function TerminalMenu(props: { state: MenuState; onClose: () => void }) {
   let menuEl!: HTMLDivElement;
   const id = props.state.id;
   const pick = (fn: () => void) => () => { props.onClose(); fn(); };
-  const left = () => Math.min(props.state.x, window.innerWidth - 180);
-  const top = () => Math.min(props.state.y, window.innerHeight - 200);
-  onMount(() => focusFirstMenuItem(menuEl));
+  onMount(() => { fitMenu(menuEl, props.state.x, props.state.y); focusFirstMenuItem(menuEl); });
   return (
     <div
       ref={menuEl}
       role="menu"
       class="wt-menu"
-      style={{ left: `${left()}px`, top: `${top()}px` }}
+      style={{ left: `${props.state.x}px`, top: `${props.state.y}px` }}
       onKeyDown={ev => { if (ev.key === 'Tab') { ev.preventDefault(); props.onClose(); } else handleMenuKey(ev, menuEl); }}
       onMouseDown={ev => ev.stopPropagation()}
       onContextMenu={ev => ev.preventDefault()}
@@ -232,7 +232,7 @@ function TerminalMenu(props: { state: MenuState; onClose: () => void }) {
       <button role="menuitem" class="wt-menu-item" onClick={pick(() => selectAll(id))}>Select all</button>
       <div class="wt-menu-sep" />
       <button role="menuitem" class="wt-menu-item" onClick={pick(() => clearSession(id))}>Clear</button>
-      <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(() => void killSession(id))}>Kill process</button>
+      <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(() => void confirm({ title: 'Kill process', message: 'Stop the running process of this terminal? Unsaved work in it is lost.', confirmLabel: 'Kill process', dangerConfirm: true }).then(ok => { if (ok) void killSession(id); }))}>Kill process…</button>
     </div>
   );
 }

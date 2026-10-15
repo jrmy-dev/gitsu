@@ -11,16 +11,15 @@
 .sig-good { background: color-mix(in oklch, var(--added) 18%, transparent); color: var(--added); }
 .sig-warn { background: color-mix(in oklch, var(--fix) 18%, transparent); color: var(--fix); }
 .sig-bad { background: color-mix(in oklch, var(--removed) 18%, transparent); color: var(--removed); }
-.sig-none { color: var(--fg-4); }
+.sig-none { color: var(--fg-3); background: transparent; border-color: var(--border); }
 .sig-badge:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .sig-panel {
-  position: absolute; top: calc(100% + 4px); left: 0; z-index: 30; min-width: 280px; max-width: 440px;
+  position: fixed; z-index: 200; min-width: 260px; max-width: min(440px, calc(100vw - 16px)); overflow-y: auto;
   padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-1, var(--bg));
   box-shadow: 0 6px 24px rgb(0 0 0 / 0.25); display: flex; flex-direction: column; gap: 4px; font-size: 11.5px;
 }
 .sig-panel-title { font-weight: 600; color: var(--fg); }
 .sig-panel-line { color: var(--fg-2); font-family: var(--font-mono); word-break: break-all; }
-.sig-panel .rm-btn { align-self: flex-end; margin-top: 4px; }
 
 .sg-section { margin-top: 18px; }
 .sg-section h3 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; }

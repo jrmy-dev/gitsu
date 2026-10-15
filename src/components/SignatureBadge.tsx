@@ -1,6 +1,7 @@
-import { createEffect, createSignal, For, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { requestSignature, signatureOf } from '../stores/signatures';
+import { fitMenu } from '../utils/menuPlacement';
 import { SIGNATURE_LABELS, signatureDetails, signatureTone } from '../utils/signing';
 import '../styles/signing.css';
 
@@ -12,6 +13,15 @@ const signatureIcon = (tone: string) => (tone === 'good' ? '✓' : tone === 'bad
  */
 export function SignatureBadge(props: { repoId: string; sha: string; compact?: boolean; showUnsigned?: boolean }): JSX.Element {
   const [open, setOpen] = createSignal(false);
+  let wrap: HTMLSpanElement | undefined;
+  createEffect(() => {
+    if (!open()) return;
+    const onDown = (e: MouseEvent) => { if (!wrap?.contains(e.target as Node)) setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    onCleanup(() => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); });
+  });
   createEffect(() => requestSignature(props.repoId, props.sha));
   const info = () => signatureOf(props.repoId, props.sha);
   const visible = () => {
@@ -22,7 +32,7 @@ export function SignatureBadge(props: { repoId: string; sha: string; compact?: b
   return (
     <Show when={visible() && info()}>
       {(i) => (
-        <span class="sig-wrap">
+        <span class="sig-wrap" ref={wrap}>
           <button
             type="button"
             class={`sig-badge sig-${signatureTone(i().status)}`}
@@ -37,9 +47,8 @@ export function SignatureBadge(props: { repoId: string; sha: string; compact?: b
             <Show when={!props.compact}>{SIGNATURE_LABELS[i().status]}</Show>
           </button>
           <Show when={open()}>
-            <div class="sig-panel" role="dialog" aria-label="Signature details" onClick={(e) => e.stopPropagation()}>
+            <div class="sig-panel" role="dialog" aria-label="Signature details" ref={(el) => { const r = wrap!.getBoundingClientRect(); queueMicrotask(() => fitMenu(el, r.left, r.bottom + 4)); }} onClick={(e) => e.stopPropagation()}>
               <For each={signatureDetails(i())}>{(line, n) => <div class={n() === 0 ? 'sig-panel-title' : 'sig-panel-line'}>{line}</div>}</For>
-              <button type="button" class="btn-secondary rm-btn" onClick={() => setOpen(false)}>Close</button>
             </div>
           </Show>
         </span>

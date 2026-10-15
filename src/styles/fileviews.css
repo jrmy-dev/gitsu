@@ -70,11 +70,12 @@
 .fv-path { font-family: var(--font-mono); font-weight: 500; }
 .fv-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
 .fv-tab {
-  border: none; background: transparent; color: var(--fg-3); cursor: pointer;
-  font: inherit; font-size: 12px; padding: 2px 10px; border-radius: var(--radius-sm);
+  cursor: pointer;
+  font: inherit; font-size: 11.5px; padding: 3px 10px; border-radius: var(--radius-md);
+  border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-2);
 }
 .fv-tab:hover { background: var(--bg-3); color: var(--fg); }
-.fv-tab.active { background: var(--accent-soft); color: var(--accent-2); }
+.fv-tab.active { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-soft-2); }
 .fv-rev {
   margin-left: 8px; font-family: var(--font-mono); font-size: 11px; color: var(--fg-3);
   padding: 1px 6px; border-radius: 8px; background: var(--bg-3);
@@ -109,7 +110,7 @@
 /* ── Blame and plain code ─────────────────────────────────────────────────── */
 .fv-code-row { display: grid; grid-template-columns: 52px 1fr; }
 .fv-code-row .dv-code, .fv-blame-row .dv-code { padding-left: 10px; }
-.fv-blame-row { display: grid; grid-template-columns: 240px 52px 1fr; }
+.fv-blame-row { display: grid; grid-template-columns: clamp(170px, 26%, 280px) 52px 1fr; }
 .fv-blame-row.run-start { border-top: 1px solid var(--border); }
 .fv-blame-row.run-start:first-child { border-top: none; }
 .fv-blame-gutter {
@@ -176,3 +177,7 @@
 .files-changed-actions { display: inline-flex; gap: 4px; justify-content: flex-end; opacity: 0; transition: opacity 120ms; }
 .files-changed .row:hover .files-changed-actions, .files-changed-actions:focus-within { opacity: 1; }
 .files-changed-actions .diff-tool-btn { padding: 0 6px; font-size: 11px; }
+
+/* Disabled primary actions read as unavailable, not as errors. */
+.diff-tool-btn.accent:disabled { background: var(--bg-2); color: var(--fg-4); border-color: var(--border); }
+.fv-editor .cm-scroller::-webkit-scrollbar-corner { background: var(--bg); }

@@ -9,7 +9,7 @@ import { revealCommit, WORKTREE } from '../../stores/fileViewStore';
 import { errorMessage } from '../../utils/errorHandler';
 import type { FileBlameDTO, FileBlameLine } from '../../types';
 import { CodeText, createTextHighlighter } from './shared';
-import { relativeAge } from './FileHistoryView';
+import { exactDate, formatDate } from '../../utils/dateFormat';
 
 /** Above this many lines the blame is not rendered until asked. */
 const LARGE_FILE_LINES = 5000;
@@ -78,7 +78,7 @@ export function BlameView(props: { repoId: string; path: string; rev: string }):
                           <Show when={first()}>
                             <Show when={b()?.committed} fallback={<span class="fv-blame-msg">Not committed yet</span>}>
                               <span class="fv-blame-author">{b()!.author}</span>
-                              <span class="fv-blame-age">{relativeAge(b()!.date)}</span>
+                              <span class="fv-blame-age" title={exactDate(b()!.date)}>{formatDate(b()!.date, 'short')}</span>
                               <span class="fv-blame-msg">{b()!.message}</span>
                             </Show>
                           </Show>

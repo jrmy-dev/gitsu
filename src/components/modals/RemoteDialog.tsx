@@ -32,6 +32,11 @@ export function RemoteDialog(props: { repoId: string } & RemoteDialogProps) {
   const urlError = () => validateRemoteUrl(url());
   const pushError = () => (separatePush() ? validateRemoteUrl(pushUrl(), false) : null);
   const valid = () => !nameError() && !urlError() && !pushError();
+  // Typing something wrong is flagged at once; an empty field only after a submit attempt.
+  const showName = () => (touched() || !!name().trim()) && nameError();
+  const showUrl = () => (touched() || !!url().trim()) && urlError();
+  const showPush = () => (touched() || !!pushUrl().trim()) && pushError();
+  const why = () => nameError() ?? urlError() ?? pushError();
 
   async function save() {
     setTouched(true);
@@ -67,7 +72,8 @@ export function RemoteDialog(props: { repoId: string } & RemoteDialogProps) {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={busy() || (touched() && !valid())} onClick={save}>
+          <Show when={!busy() && !valid() && !showName() && !showUrl() && !showPush()}><span class="modal-why">{why()}</span></Show>
+          <button class="btn-primary" disabled={busy() || !valid()} onClick={save}>
             {busy() ? 'Saving…' : editing ? 'Save' : 'Add remote'}
           </button>
         </>
@@ -87,13 +93,14 @@ export function RemoteDialog(props: { repoId: string } & RemoteDialogProps) {
         <input
           id="remote-name"
           class="form-input mono"
-          classList={{ invalid: touched() && !!nameError() }}
+          classList={{ invalid: !!showName() }}
+          aria-invalid={!!showName()}
           autofocus
           placeholder="upstream"
           value={name()}
           onInput={e => setName(e.currentTarget.value)}
         />
-        <Show when={touched() && nameError()}><span class="form-error">{nameError()}</span></Show>
+        <Show when={showName()}><span class="form-error" role="alert">{nameError()}</span></Show>
         <Show when={editing && name().trim() !== props.remote!.name && !nameError()}>
           <p class="modal-hint">Remote branches and the upstream of local branches follow the new name.</p>
         </Show>
@@ -102,12 +109,13 @@ export function RemoteDialog(props: { repoId: string } & RemoteDialogProps) {
         <input
           id="remote-url"
           class="form-input mono"
-          classList={{ invalid: touched() && !!urlError() }}
+          classList={{ invalid: !!showUrl() }}
+          aria-invalid={!!showUrl()}
           placeholder="https://github.com/owner/repo.git or git@github.com:owner/repo.git"
           value={url()}
           onInput={e => setUrl(e.currentTarget.value)}
         />
-        <Show when={touched() && urlError()}><span class="form-error">{urlError()}</span></Show>
+        <Show when={showUrl()}><span class="form-error" role="alert">{urlError()}</span></Show>
 
         <label class="form-checkbox" style="margin-top:12px">
           <input type="checkbox" checked={separatePush()} onChange={e => setSeparatePush(e.currentTarget.checked)} />
@@ -117,12 +125,13 @@ export function RemoteDialog(props: { repoId: string } & RemoteDialogProps) {
           <input
             class="form-input mono"
             aria-label="Push URL"
-            classList={{ invalid: touched() && !!pushError() }}
+            classList={{ invalid: !!showPush() }}
+            aria-invalid={!!showPush()}
             placeholder="Push URL (empty: same as fetch)"
             value={pushUrl()}
             onInput={e => setPushUrl(e.currentTarget.value)}
           />
-          <Show when={touched() && pushError()}><span class="form-error">{pushError()}</span></Show>
+          <Show when={showPush()}><span class="form-error" role="alert">{pushError()}</span></Show>
         </Show>
       </div>
     </ModalFrame>

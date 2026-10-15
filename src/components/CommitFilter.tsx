@@ -7,7 +7,7 @@ import { Icon } from '../icons';
 import { matchInfo, jumpToMatch } from './graph/graphStore';
 import { AuthorFilter } from './graph/AuthorFilter';
 
-interface CommitFilterProps { count: number }
+interface CommitFilterProps { count: number | null }
 
 const SCOPES: CommitScope[] = ['all', 'local', 'current'];
 const SCOPE_LABELS: Record<CommitScope, string> = { all: 'All', local: 'Local', current: 'Current' };
@@ -38,8 +38,8 @@ export function CommitFilter(props: CommitFilterProps) {
         <input
           class="filter-input"
           type="text"
-          placeholder="Search message, author, SHA, ref… (author: file: sha: message:)"
-          title="Searches the whole history. Terms: author:name, file:path, sha:prefix, message:text; quotes for spaces."
+          placeholder="Search message, author, SHA…"
+          title="Searches the whole history and refs. Terms: author:name, file:path, sha:prefix, message:text; quotes for spaces."
           value={commitFilter()}
           onInput={e => setCommitFilter(e.currentTarget.value)}
           onKeyDown={onKeyDown}
@@ -90,7 +90,7 @@ export function CommitFilter(props: CommitFilterProps) {
         ))}
       </div>
 
-      <span class="filter-count">{props.count} commit{props.count === 1 ? '' : 's'}</span>
+      <Show when={props.count !== null}><span class="filter-count">{props.count} commit{props.count === 1 ? '' : 's'}</span></Show>
     </div>
   );
 }

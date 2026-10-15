@@ -14,7 +14,7 @@ import {
 import { loadLaunchState, loadLaunchpad, localRepos, saveLaunchState } from '../../hosting/launchpad';
 import { openPullRequest } from '../../hosting/pullRequests';
 import type { IssuesViewProps } from '../../hosting/issues';
-import { Chips, StatusDot } from './shared';
+import { Chips, ErrorNotice, StateNotice, StatusDot } from './shared';
 import { exactDate, formatDate } from '../../utils/dateFormat';
 
 const GROUPS: { id: LaunchGroup; label: string }[] = [
@@ -75,7 +75,7 @@ export function Launchpad() {
 
   return (
     <ModalFrame title="Launchpad" subtitle="Pull requests and issues across your connected accounts" width="1000px" onClose={closeModal}
-      footer={<button class="btn-primary" onClick={closeModal}>Close</button>}>
+      footer={<button class="btn-secondary" onClick={closeModal}>Close</button>}>
       <div class="hx-launchpad">
         <div class="hx-filters">
           <div class="hx-segment" role="group" aria-label="Kind">
@@ -91,12 +91,32 @@ export function Launchpad() {
           <button class="pr-icon-btn" title="Refresh" aria-label="Refresh" disabled={data.loading} onClick={() => refetch()}>↻</button>
         </div>
         <For each={data()?.errors ?? []}>
-          {(e) => <p class="hx-hint hx-warn">{PROVIDER_LABEL[e.account.provider]}{e.account.host ? ` (${e.account.host})` : ''}: {e.message}</p>}
+          {(e) => (
+            <ErrorNotice
+              heading={`${PROVIDER_LABEL[e.account.provider]}${e.account.host ? ` (${e.account.host})` : ''} could not be loaded`}
+              message={e.message}
+              onRetry={() => refetch()}
+              onReconnect={() => openModal('settings', 'accounts')}
+            />
+          )}
         </For>
+        <Show when={kind() === 'pr'}>
+          <div class="hx-legend" aria-label="Status legend">
+            <span><StatusDot state="Success" /> Checks passed</span>
+            <span><StatusDot state="Failure" /> Checks failed</span>
+            <span><StatusDot state="Pending" /> Running</span>
+            <span><StatusDot state="Unknown" /> No checks</span>
+          </div>
+        </Show>
         <Show when={!data.loading || data()} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}>
-          <Show when={(data()?.items.length ?? 0) > 0 || (data()?.errors.length ?? 0) > 0} fallback={<p class="hx-empty">Nothing here — or no account connected (Settings › Accounts).</p>}>
+          <Show when={(data()?.items.length ?? 0) > 0 || (data()?.errors.length ?? 0) > 0} fallback={
+            <StateNotice title="Nothing to show yet" text="Launchpad lists the pull requests and issues of your connected accounts. Connect GitHub, GitLab or Bitbucket, or refresh if you just did.">
+              <button class="btn-primary" onClick={() => openModal('settings', 'accounts')}>Connect an account…</button>
+              <button class="btn-secondary" onClick={() => refetch()}>Refresh</button>
+            </StateNotice>
+          }>
             <div class="hx-launch-list">
-              <For each={view()} fallback={<p class="hx-empty">Nothing matches.</p>}>
+              <For each={view()} fallback={<p class="hx-empty">Nothing matches these filters.</p>}>
                 {(i) => (
                   <div class="hx-launch-row" classList={{ pinned: isPinned(i), snoozed: snoozedUntil(i) > Date.now() / 1000 }}>
                     <button class="hx-launch-main" onClick={() => void openItem(i)} title={locals()?.has(repoKey(i.provider, i.host, i.repo)) ? 'Open in Gitsu' : 'Open in the browser'}>

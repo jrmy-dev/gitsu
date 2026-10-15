@@ -137,10 +137,10 @@ export function DiffViewControls(props: { navigable?: boolean }): JSX.Element {
         <button class="diff-seg-btn" classList={{ active: p().layout === 'full' }} aria-pressed={p().layout === 'full'}
           title="The whole file with its changes" onClick={() => setDiffPrefs({ layout: 'full' })}>Full file</button>
       </div>
-      <button class="diff-tool-btn" classList={{ active: p().ignoreWhitespace }} aria-pressed={p().ignoreWhitespace}
+      <button class="diff-tool-btn tb-p7" classList={{ active: p().ignoreWhitespace }} aria-pressed={p().ignoreWhitespace}
         title="Ignore whitespace changes (hunk and line staging are disabled while on)"
         onClick={() => setDiffPrefs({ ignoreWhitespace: !p().ignoreWhitespace })}>Ignore whitespace</button>
-      <button class="diff-tool-btn" classList={{ active: diffWrap() }} aria-pressed={diffWrap()}
+      <button class="diff-tool-btn tb-p7" classList={{ active: diffWrap() }} aria-pressed={diffWrap()}
         title="Wrap long lines" onClick={() => setDiffPrefs({ wrap: !diffWrap() })}>Wrap</button>
       <Show when={props.navigable !== false}>
         <button class="diff-tool-btn icon" title={`Previous change (${shortcutHint('diff.prevChange') || 'Alt+↑'})`} aria-label="Previous change"
@@ -156,12 +156,12 @@ export function DiffViewControls(props: { navigable?: boolean }): JSX.Element {
 export function FileActionButtons(props: { repoId: string; path: string; canEdit?: boolean; rev?: string }): JSX.Element {
   return (
     <>
-      <button class="diff-tool-btn" title={`File history (${shortcutHint('fileHistory') || 'palette'})`}
+      <button class="diff-tool-btn tb-p6" title={`File history (${shortcutHint('fileHistory') || 'palette'})`}
         onClick={() => void openFileView(props.repoId, props.path, 'history')}>History</button>
-      <button class="diff-tool-btn" title="Blame the whole file"
+      <button class="diff-tool-btn tb-p6" title="Blame the whole file"
         onClick={() => void openFileView(props.repoId, props.path, 'blame', { rev: props.rev ?? WORKTREE })}>Blame file</button>
       <Show when={props.canEdit}>
-        <button class="diff-tool-btn" title="Edit this file of the working tree"
+        <button class="diff-tool-btn tb-p5" title="Edit this file of the working tree"
           onClick={() => void openFileView(props.repoId, props.path, 'file', { rev: WORKTREE, edit: true })}>Edit</button>
       </Show>
     </>

@@ -1,6 +1,7 @@
-import { createSignal, onCleanup, onMount, Show, type JSX } from 'solid-js';
+import { onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import { focusFirstMenuItem, handleMenuKey } from '../../utils/a11y';
+import { fitMenu } from '../../utils/menuPlacement';
 
 interface MenuShellProps {
   x:        number;
@@ -12,7 +13,6 @@ interface MenuShellProps {
 /** Fixed-position context menu that stays inside the viewport and closes on Escape / outside click. */
 export function MenuShell(props: MenuShellProps) {
   let el!: HTMLDivElement;
-  const [pos, setPos] = createSignal({ left: props.x, top: props.y });
   const opener = document.activeElement as HTMLElement | null;
   onCleanup(() => {
     const active = document.activeElement;
@@ -20,11 +20,7 @@ export function MenuShell(props: MenuShellProps) {
   });
 
   onMount(() => {
-    const r = el.getBoundingClientRect();
-    setPos({
-      left: Math.max(4, Math.min(props.x, window.innerWidth - r.width - 4)),
-      top:  Math.max(4, Math.min(props.y, window.innerHeight - r.height - 4)),
-    });
+    fitMenu(el, props.x, props.y);
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); props.onClose(); }
       else if (e.key === 'Tab') { e.preventDefault(); props.onClose(); }
@@ -38,7 +34,7 @@ export function MenuShell(props: MenuShellProps) {
   return (
     <Portal>
       <div class="gmenu-backdrop" onMouseDown={props.onClose} onContextMenu={(e) => { e.preventDefault(); props.onClose(); }} />
-      <div ref={el} class="gmenu" role="menu" style={`left:${pos().left}px;top:${pos().top}px`} onContextMenu={(e) => e.preventDefault()}>
+      <div ref={el} class="gmenu" role="menu" style={`left:${props.x}px;top:${props.y}px`} onContextMenu={(e) => e.preventDefault()}>
         {props.children}
       </div>
     </Portal>
@@ -68,11 +64,18 @@ export function MenuItem(props: { label: string; hint?: string; onClick: () => v
     >
       <Show when={props.checked !== undefined}><span class="gmenu-check" aria-hidden="true">{props.checked ? '✓' : ''}</span></Show>
       <span class="gmenu-label">{props.label}</span>
-      <Show when={props.hint}><span class="gmenu-hint">{props.hint}</span></Show>
+      <Show when={props.hint ?? (props.disabled ? props.title : undefined)}>
+        {(hint) => <span class="gmenu-hint" classList={{ reason: !props.hint }} title={hint()}>{hint()}</span>}
+      </Show>
     </button>
   );
 }
 
 export function MenuSep() {
   return <div class="gmenu-sep" />;
+}
+
+/** Labelled group heading inside a long menu. */
+export function MenuSection(props: { label: string }) {
+  return <div class="gmenu-section" role="presentation">{props.label}</div>;
 }

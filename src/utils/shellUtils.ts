@@ -1,5 +1,7 @@
 // Pure helpers for the app shell, repo picker, sidebar and PR panel.
 
+import { formatRelative } from './dateFormat';
+
 export type HostedProvider = 'github' | 'gitlab' | 'bitbucket';
 
 export interface RemoteRepoRef {
@@ -117,11 +119,7 @@ export function repoStateLabel(state: string | null | undefined): string | null 
 
 export function formatRelativeSecs(ts: number | null | undefined, nowSecs = Date.now() / 1000): string {
   if (!ts) return 'never';
-  const diff = Math.max(0, Math.floor(nowSecs - ts));
-  if (diff < 60)    return 'just now';
-  if (diff < 3600)  return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  return `${Math.floor(diff / 86400)}d ago`;
+  return formatRelative(Math.min(ts, nowSecs), nowSecs);
 }
 
 /**

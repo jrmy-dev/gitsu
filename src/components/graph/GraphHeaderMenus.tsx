@@ -20,15 +20,15 @@ export function HiddenRefsMenu(props: HiddenRefsMenuProps): JSX.Element {
   const p = props.prefs;
   return (
     <MenuShell x={props.x} y={props.y} onClose={props.onClose}>
-      <MenuHeader kind="graph" title="Hidden refs" sub="Commits reachable only from hidden refs are not shown" />
+      <MenuHeader kind="Graph" title="Hidden refs" sub="Commits only reachable from hidden refs are not shown" />
       <Show when={p.solo.length}>
-        <MenuItem label={`Solo: ${p.solo.map(refDisplayName).join(', ')}`} hint="Stop" onClick={act(props.onStopSolo)} />
+        <MenuItem label={`Stop solo: ${p.solo.map(refDisplayName).join(', ')}`} onClick={act(props.onStopSolo)} />
       </Show>
       <For each={p.hidden}>
-        {(h) => <MenuItem label={refDisplayName(h)} hint="Show" onClick={act(() => props.onShow(h))} />}
+        {(h) => <MenuItem label={`Show ${refDisplayName(h)}`} onClick={act(() => props.onShow(h))} />}
       </For>
       <Show when={p.hideStashes}>
-        <MenuItem label="Stashes" hint="Show" onClick={act(props.onShowStashes)} />
+        <MenuItem label="Show stashes" onClick={act(props.onShowStashes)} />
       </Show>
       <Show when={!p.solo.length && !p.hidden.length && !p.hideStashes}>
         <div class="gmenu-empty">Nothing is hidden.</div>

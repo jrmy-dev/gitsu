@@ -106,13 +106,23 @@ export function ConfirmProvider(props: ParentProps) {
             <div
               ref={card}
               class="confirm-dialog gitsu-fadein"
+              classList={{ 'is-danger': !!p().dangerConfirm }}
               role="alertdialog"
               aria-modal="true"
               aria-labelledby={ids.title}
               aria-describedby={ids.message}
               onClick={(e) => e.stopPropagation()}
             >
-              <h3 class="confirm-title" id={ids.title}>{p().title}</h3>
+              <div class="confirm-head">
+                <Show when={p().dangerConfirm}>
+                  <span class="confirm-icon" aria-hidden="true">
+                    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M8 1.8 14.6 13.4H1.4L8 1.8Z" /><path d="M8 6.4v3.2" /><circle cx="8" cy="11.5" r="0.4" fill="currentColor" />
+                    </svg>
+                  </span>
+                </Show>
+                <h3 class="confirm-title" id={ids.title}>{p().title}</h3>
+              </div>
               <p class="confirm-message" id={ids.message}>{p().message}</p>
               <Show when={p().detail}>
                 <pre class="confirm-detail">{p().detail}</pre>
@@ -181,6 +191,15 @@ function PromptHost() {
     p?.resolve(result);
   };
 
+  // Typing something invalid is flagged at once; an empty field only disables the button, with its reason.
+  const liveError = () => {
+    const v = value().trim();
+    return v ? pendingPrompt()?.validate?.(v) ?? null : null;
+  };
+  const shownError = () => error() ?? liveError();
+  const emptyReason = () => (value().trim() ? null : pendingPrompt()?.validate?.('') ?? 'Enter a value');
+  const blocked = () => !value().trim() || !!liveError();
+
   const submit = () => {
     const p = pendingPrompt();
     if (!p) return;
@@ -214,6 +233,8 @@ function PromptHost() {
               <textarea
                 id={`${titleId}-input`}
                 class="form-input mono prompt-input prompt-textarea"
+                classList={{ invalid: !!shownError() }}
+                aria-invalid={!!shownError()}
                 value={value()}
                 rows={8}
                 placeholder={p().placeholder ?? ''}
@@ -231,6 +252,8 @@ function PromptHost() {
             <input
               id={`${titleId}-input`}
               class="form-input mono prompt-input"
+              classList={{ invalid: !!shownError() }}
+              aria-invalid={!!shownError()}
               value={value()}
               placeholder={p().placeholder ?? ''}
               aria-label={p().label ? undefined : p().title}
@@ -243,10 +266,11 @@ function PromptHost() {
               }}
             />
             </Show>
-            <Show when={error()}><div class="prompt-error">{error()}</div></Show>
+            <Show when={shownError()}><div class="prompt-error form-error" role="alert">{shownError()}</div></Show>
             <div class="confirm-actions">
+              <Show when={emptyReason()}><span class="modal-why">{emptyReason()}</span></Show>
               <button class="btn-secondary" onClick={() => close(null)}>Cancel</button>
-              <button class="btn-primary" onClick={submit}>{p().confirmLabel ?? 'OK'}</button>
+              <button class="btn-primary" disabled={blocked()} onClick={submit}>{p().confirmLabel ?? 'OK'}</button>
             </div>
           </div>
         </div>

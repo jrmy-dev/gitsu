@@ -92,7 +92,7 @@ export function CommitDetails(props: {
           <button class="btn-secondary" disabled={!props.sha} onClick={() => void copyHostingLink(props.repoId, { kind: 'commit', sha: props.sha ?? '' })}>Copy link</button>
           <button class="btn-secondary" disabled={!props.sha} onClick={() => void openHostingLink(props.repoId, { kind: 'commit', sha: props.sha ?? '' })}>Open on the web</button>
           <button class="btn-secondary" disabled={!props.sha} title="Explain this commit with your AI provider" onClick={() => { if (props.sha) explainCommits([props.sha]); }}>Explain with AI</button>
-          <button class="btn-primary" onClick={() => { props.onClose?.(); }}>Close</button>
+          <button class="btn-secondary" onClick={() => { props.onClose?.(); }}>Close</button>
         </>
       }
     >

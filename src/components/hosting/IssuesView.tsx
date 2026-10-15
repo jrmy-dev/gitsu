@@ -116,7 +116,7 @@ function NewIssueForm(props: { target: ReturnType<typeof repoTarget>; provider: 
       <label class="form-label">Title</label>
       <input class="form-input" autofocus value={title()} onInput={e => setTitle(e.currentTarget.value)} />
       <label class="form-label">Description</label>
-      <textarea class="form-input" rows={8} value={body()} onInput={e => setBody(e.currentTarget.value)} placeholder="Markdown" />
+      <textarea class="form-input resizable" rows={8} value={body()} onInput={e => setBody(e.currentTarget.value)} placeholder="Markdown" />
       <Show when={props.provider !== 'bitbucket'}>
         <label class="form-label">Labels (comma separated)</label>
         <input class="form-input" value={labels()} onInput={e => setLabels(e.currentTarget.value)} placeholder={(meta()?.labels ?? []).slice(0, 4).map(l => l.name).join(', ')} />
@@ -213,7 +213,7 @@ export function IssuesView(props: IssuesViewProps) {
 
   return (
     <ModalFrame title={`Issues · ${props.remote.owner}/${props.remote.name}`} subtitle={PROVIDER_LABEL[provider()]} width="1100px" onClose={closeModal}
-      footer={<button class="btn-primary" onClick={closeModal}>Close</button>}>
+      footer={<button class="btn-secondary" onClick={closeModal}>Close</button>}>
       <div class="hx-issues">
         <div class="hx-issue-list">
           <div class="hx-filters hx-filters-stacked">

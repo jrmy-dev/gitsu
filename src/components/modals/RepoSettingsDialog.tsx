@@ -22,7 +22,7 @@ function TriState(props: { label: string; value: boolean | null; fallback: boole
         value={props.value === null ? 'default' : onOff(props.value)}
         onChange={e => { const v = e.currentTarget.value; props.onChange(v === 'default' ? null : v === 'on'); }}
       >
-        <option value="default" selected={props.value === null}>{`${props.fallbackLabel ?? 'Global setting'} (${onOff(props.fallback)})`}</option>
+        <option value="default" selected={props.value === null}>{`${props.fallbackLabel ?? 'Same as Settings'} (${onOff(props.fallback)})`}</option>
         <option value="on" selected={props.value === true}>On</option>
         <option value="off" selected={props.value === false}>Off</option>
       </select>
@@ -80,7 +80,7 @@ export function RepoSettingsDialog(props: { repoId: string }) {
       onSubmit={save}
       footer={
         <>
-          <button class="btn-secondary" style="margin-right:auto" disabled={busy()} onClick={() => { setDraft(DEFAULT_REPO_SETTINGS); setTargetsText(''); }}>Use global settings</button>
+          <button class="btn-secondary" style="margin-right:auto" disabled={busy()} onClick={() => { setDraft(DEFAULT_REPO_SETTINGS); setTargetsText(''); }} title="Clear every override of this repository">Reset overrides</button>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
           <button class="btn-primary" disabled={busy() || loaded.loading || !!targetsError()} onClick={save}>Save</button>
         </>
@@ -88,7 +88,7 @@ export function RepoSettingsDialog(props: { repoId: string }) {
     >
       <div class="modal-form repo-settings">
         <p class="modal-hint">
-          These values apply to this repository only and win over Settings; "Global setting" follows Settings. They are kept by Gitsu, not in the repository.
+          These values apply to this repository only and win over Settings; "Same as Settings" follows the matching global setting. They are kept by Gitsu, not in the repository.
         </p>
 
         <h3 class="settings-section-title">Commit</h3>
@@ -98,7 +98,7 @@ export function RepoSettingsDialog(props: { repoId: string }) {
           <input
             id="repo-template"
             class="form-input mono"
-            placeholder="commit.template from Git config"
+            placeholder="Use Git config"
             value={draft().commit_template ?? ''}
             onInput={e => patch({ commit_template: e.currentTarget.value || null })}
           />
@@ -121,11 +121,11 @@ export function RepoSettingsDialog(props: { repoId: string }) {
             value={draft().pull_mode ?? 'default'}
             onChange={e => { const v = e.currentTarget.value; patch({ pull_mode: v === 'default' ? null : v as PullMode }); }}
           >
-            <option value="default" selected={draft().pull_mode === null}>{`Global setting (${PULL_MODE_LABELS[g().pull_mode]})`}</option>
+            <option value="default" selected={draft().pull_mode === null}>{`Same as Settings (${PULL_MODE_LABELS[g().pull_mode]})`}</option>
             <For each={['ff-only', 'merge', 'rebase'] as PullMode[]}>{(m) => <option value={m} selected={draft().pull_mode === m}>{PULL_MODE_LABELS[m]}</option>}</For>
           </select>
         </label>
-        <TriState label="Download Git LFS objects after a pull" value={draft().lfs_auto_pull} fallback={true} fallbackLabel="Default" onChange={v => patch({ lfs_auto_pull: v })} />
+        <TriState label="Download Git LFS objects after a pull" value={draft().lfs_auto_pull} fallback={true} fallbackLabel="Gitsu default" onChange={v => patch({ lfs_auto_pull: v })} />
         <TriState label="Update submodules after a checkout or pull" value={draft().auto_update_submodules} fallback={g().submodule_auto_update} onChange={v => patch({ auto_update_submodules: v })} />
         <TriState label="Fetch submodules when fetching" value={draft().fetch_submodules} fallback={g().submodule_fetch_recursive} onChange={v => patch({ fetch_submodules: v })} />
         <p class="settings-hint">Only initialized submodules are updated or fetched; a failure is reported as a warning.</p>
@@ -135,12 +135,12 @@ export function RepoSettingsDialog(props: { repoId: string }) {
         <input
           id="repo-targets"
           class="form-input mono"
-          placeholder={g().conflict_prediction_targets.trim() ? `Global setting: ${g().conflict_prediction_targets}` : 'main, release/2.0'}
+          placeholder={g().conflict_prediction_targets.trim() ? `Same as Settings: ${g().conflict_prediction_targets}` : 'main, release/2.0'}
           value={targetsText()}
           onInput={e => setTargetsText(e.currentTarget.value)}
         />
         <Show when={targetsError()} fallback={<p class="settings-hint">The branches the current branch is compared with; empty: Settings › Git › Target branches, else the remote's default branch.</p>}>
-          <p class="settings-hint error">{targetsError()}</p>
+          <p class="settings-hint error" role="alert">{targetsError()}</p>
         </Show>
 
         <h3 class="settings-section-title">Repository management</h3>

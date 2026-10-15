@@ -95,14 +95,17 @@ export function ApplyPatchModal() {
                   </div>
                 )}</For>
               </div>
-              <div class="rebase-options">
-                <label title="git am --3way: one commit per patch, with its author and message">
-                  <input type="radio" name="patch-mode" checked={mode()} disabled={!p().commits.length} onChange={() => setAsCommits(true)} /> Apply as commits
+              <fieldset class="patch-modes">
+                <legend class="form-label">How to apply</legend>
+                <label class="patch-mode" title="git am --3way">
+                  <input type="radio" name="patch-mode" checked={mode()} disabled={!p().commits.length} onChange={() => setAsCommits(true)} />
+                  <span><strong>As commits</strong><span class="patch-mode-note">{p().commits.length ? 'One commit per patch, keeping its author and message.' : 'Not available: this patch has no commit information.'}</span></span>
                 </label>
-                <label title="git apply --3way: change the working tree and the index, without committing">
-                  <input type="radio" name="patch-mode" checked={!mode()} onChange={() => setAsCommits(false)} /> Apply to the working tree
+                <label class="patch-mode" title="git apply --3way">
+                  <input type="radio" name="patch-mode" checked={!mode()} onChange={() => setAsCommits(false)} />
+                  <span><strong>To the working tree</strong><span class="patch-mode-note">Stages the changes without committing them.</span></span>
                 </label>
-              </div>
+              </fieldset>
             </>
           )}
         </Show>

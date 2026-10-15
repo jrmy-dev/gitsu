@@ -8,6 +8,7 @@ import { openExternal } from '../../utils/external';
 import { AIStyleSettings } from '../ai/AIStyleSettings';
 import { ModelCombobox } from '../ai/ModelCombobox';
 import { AUTO_MODEL, defaultModel, type ModelList } from '../../utils/aiModels';
+import { friendlyAiError } from '../../utils/settingsValidation';
 
 const DEFAULT_BASE_URL: Partial<Record<string, string>> = {
   ollama: 'http://localhost:11434',
@@ -72,6 +73,8 @@ export function AISettings(props: { onClose?: () => void }) {
   const [listBaseUrl, setListBaseUrl] = createSignal('');
   const [listRefresh, setListRefresh] = createSignal(0);
   let modelInput: HTMLInputElement | undefined;
+  let saveStyles: (() => Promise<boolean>) | undefined;
+  const [stylesDirty, setStylesDirty] = createSignal(false);
 
   // Populate from loaded config
   createResource(() => saved(), (data) => {
@@ -144,10 +147,17 @@ export function AISettings(props: { onClose?: () => void }) {
       setTestMsg(`✓ ${currentProvider().nm} reachable · ${Date.now() - start}ms`);
     } catch (e) {
       setTestOk(false);
-      setTestMsg(`✗ ${errorMessage(e, 'Connection failed')}`);
+      setTestMsg(`✗ ${friendlyAiError(errorMessage(e, 'Connection failed'))}`);
     } finally {
       setTesting(false);
     }
+  };
+
+  const saveBlock = () => {
+    if (saving()) return 'Saving…';
+    if (loadError()) return 'Settings could not be loaded — reopen this dialog to retry';
+    if (needsKey() && !keySaved() && !apiKey().trim()) return `Enter your ${currentProvider().nm} API key to save`;
+    return null;
   };
 
   const handleSave = async () => {
@@ -155,6 +165,7 @@ export function AISettings(props: { onClose?: () => void }) {
     if (!m) { showToast('Model name required', 'error'); return; }
     setSaving(true);
     try {
+      if (stylesDirty() && saveStyles && !(await saveStyles())) return;
       await invoke('cmd_save_ai_settings', {
         provider: provider(),
         model: m,
@@ -182,13 +193,13 @@ export function AISettings(props: { onClose?: () => void }) {
           <button class="btn-secondary" onClick={testConnection} disabled={testing()}>
             {testing() ? 'Testing…' : 'Test connection'}
           </button>
-          <span class="ai-test-msg" classList={{ ok: testOk() === true, fail: testOk() === false }} title={testMsg()}>{testMsg()}</span>
+          <span class="ai-test-msg" role="status" classList={{ ok: testOk() === true, fail: testOk() === false }} title={testMsg()}>{testMsg()}</span>
           <button class="btn-secondary" onClick={() => { props.onClose?.(); closeModal(); }}>Cancel</button>
           <button
             class="btn-primary"
             onClick={handleSave}
-            disabled={saving() || !!loadError() || (needsKey() && !keySaved() && !apiKey().trim())}
-            title={loadError() ? 'Settings could not be loaded — reopen this dialog to retry' : undefined}
+            disabled={!!saveBlock()}
+            title={saveBlock() ?? undefined}
           >
             {saving() ? 'Saving…' : 'Save'}
           </button>
@@ -208,7 +219,10 @@ export function AISettings(props: { onClose?: () => void }) {
               <div
                 class="ai-provider-card"
                 classList={{ active: provider() === p.id }}
-                style={provider() === p.id ? `border-color:${p.color};background:${p.color}1a` : ''}
+                role="radio"
+                aria-checked={provider() === p.id}
+                tabindex="0"
+                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } }}
                 onClick={() => {
                   const own = saved()?.provider === p.id;
                   setProvider(p.id);
@@ -221,6 +235,7 @@ export function AISettings(props: { onClose?: () => void }) {
                 <span class="provider-card-dot" style={`background:${p.color}`} />
                 <span class="provider-card-name">{p.nm}</span>
                 <span class="provider-card-count">{p.desc}</span>
+                <Show when={provider() === p.id}><span class="provider-card-check" aria-hidden="true">✓</span></Show>
               </div>
             )}</For>
           </div>
@@ -234,7 +249,7 @@ export function AISettings(props: { onClose?: () => void }) {
               <input
                 class="form-input mono"
                 type="password"
-                placeholder={keySaved() ? '••••••••  (key saved — paste new to update)' : 'sk-…'}
+                placeholder={keySaved() ? 'Paste a new key to replace the saved one' : 'Paste your API key'}
                 value={apiKey()}
                 onInput={e => setApiKey(e.currentTarget.value)}
                 style="flex:1"
@@ -248,10 +263,10 @@ export function AISettings(props: { onClose?: () => void }) {
               </button>
             </div>
             <Show when={keySaved()}>
-              <div style="font-size:11px;color:var(--feat);margin-top:4px">✓ Key saved in OS keychain</div>
+              <div class="ai-key-status ok">✓ A key is saved in the OS keychain. Leave the field empty to keep it.</div>
             </Show>
             <Show when={!keySaved()}>
-              <div style="font-size:11px;color:var(--fg-4);margin-top:4px">Stored in OS keychain — never logged or transmitted.</div>
+              <div class="ai-key-status">Stored in the OS keychain, never logged.</div>
             </Show>
             <Show when={provider() === 'openrouter'}>
               <div class="ai-note model-key-note">
@@ -267,7 +282,7 @@ export function AISettings(props: { onClose?: () => void }) {
           <label class="form-label">Base URL {provider() === 'ollama' ? '' : '(optional)'}</label>
           <input
             class="form-input mono"
-            placeholder={DEFAULT_BASE_URL[provider()] ?? 'Default endpoint'}
+            placeholder={DEFAULT_BASE_URL[provider()] ?? 'Empty for the default endpoint, or e.g. https://proxy.example.com/v1'}
             value={baseUrl()}
             onInput={e => setBaseUrl(e.currentTarget.value)}
             onChange={e => setListBaseUrl(e.currentTarget.value)}
@@ -287,7 +302,7 @@ export function AISettings(props: { onClose?: () => void }) {
                 : modelList()?.source === 'fallback'
                   ? 'Built-in list'
                   : modelList()
-                    ? `${modelList()!.models.length} models${freeCount() ? ` · ${freeCount()} free` : ''}`
+                    ? `${modelList()!.models.length} models${freeCount() ? ` (${freeCount()} free)` : ''}`
                     : ''}
             </span>
             <button
@@ -338,6 +353,10 @@ export function AISettings(props: { onClose?: () => void }) {
               <div
                 class="ai-provider-card"
                 classList={{ active: template() === t.id }}
+                role="radio"
+                aria-checked={template() === t.id}
+                tabindex="0"
+                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); } }}
                 onClick={() => setTemplate(t.id)}
                 style="flex:1"
               >
@@ -348,7 +367,7 @@ export function AISettings(props: { onClose?: () => void }) {
           </div>
         </div>
 
-        <AIStyleSettings />
+        <AIStyleSettings onReady={api => { saveStyles = api.save; }} onDirty={setStylesDirty} />
       </div>
     </ModalFrame>
   );

@@ -340,3 +340,52 @@ input[type="radio"]:disabled {
 
 /* ── Brand mark on the welcome screen ──────────────────────────────────── */
 .welcome-mark { display: inline-flex; margin-bottom: var(--space-md); animation: g-rise var(--dur-slow) var(--ease-emphasized) backwards; }
+
+/* ── Graph audit fixes ────────────────────────────────────────────────────── */
+/* Selection is neutral blue: distinct from hover (grey), HEAD pills (lane fill) and the salmon accent. */
+.gr-row.selected { background: color-mix(in srgb, var(--focus-ring) 16%, var(--bg)); }
+.gr-row.selected:hover { background: color-mix(in srgb, var(--focus-ring) 22%, var(--bg)); }
+.gr-row.selected::before { background: var(--focus-ring); }
+.gr-row.dimmed > .gr-refs,
+.gr-row.dimmed > .gr-msg,
+.gr-row.dimmed > .gr-author,
+.gr-row.dimmed > .gr-sha,
+.gr-row.dimmed > .gr-time,
+.gr-row.dimmed > .gr-changes { opacity: 0.55; }
+.graph-node.dimmed { opacity: 0.5; }
+.gr-row.wip { background: transparent; }
+.gr-row.wip.selected { background: color-mix(in srgb, var(--focus-ring) 16%, var(--bg)); }
+.gr-wip-label {
+  padding: 1px 6px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm);
+  font-family: var(--font-sans, inherit); font-size: 10.5px; font-style: normal; font-weight: 600;
+  letter-spacing: 0.04em; color: var(--fg-2);
+}
+.gr-avatar { box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) 22%, transparent); }
+.gr-skeleton .sk { background: color-mix(in srgb, var(--fg) 12%, var(--bg)); }
+.gr-empty-error {
+  max-width: 480px; max-height: 120px; overflow: auto; padding: 8px 10px; text-align: left; user-select: text;
+  font-family: var(--font-mono); font-size: 11.5px; color: var(--fg-2);
+  background: var(--bg-2); border: 1px solid var(--border-strong); border-left: 3px solid var(--removed); border-radius: var(--radius-sm);
+}
+/* Multi-selection bar docked under the rows instead of floating over them. */
+.gr-multi-bar {
+  position: static; transform: none; flex-shrink: 0; flex-wrap: wrap; row-gap: 4px;
+  border-width: 1px 0 0; border-radius: 0; box-shadow: none; padding: 6px 12px; background: var(--bg-2);
+}
+.gr-multi-count { margin-right: auto; font-weight: 600; color: var(--fg); }
+/* A configured provider reads as ready (green), never as the red error accent. */
+.provider-dot { background: var(--added); }
+
+/* Drag and drop: say plainly when the pointer is over a target that cannot take the dragged item. */
+.gitsu-drop-target-accept { outline-color: var(--fg-3); }
+.gitsu-drop-target-accept.gitsu-drop-target-invalid {
+  outline: 2px solid var(--removed); background-color: color-mix(in srgb, var(--removed) 10%, transparent);
+}
+body.dnd-invalid .dnd-ghost { border-color: var(--removed); color: var(--fg-2); }
+body.dnd-invalid .dnd-ghost::before { content: "\2298\00a0"; color: var(--removed); }
+.dnd-ghost { background: var(--bg-3); opacity: 0.95; }
+
+/* Several branches selected in the sidebar: the selection stays readable under a context menu. */
+.sidebar-branch-row.multi-selected, .sidebar-branch-row.multi-selected:hover {
+  background: color-mix(in srgb, var(--focus-ring) 22%, var(--bg)); box-shadow: inset 2px 0 0 var(--focus-ring);
+}

@@ -3,7 +3,7 @@ import { createSignal, For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { externalHref, renderMarkdown } from '../../utils/markdown';
 import { openExternal } from '../../utils/external';
-import { statusClass, statusLabel } from '../../utils/hosting';
+import { friendlyError, statusClass, statusLabel } from '../../utils/hosting';
 import { exactDate, formatDate } from '../../utils/dateFormat';
 import type { StatusState } from '../../types';
 import '../../styles/fileviews.css';
@@ -75,5 +75,28 @@ export function ReplyBox(props: { placeholder: string; label: string; onSend: (b
       />
       <button class="btn-secondary" disabled={busy() || !body().trim()} onClick={send}>{busy() ? 'Sending…' : props.label}</button>
     </div>
+  );
+}
+
+/** Empty / not-connected / error state: a title, a hint and the actions that get the user out of it. */
+export function StateNotice(props: { title: string; text?: string; detail?: string; tone?: 'error'; children?: JSX.Element }): JSX.Element {
+  return (
+    <div class="hx-notice" classList={{ error: props.tone === 'error' }} role={props.tone === 'error' ? 'alert' : 'status'}>
+      <p class="hx-notice-title">{props.title}</p>
+      <Show when={props.text}><p class="hx-notice-text">{props.text}</p></Show>
+      <Show when={props.detail}><p class="hx-notice-detail">{props.detail}</p></Show>
+      <Show when={props.children}><div class="hx-notice-actions">{props.children}</div></Show>
+    </div>
+  );
+}
+
+/** A failed request: friendly title, raw message as secondary detail, retry and (when useful) reconnect. */
+export function ErrorNotice(props: { message: string; onRetry?: () => void; onReconnect?: () => void; heading?: string }): JSX.Element {
+  const f = () => friendlyError(props.message);
+  return (
+    <StateNotice tone="error" title={props.heading ?? f().title} text={props.heading ? f().title + (f().hint ? `. ${f().hint}` : '') : f().hint} detail={f().detail}>
+      <Show when={props.onRetry}><button class="btn-secondary" onClick={props.onRetry}>Retry</button></Show>
+      <Show when={props.onReconnect && f().reauth}><button class="btn-primary" onClick={props.onReconnect}>Open Settings › Accounts</button></Show>
+    </StateNotice>
   );
 }

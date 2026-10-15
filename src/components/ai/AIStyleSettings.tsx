@@ -10,7 +10,8 @@ import {
 import '../../styles/ai.css';
 
 /** Presets, custom instructions per AI feature, and the maximum input size. Saved on its own. */
-export function AIStyleSettings() {
+export function AIStyleSettings(props: { onReady?: (api: { save: () => Promise<boolean> }) => void; onDirty?: (dirty: boolean) => void }) {
+  props.onReady?.({ save: () => save() });
   const [styles, setStyles] = createSignal<AIStyles>(emptyStyles());
   const [feature, setFeature] = createSignal<AiFeature>('commit');
   const [loadError, setLoadError] = createSignal<string | null>(null);
@@ -25,19 +26,22 @@ export function AIStyleSettings() {
     }
   });
 
-  const update = (next: AIStyles) => { setStyles(next); setDirty(true); };
+  const markDirty = (d: boolean) => { setDirty(d); props.onDirty?.(d); };
+  const update = (next: AIStyles) => { setStyles(next); markDirty(true); };
   const style = () => styleOf(styles(), feature());
   const allowed = () => presetsFor(feature());
 
-  async function save() {
+  // Saved together with the provider settings by the dialog's own Save button.
+  async function save(): Promise<boolean> {
     setSaving(true);
     try {
       setStyles(await invoke<AIStyles>('cmd_save_ai_styles', { styles: styles() }));
       resetAiConsentCache();
-      setDirty(false);
-      showToast('AI styles saved', 'success');
+      markDirty(false);
+      return true;
     } catch (e) {
       toastError(e, 'Could not save AI styles');
+      return false;
     } finally {
       setSaving(false);
     }
@@ -111,9 +115,6 @@ export function AIStyleSettings() {
           />
         </label>
         <span class="ai-preset-hint">Larger inputs are shortened. Files that look like secrets (.env, keys) are never sent.</span>
-        <button class="btn-secondary" disabled={saving() || !dirty() || !!loadError()} onClick={() => void save()}>
-          {saving() ? 'Saving…' : 'Save styles'}
-        </button>
       </div>
     </div>
   );

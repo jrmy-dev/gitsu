@@ -56,8 +56,8 @@ export function StatusBar(): JSX.Element {
 
   return (
     <div class="statusbar">
-      <Show when={repo()} fallback={
-        <span class="sb-mono sb-muted">No repository open</span>
+      <Show when={repo()?.missing ? undefined : repo()} fallback={
+        <span class="sb-mono sb-muted">{repo()?.missing ? `${repo()!.name} — folder not found` : 'No repository open'}</span>
       }>
         {(r) => (
           <>
@@ -115,7 +115,7 @@ export function StatusBar(): JSX.Element {
         <span class="sb-sep">·</span>
       </Show>
 
-      <Show when={repo()}>
+      <Show when={repo() && !repo()!.missing}>
         <span class="sb-mono sb-muted" title="Last fetch from remote">last fetch · {formatRelativeSecs(repo()?.last_fetch, now())}</span>
         <span class="sb-sep">·</span>
         <span class="sb-mono sb-muted sb-sync">
@@ -135,6 +135,7 @@ export function StatusBar(): JSX.Element {
       <button
         class="sb-terminal-toggle"
         classList={{ active: activityOpen() }}
+        aria-pressed={activityOpen()}
         onClick={() => setActivityOpen(v => !v)}
         title={`Activity log: operations, Git commands and hooks${shortcutHint('activityLog') ? ` (${shortcutHint('activityLog')})` : ''}`}
       >
@@ -143,6 +144,7 @@ export function StatusBar(): JSX.Element {
       <button
         class="sb-terminal-toggle"
         classList={{ active: terminalOpen() }}
+        aria-pressed={terminalOpen()}
         onClick={() => setTerminalOpen(v => !v)}
         title={`Toggle terminal (${shortcutHint('terminal')})`}
       >

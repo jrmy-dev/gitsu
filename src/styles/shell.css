@@ -1,0 +1,95 @@
+/* App shell screens: missing repo, repo management, welcome, palette, shortcuts, tabs, activity, overlays. */
+
+/* ── Sidebar: links are neutral (red is for errors), missing-repo and no-match messages ── */
+.sidebar-add-btn-text { color: var(--fg-2); }
+.sidebar-add-btn-text:hover { color: var(--fg); text-decoration: underline; }
+.sidebar-missing { gap: 4px; }
+.sidebar-missing strong { color: var(--fg-2); font-weight: 600; font-size: 12.5px; }
+.sidebar-missing-actions { display: flex; gap: 14px; margin-top: 6px; }
+.sb-row.graph-hidden > .sb-row-name, .sb-row.graph-hidden > .sb-row-icon { opacity: 0.65; font-style: italic; }
+
+/* ── Missing repository panel ── */
+.missing-repo { max-width: 460px; margin: auto; padding: 28px 32px; gap: 8px; text-align: center; align-items: center; }
+.missing-repo .app-empty-title { font-size: 16px; }
+.missing-repo .app-empty-sub { overflow-wrap: anywhere; line-height: 1.55; }
+.missing-repo-path { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-3); overflow-wrap: anywhere; }
+.missing-repo-actions { margin-top: 10px; }
+
+/* ── Repository management ── */
+.rm-head { position: relative; z-index: 2; box-shadow: 0 1px 0 var(--border), 0 4px 10px -8px rgba(0, 0, 0, 0.35); background: var(--bg); }
+.rm-colhead { display: flex; align-items: center; gap: 8px; padding: 6px 26px; font-size: var(--fs-xs); color: var(--fg-3); border-bottom: 1px solid var(--border); background: var(--bg); }
+.rm-colhead-main { flex: 1; min-width: 0; padding-left: 28px; }
+.rm-actions-spacer { width: 158px; flex-shrink: 0; }
+.rm-status { min-width: 0; min-height: 0; flex-shrink: 0; width: 360px; display: flex; gap: 8px; align-items: center; justify-content: flex-start; }
+.rm-status > .rm-branch { width: 120px; flex-shrink: 0; }
+.rm-col-changes { width: 56px; flex-shrink: 0; }
+.rm-col-sync { width: 76px; flex-shrink: 0; }
+.rm-col-fetch { width: 80px; flex-shrink: 0; text-align: right; }
+.rm-status-wide { flex: 1; }
+.rm-actions { width: 158px; flex-shrink: 0; justify-content: flex-end; }
+.rm-btn { font-size: var(--fs-xs); }
+.rm-btn-icon { min-width: 24px; padding-inline: 6px; }
+.rm-open-pill { font-size: var(--fs-xs); font-weight: 500; padding: 0 6px; border-radius: 999px; color: var(--fg-3); background: var(--bg-3); }
+.rm-section-head { padding-top: 4px; }
+.rm-no-match { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 48px 16px; color: var(--fg-3); }
+.rm-no-match strong { color: var(--fg-2); font-weight: 500; }
+.rm-ws-card { transition: background 120ms, border-color 120ms; }
+.rm-ws-card:hover { background: var(--bg-2); }
+.rm-ws-card.selected { background: var(--bg-2); border-color: var(--ws-color); box-shadow: 0 0 0 1px var(--ws-color); }
+.rm-th { color: var(--fg-2); }
+.rm-na { font-size: var(--fs-xs); }
+.rm-missing { font-weight: 500; }
+
+/* ── Welcome ── */
+.welcome { align-items: safe center; }
+.welcome-inner { max-width: 720px; margin-block: auto; }
+.welcome-tips-list { grid-template-columns: minmax(150px, max-content) 1fr; }
+
+/* ── Command palette ── */
+.palette { max-height: calc(100vh - 12vh - 24px); }
+.palette-list { flex: 1; min-height: 40px; }
+.palette-hit { background: transparent; color: var(--fg); font-weight: 700; text-decoration: underline; text-decoration-color: var(--accent-2); text-underline-offset: 3px; }
+.palette-option.disabled .palette-label, .palette-option.disabled .palette-side { opacity: 0.55; }
+.palette-option.disabled .palette-detail { opacity: 0.7; }
+.palette-label { max-width: 60%; }
+.palette-side { flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 120px; }
+.palette-reason { font-style: normal; }
+.palette-footer { flex-wrap: wrap; }
+
+/* ── Keyboard shortcuts overlay ── */
+.shortcut-row { gap: 16px; border-radius: 0; background: none; border-bottom: 1px solid color-mix(in oklch, var(--border) 60%, transparent); }
+.shortcut-row:nth-child(odd) { background: none; }
+.shortcut-action { min-width: 0; }
+.shortcut-kbd { flex-shrink: 0; white-space: nowrap; font-size: var(--fs-xs); color: var(--fg-2); }
+
+/* ── Tabs ── */
+.repo-tab-branch { color: var(--fg-3); }
+.repo-tab.missing .repo-tab-name, .repo-tab.missing .repo-tab-branch { opacity: 1; text-decoration: none; color: var(--fg-2); }
+.repo-tab.missing .repo-tab-dot { background: transparent; border: 1.5px solid var(--fg-4); }
+.repo-tab-missing {
+  flex-shrink: 0; margin-left: auto; font-size: var(--fs-xs); font-weight: 500; line-height: 1.4;
+  padding: 0 6px; border-radius: 999px; color: var(--removed);
+  background: color-mix(in oklch, var(--removed) 12%, transparent);
+}
+
+/* ── Activity panel ── */
+.activity-panel { height: auto; max-height: min(260px, 40vh); font-size: var(--fs-sm); }
+.activity-head { gap: 8px; }
+.activity-head .btn-secondary { height: 24px; padding: 0 10px; font-size: var(--fs-xs); }
+.activity-head .gr-multi-close { width: 24px; height: 24px; font-size: 16px; }
+.activity-line { padding: 5px 10px; }
+.activity-time, .activity-duration { color: var(--fg-3); font-size: var(--fs-xs); min-width: 62px; }
+.activity-duration { min-width: 44px; text-align: right; }
+.activity-badge { min-width: 40px; text-align: center; font-size: var(--fs-xs); }
+.activity-name { font-size: var(--fs-sm); }
+.activity-repo, .activity-status { font-size: var(--fs-xs); }
+
+/* ── Drop overlay ── */
+.app-drop-overlay { background: color-mix(in oklch, var(--bg) 82%, transparent); border: 3px solid var(--accent); border-radius: var(--radius-lg); }
+.app-drop-card { font-size: var(--fs-lg); padding: 18px 28px; background: var(--bg-2); }
+
+/* ── Crash screen ── */
+.app-crash-card { max-width: 640px; padding: 32px; }
+.app-crash-title { font-size: 20px; }
+.app-crash-sub { font-size: var(--fs-md); }
+.app-crash-detail { max-height: 240px; font-size: var(--fs-xs); user-select: text; }

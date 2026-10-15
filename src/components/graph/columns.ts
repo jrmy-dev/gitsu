@@ -130,11 +130,38 @@ export function visibleColumns(l: ColumnLayout): ColumnState[] {
   return l.columns.filter(c => c.visible);
 }
 
+/** The message column keeps at least this much room before secondary columns are dropped. */
+export const MIN_MESSAGE_WIDTH = 220;
+/** Least important first. */
+const DROP_ORDER: ColumnId[] = ['changes', 'sha', 'author', 'date'];
+const NARROW_REFS_WIDTH = 120;
+
+/**
+ * Layout actually rendered for a graph `containerWidth` px wide: secondary columns are
+ * dropped (changes, SHA, author, date) and the refs column shrinks until the message
+ * column has MIN_MESSAGE_WIDTH. The stored layout is untouched.
+ */
+export function fitColumns(l: ColumnLayout, containerWidth: number, graphWidth: number): ColumnLayout {
+  if (!(containerWidth > 0)) return l;
+  const used = (cols: ColumnState[]) => cols.reduce((n, c) => n + (!c.visible ? 0 : c.id === 'graph' ? graphWidth : c.id === 'message' ? 0 : c.width), 0);
+  let cols = l.columns;
+  const room = () => containerWidth - used(cols) - MIN_MESSAGE_WIDTH;
+  const narrowRefs = () => { cols = cols.map(c => (c.id === 'refs' && c.width > NARROW_REFS_WIDTH ? { ...c, width: NARROW_REFS_WIDTH } : c)); };
+  for (const id of DROP_ORDER) {
+    if (room() >= 0) break;
+    if (id === 'date') narrowRefs();
+    if (room() >= 0) break;
+    cols = cols.map(c => (c.id === id ? { ...c, visible: false } : c));
+  }
+  if (room() < 0) narrowRefs();
+  return cols === l.columns ? l : { ...l, columns: cols };
+}
+
 /** CSS grid-template-columns for the visible columns. */
 export function gridTemplate(l: ColumnLayout, graphWidth: number): string {
   return visibleColumns(l).map(c => {
     if (c.id === 'graph') return `${graphWidth}px`;
-    if (c.id === 'message') return 'minmax(80px, 1fr)';
+    if (c.id === 'message') return 'minmax(120px, 1fr)';
     return `${c.width}px`;
   }).join(' ');
 }

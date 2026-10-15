@@ -3,6 +3,7 @@
 import { createSignal, For, onMount, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { appSettings, updateAppSettings, type AppSettings } from '../stores/appStore';
+import { formatShortcut } from '../keys';
 import { detectTools, detectedTools, type ToolInfo } from '../externalTools';
 
 type ToolKey = 'external_editor' | 'external_terminal' | 'diff_tool' | 'merge_tool';
@@ -67,7 +68,7 @@ export function ToolsSettings(): JSX.Element {
     <div class="settings-section modal-form" style="padding-top:8px">
       <p class="settings-hint">
         Tools found on this computer are listed by name.
-        <button class="diff-tool-btn" style="margin-left:8px" disabled={busy()} onClick={() => void rescan()}>{busy() ? 'Scanning…' : 'Scan again'}</button>
+        <button class="btn-secondary" style="margin-left:8px" disabled={busy()} onClick={() => void rescan()}>{busy() ? 'Scanning…' : 'Scan again'}</button>
       </p>
 
       <ToolRow id="settings-editor" label="External editor" setting="external_editor" command="external_editor_command"
@@ -78,7 +79,7 @@ export function ToolsSettings(): JSX.Element {
         none="First one found" options={toOptions(detectedTools()?.terminals)}
         placeholders="$REPO (the folder to open)" example={'myterm --cwd "$REPO"'} />
 
-      <ToolRow id="settings-diff-tool" label="Diff tool (Ctrl/⌘+D)" setting="diff_tool" command="diff_tool_command"
+      <ToolRow id="settings-diff-tool" label={`Diff tool (${formatShortcut('Mod+D')})`} setting="diff_tool" command="diff_tool_command"
         none="None" options={[...gitOption(detectedTools()?.git_diff_tool, 'diff.tool'), ...toOptions(detectedTools()?.diff_tools)]}
         placeholders="$LOCAL (before), $REMOTE (after), $MERGED / $FILE (working file)" example={'mydiff "$LOCAL" "$REMOTE"'} />
 

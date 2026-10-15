@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, For, Show } from 'solid-js';
 import { GitConfigEditor } from './GitConfigEditor';
 import { SigningSettings } from './SigningSettings';
 import { SyncSettings } from './SyncSettings';
@@ -8,6 +8,7 @@ import { sendNotification } from '../utils/notifications';
 import { setBackgroundNotifications } from '../actions/settingsActions';
 import { checkForUpdates } from '../stores/updateStore';
 import { getVersion } from '@tauri-apps/api/app';
+import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './modals/ModalFrame';
 import { closeModal, openModal, activeModal, appSettings, updateAppSettings, resetAppSettings } from '../stores/appStore';
 import { confirm } from './ConfirmDialog';
@@ -25,6 +26,9 @@ import { TerminalSettings } from './TerminalSettings';
 import { AgentSettings } from './AgentSettings';
 import { SubmoduleGlobalSettings } from './repoTools/SubmoduleDialogs';
 import { validateRefName } from '../utils/refNames';
+import { AUTO_MODEL } from '../utils/aiModels';
+import { openExternal } from '../utils/external';
+import { fetchIntervalError } from '../utils/settingsValidation';
 
 type Tab = 'appearance' | 'editor' | 'graph' | 'terminal' | 'agents' | 'general' | 'git' | 'gitconfig' | 'signing' | 'tools' | 'ssh' | 'ai' | 'accounts' | 'shortcuts' | 'about';
 
@@ -61,15 +65,14 @@ export function SettingsPanel() {
   );
   const s = appSettings;
   const [version] = createResource(() => getVersion().catch(() => null));
+  const [aiStatus] = createResource(() => invoke<{ provider: string; model: string; has_key: boolean }>('cmd_get_ai_settings')
+    .then(d => ({ provider: d.provider, model: d.model === AUTO_MODEL ? 'auto' : d.model, ready: d.has_key || d.provider === 'ollama' }))
+    .catch(() => null));
   const [fetchDraft, setFetchDraft] = createSignal<string | null>(null);
 
   const fetchError = () => {
     const v = fetchDraft();
-    if (v === null) return null;
-    const n = Number(v);
-    if (!Number.isInteger(n) || n < 0) return 'Enter a whole number of seconds';
-    if (n > 0 && n < 30) return 'Minimum is 30 seconds (or 0 to disable)';
-    return null;
+    return v === null ? null : fetchIntervalError(v);
   };
 
   const commitFetch = () => {
@@ -80,6 +83,11 @@ export function SettingsPanel() {
   };
 
   const branchError = () => validateRefName(s().default_branch || '', 'branch');
+
+  let contentRef: HTMLDivElement | undefined;
+  // Each tab starts at the top; a stale offset left the previous tab's scroll position (blank pane).
+  createEffect(() => { activeTab(); contentRef?.scrollTo({ top: 0 }); });
+  const tabLabel = () => TABS.find(t => t.id === activeTab())?.label ?? '';
 
   const [checking, setChecking] = createSignal(false);
   const [checkResult, setCheckResult] = createSignal<string | null>(null);
@@ -108,8 +116,8 @@ export function SettingsPanel() {
   async function resetAll() {
     const ok = await confirm({
       title: 'Reset all settings?',
-      message: 'Theme, density, editor, interface preferences, identity, auto-fetch, terminal, tab grouping, key bindings and confirmation preferences go back to their defaults. Accounts, AI keys and Git profiles are kept.',
-      confirmLabel: 'Reset settings',
+      message: 'Every Gitsu setting (theme, density, editor, terminal, identity, auto-fetch, key bindings, confirmations…) goes back to its default. Your Git config files, accounts, AI keys and Git profiles are not changed.',
+      confirmLabel: 'Reset all settings',
       dangerConfirm: true,
     });
     if (!ok) return;
@@ -125,8 +133,8 @@ export function SettingsPanel() {
   return (
     <ModalFrame title="Settings" width="820px" footer={
       <>
-        <button class="btn-secondary settings-reset-btn" onClick={resetAll}>Reset to defaults</button>
-        <button class="btn-primary" onClick={() => { commitFetch(); closeModal(); }}>Done</button>
+        <button class="btn-secondary settings-reset-btn" title="Resets every Gitsu setting; Git config, accounts and AI keys are kept" onClick={resetAll}>Reset all settings…</button>
+        <button class="btn-secondary" onClick={() => { commitFetch(); closeModal(); }}>Done</button>
       </>
     }>
       <div class="settings-layout">
@@ -137,6 +145,7 @@ export function SettingsPanel() {
                 class="settings-nav-item"
                 role="tab"
                 aria-selected={activeTab() === tab.id}
+                ref={el => createEffect(() => { if (activeTab() === tab.id) el.scrollIntoView({ block: 'nearest' }); })}
                 classList={{ active: activeTab() === tab.id }}
                 onClick={() => setActiveTab(tab.id)}
               >
@@ -146,7 +155,8 @@ export function SettingsPanel() {
           </For>
         </nav>
 
-        <div class="settings-content">
+        <div class="settings-content" ref={contentRef}>
+          <h2 class="settings-tab-title">{tabLabel()}</h2>
 
           <Show when={activeTab() === 'appearance'}>
             <div class="settings-section" style="padding-top:8px">
@@ -212,18 +222,25 @@ export function SettingsPanel() {
 
           <Show when={activeTab() === 'general'}>
             <div class="settings-section modal-form" style="padding-top:8px">
-              <label class="form-label" for="settings-autofetch">Auto-fetch interval (seconds)</label>
-              <input
-                id="settings-autofetch"
-                class="form-input"
-                type="number"
-                style="width:120px"
-                min="0" max="86400" step="30"
-                value={fetchDraft() ?? String(s().auto_fetch_interval_secs)}
-                onInput={e => setFetchDraft(e.currentTarget.value)}
-                onBlur={commitFetch}
-                onKeyDown={e => { if (e.key === 'Enter') commitFetch(); }}
-              />
+              <label class="form-label" for="settings-autofetch">Auto-fetch interval</label>
+              <div class="lc-row">
+                <input
+                  id="settings-autofetch"
+                  class="form-input"
+                  classList={{ invalid: !!fetchError() }}
+                  aria-invalid={!!fetchError()}
+                  inputmode="numeric"
+                  style="width:120px"
+                  value={fetchDraft() ?? String(s().auto_fetch_interval_secs)}
+                  onInput={e => setFetchDraft(e.currentTarget.value)}
+                  onBlur={commitFetch}
+                  onKeyDown={e => { if (e.key === 'Enter') commitFetch(); }}
+                />
+                <span class="settings-hint">seconds</span>
+                <Show when={fetchError()}>
+                  <button class="link-btn" type="button" onClick={() => setFetchDraft(null)}>Revert to {s().auto_fetch_interval_secs}</button>
+                </Show>
+              </div>
               <Show when={fetchError()} fallback={
                 <p class="settings-hint">
                   {s().auto_fetch_interval_secs > 0
@@ -231,7 +248,7 @@ export function SettingsPanel() {
                     : 'Auto-fetch is disabled.'}
                 </p>
               }>
-                <p class="settings-hint error">{fetchError()}</p>
+                <p class="settings-hint error" role="alert">{fetchError()}. The previous value ({s().auto_fetch_interval_secs}s) stays in effect.</p>
               </Show>
 
               <SyncSettings />
@@ -268,16 +285,7 @@ export function SettingsPanel() {
                 Group worktree tabs (keep worktrees of the same repository next to each other)
               </label>
 
-              <label class="form-label" style="margin-top:16px" for="settings-shell">Terminal shell</label>
-              <input
-                id="settings-shell"
-                class="form-input mono"
-                placeholder="Automatic (pwsh → powershell → cmd)"
-                value={s().terminal_shell}
-                onInput={e => updateAppSettings({ terminal_shell: e.currentTarget.value })}
-              />
-              <p class="settings-hint">Path or command of the shell used by the integrated terminal, e.g. <code>bash</code> or <code>C:\Program Files\Git\bin\bash.exe</code>. Applies to newly opened terminals.</p>
-            </div>
+</div>
           </Show>
 
           <Show when={activeTab() === 'git'}>
@@ -304,14 +312,16 @@ export function SettingsPanel() {
                 style="width:200px"
                 value={s().default_branch}
                 placeholder="main"
+                classList={{ invalid: !!(s().default_branch && branchError()) }}
+                aria-invalid={!!(s().default_branch && branchError())}
                 onInput={e => updateAppSettings({ default_branch: e.currentTarget.value.trim() })}
               />
               <Show when={s().default_branch && branchError()} fallback={
                 <p class="settings-hint">Proposed as the pull request base when the remote does not advertise its default branch.</p>
               }>
-                <p class="settings-hint error">{branchError()}</p>
+                <p class="settings-hint error" role="alert">{branchError()}</p>
               </Show>
-              <p class="settings-hint" style="margin-top:12px">Commit and tag signing: Settings › Signing.</p>
+              <p class="settings-hint" style="margin-top:12px">Commit and tag signing is configured in the <button class="link-btn" type="button" onClick={() => setActiveTab('signing')}>Signing</button> tab.</p>
               <label class="form-checkbox" style="margin-top:12px">
                 <input
                   type="checkbox"
@@ -411,10 +421,15 @@ export function SettingsPanel() {
           </Show>
 
           <Show when={activeTab() === 'ai'}>
-            <div class="settings-section" style="padding-top:8px">
+            <div class="settings-section">
               <p class="settings-hint">
-                Provider, model and API key used for AI commit messages, pull request descriptions and tag release notes.
+                Optional. Provider, model and API key used for AI commit messages, pull request descriptions and tag release notes.
                 Keys are stored in the OS keychain.
+              </p>
+              <p class="settings-hint notice">
+                <Show when={aiStatus()} fallback="Provider: checking…">
+                  {(st) => <>Provider: <strong>{st().provider}</strong>{st().model ? <> · model <code>{st().model}</code></> : null} · {st().ready ? 'ready' : 'API key missing'}</>}
+                </Show>
               </p>
               <div>
                 <button class="btn-secondary" onClick={() => openModal('ai-settings')}>Configure AI provider…</button>
@@ -443,20 +458,29 @@ export function SettingsPanel() {
           </Show>
 
           <Show when={activeTab() === 'about'}>
-            <div class="settings-section" style="padding-top:8px">
-              <h3 class="settings-section-title">Gitsu</h3>
-              <p class="settings-hint">Version <code>{version() ?? '—'}</code></p>
-              <p class="settings-hint">A fast, AI-augmented Git client built with Tauri and SolidJS.</p>
+            <div class="settings-section">
+              <div class="about-head">
+                <img src="/favicon.svg" alt="" />
+                <div>
+                  <div class="about-name">Gitsu</div>
+                  <div class="about-version">Version {version() ?? '—'}</div>
+                </div>
+              </div>
+              <p class="settings-hint">A fast, full-featured desktop Git client with optional AI assistance. Free and open source, no account required.</p>
+              <div class="about-links">
+                <span class="settings-hint">License: MIT</span>
+                <button class="link-btn" type="button" onClick={() => void openExternal('https://github.com/jrmy-dev/gitsu')}>Source code on GitHub</button>
+              </div>
               <div class="lc-row" style="margin-top:8px">
                 <button class="btn-secondary" onClick={() => openModal('whats-new')}>What's new</button>
                 <button class="btn-secondary" disabled={checking()} onClick={() => void checkNow()}>{checking() ? 'Checking…' : 'Check for updates'}</button>
               </div>
-              <Show when={checkResult()}><p class="settings-hint">{checkResult()}</p></Show>
+              <Show when={checkResult()}><p class="settings-hint notice" role="status">{checkResult()}</p></Show>
               <label class="form-checkbox" style="margin-top:12px">
                 <input type="checkbox" checked={s().check_for_updates} onChange={e => updateAppSettings({ check_for_updates: e.currentTarget.checked })} />
                 Check for updates automatically (shortly after startup, then every 6 hours)
               </label>
-              <p class="settings-hint">Gitsu asks GitHub for its latest release. Builds signed for updates download, verify and install it; others link to the release page.</p>
+              <p class="settings-hint">Gitsu asks GitHub for its latest release. Builds signed for updates download, verify and install it; other builds link to the release page.</p>
             </div>
           </Show>
 

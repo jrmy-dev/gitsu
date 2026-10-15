@@ -1,8 +1,9 @@
 // Pieces of the file list views: the filter / view / sort bar and the folder row of the tree.
 import { For, Show, createSignal, onCleanup, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
-import type { FileListPrefs, FileSort, TreeFolder } from '../utils/fileTree';
+import { treeIndent, type FileListPrefs, type FileSort, type TreeFolder } from '../utils/fileTree';
 import { focusFirstMenuItem, handleMenuKey, isContextMenuKey } from '../utils/a11y';
+import { fitMenu } from '../utils/menuPlacement';
 
 export function FileListBar(props: {
   prefs: FileListPrefs;
@@ -72,7 +73,7 @@ export function FolderRow<T>(props: {
       role="treeitem"
       aria-expanded={!props.collapsed}
       aria-label={`Folder ${props.folder.path}, ${props.folder.count} file${props.folder.count === 1 ? '' : 's'}`}
-      style={{ 'padding-left': `${6 + props.depth * 14}px` }}
+      style={{ 'padding-left': treeIndent(props.depth) }}
       title={props.folder.path}
       onClick={() => props.onToggle()}
       onKeyDown={onKeyDown}
@@ -96,26 +97,37 @@ export function FolderRow<T>(props: {
 /** A context menu entry; `'-'` is a separator. */
 export type ActionMenuItem = '-' | { label: string; run: () => void; danger?: boolean };
 
+/** Drops leading, trailing and doubled separators, and moves destructive entries to a last group. */
+export function tidyMenuItems(items: ActionMenuItem[]): ActionMenuItem[] {
+  const danger = items.filter(i => i !== '-' && i.danger);
+  const rest = items.filter(i => i === '-' || !i.danger);
+  const all = danger.length ? [...rest, '-' as const, ...danger] : rest;
+  const out: ActionMenuItem[] = [];
+  for (const it of all) {
+    if (it === '-' && (out.length === 0 || out[out.length - 1] === '-')) continue;
+    out.push(it);
+  }
+  if (out[out.length - 1] === '-') out.pop();
+  return out;
+}
+
 /** Context menu at a point, closed by the caller (outside click, Escape); items close it first. */
 export function ActionMenu(props: { x: number; y: number; items: ActionMenuItem[]; onClose: () => void }): JSX.Element {
   let el!: HTMLDivElement;
   const opener = document.activeElement as HTMLElement | null;
-  onMount(() => { setHeight(el.offsetHeight); focusFirstMenuItem(el); });
+  onMount(() => { fitMenu(el, props.x, props.y); focusFirstMenuItem(el); });
   onCleanup(() => { if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body || el.contains(document.activeElement))) opener.focus({ preventScroll: true }); });
-  const left = () => Math.min(props.x, window.innerWidth - 220);
-  const [height, setHeight] = createSignal(24 * props.items.length);
-  const top = () => Math.min(props.y, window.innerHeight - height() - 8);
   return (
     <div
       ref={el}
       role="menu"
       class="wt-menu"
-      style={{ left: `${left()}px`, top: `${Math.max(4, top())}px` }}
+      style={{ left: `${props.x}px`, top: `${props.y}px` }}
       onKeyDown={ev => { if (ev.key === 'Tab') { ev.preventDefault(); props.onClose(); } else handleMenuKey(ev, el); }}
       onMouseDown={ev => ev.stopPropagation()}
       onContextMenu={ev => ev.preventDefault()}
     >
-      <For each={props.items}>
+      <For each={tidyMenuItems(props.items)}>
         {(item) => item === '-'
           ? <div class="wt-menu-sep" />
           : (

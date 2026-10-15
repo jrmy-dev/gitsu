@@ -96,11 +96,11 @@ describe('graph rendering', () => {
     click(3, { ctrlKey: true });
     await flush();
     expect(rowEls().filter(r => r.classList.contains('selected'))).toHaveLength(2);
-    expect(host.querySelector('.gr-multi-count')?.textContent).toBe('2 selected');
+    expect(host.querySelector('.gr-multi-count')?.textContent).toBe('2 commits selected');
     expect([...host.querySelectorAll('.gr-multi-bar button')].map(b => b.textContent)).toContain('Compare');
     click(5, { shiftKey: true });
     await flush();
-    expect(host.querySelector('.gr-multi-count')?.textContent).toBe('3 selected');
+    expect(host.querySelector('.gr-multi-count')?.textContent).toBe('3 commits selected');
     click(2);
     await flush();
     expect(host.querySelector('.gr-multi-bar')).toBeNull();

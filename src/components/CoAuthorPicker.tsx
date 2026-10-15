@@ -2,6 +2,7 @@ import { createEffect, createResource, createSignal, For, on, Show } from 'solid
 import { invoke } from '@tauri-apps/api/core';
 import type { AuthorInfo } from '../types';
 import { filterAuthors, parseCoAuthor } from '../utils/commitMessage';
+import { fitMenu } from '../utils/menuPlacement';
 
 interface CoAuthorPickerProps {
   repoId: string | null;
@@ -92,7 +93,10 @@ export function CoAuthorPicker(props: CoAuthorPickerProps) {
         + Co-author
       </button>
       <Show when={open()}>
-        <div class="coauthor-popover">
+        <div class="coauthor-popover" ref={(el) => queueMicrotask(() => {
+          const r = toggleEl?.getBoundingClientRect();
+          if (r) fitMenu(el, r.left, r.top - el.getBoundingClientRect().height - 4);
+        })}>
           <input
             ref={el => queueMicrotask(() => el.focus())}
             class="form-input"

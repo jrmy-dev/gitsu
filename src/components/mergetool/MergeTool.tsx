@@ -249,6 +249,7 @@ export default function MergeTool(props: {
             <span class="mt-nav-label" aria-live="polite">Conflict {current() + 1} of {regions().length}</span>
             <button class="diff-tool-btn icon" title={`Next conflict (F7 or Alt+↓)`} aria-label="Next conflict" onClick={() => navigate(1)}>↓</button>
           </div>
+          <div class="mt-group">
           <div class="mt-dots" aria-hidden="true">
             <For each={statuses()}>
               {(st, i) => (
@@ -273,13 +274,16 @@ export default function MergeTool(props: {
           <Show when={choice() === 'lines'}><span class="mt-hint">picked lines</span></Show>
           <button class="diff-tool-btn" title="Take A for every conflict" onClick={() => void takeAll('a')}>All A</button>
           <button class="diff-tool-btn" title="Take B for every conflict" onClick={() => void takeAll('b')}>All B</button>
+          </div>
         </Show>
         <div class="mt-spacer" />
+        <div class="mt-group mt-group-view">
         <button class="diff-tool-btn" classList={{ active: showBase() }} aria-pressed={showBase()} title="Show the common ancestor" onClick={() => setShowBase(v => !v)}>Base</button>
         <button class="diff-tool-btn" classList={{ active: ignoreWs() }} aria-pressed={ignoreWs()}
           title="Lines differing only in whitespace or line endings count as unchanged (recomputes the merge)" onClick={() => void toggleWhitespace()}>Ignore whitespace</button>
         <button class="diff-tool-btn" title="Start this file over from the three versions" onClick={() => void reset()}>Reset</button>
         <button class="diff-tool-btn" title="Resolve in the merge tool chosen in Settings › Tools" onClick={() => void openMergeTool(props.repoId, props.path)}>External tool</button>
+        </div>
       </div>
 
       <Show when={hasMixedEol(props.sources.ours) || hasMixedEol(props.sources.theirs)}>

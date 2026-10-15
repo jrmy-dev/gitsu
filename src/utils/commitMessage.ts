@@ -131,3 +131,21 @@ export function filterAuthors(authors: AuthorInfo[], query: string, excludeEmail
     .filter(a => !q || a.name.toLowerCase().includes(q) || a.email.toLowerCase().includes(q))
     .slice(0, max);
 }
+
+export const SUBJECT_LIMIT = 72;
+const SUBJECT_NEAR = 60;
+
+export type SubjectLevel = 'ok' | 'near' | 'over';
+
+/** Warn-only length check of the summary line: the commit is never blocked, only flagged. */
+export function subjectLimit(length: number): { level: SubjectLevel; message: string | null } {
+  if (length > SUBJECT_LIMIT) {
+    const over = length - SUBJECT_LIMIT;
+    return { level: 'over', message: `${over} character${over === 1 ? '' : 's'} over the ${SUBJECT_LIMIT} limit. Consider moving details to the description.` };
+  }
+  if (length >= SUBJECT_NEAR) {
+    const left = SUBJECT_LIMIT - length;
+    return { level: 'near', message: `${left} character${left === 1 ? '' : 's'} left before the ${SUBJECT_LIMIT} limit.` };
+  }
+  return { level: 'ok', message: null };
+}

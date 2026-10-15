@@ -3,7 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { ModalFrame } from '../modals/ModalFrame';
 import { showToast } from '../Toast';
-import { closeModal } from '../../stores/appStore';
+import { closeModal, openModal } from '../../stores/appStore';
+import { friendlyError } from '../../utils/hosting';
 import { errorMessage } from '../../utils/errorHandler';
 import { externalHref, renderMarkdown } from '../../utils/markdown';
 import { openExternal } from '../../utils/external';
@@ -99,16 +100,30 @@ export function AIExplainModal(props: { repoId: string; target: ExplainTarget; t
           <button class="btn-secondary" disabled={state() === 'running'} onClick={() => run(true)}>
             {state() === 'running' ? 'Generating…' : '↻ Regenerate'}
           </button>
-          <button class="btn-primary" onClick={() => { current = ''; closeModal(); }}>Close</button>
+          <button class="btn-secondary" onClick={() => { current = ''; closeModal(); }}>Close</button>
         </>
       }
     >
       <div class="ai-explain" aria-live="polite" aria-busy={state() === 'running'}>
         <Show when={state() === 'running' && !text()}>
-          <div class="ai-progress"><span class="spinner" /> Asking the model…</div>
+          <div class="ai-progress"><span class="spinner" /> Asking the model…
+            <button class="btn-secondary" onClick={() => { current = ''; closeModal(); }}>Cancel</button></div>
         </Show>
         <Show when={error()}>
-          {(msg) => <div class="ai-error" role="alert">{msg()}</div>}
+          {(msg) => {
+            const f = () => friendlyError(msg());
+            return (
+              <div class="ai-error" role="alert">
+                <strong>{f().title}</strong>
+                <Show when={f().hint}><span class="ai-error-hint">{f().hint}</span></Show>
+                <span class="ai-error-detail">{f().detail}</span>
+                <span class="ai-error-actions">
+                  <button class="btn-secondary" onClick={() => void run(false)}>Retry</button>
+                  <button class="btn-secondary" onClick={() => openModal('settings', 'ai')}>AI provider settings…</button>
+                </span>
+              </div>
+            );
+          }}
         </Show>
         <Show when={state() === 'idle' && !text()}>
           <div class="ai-progress">Nothing was sent.</div>

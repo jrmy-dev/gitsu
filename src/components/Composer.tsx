@@ -6,7 +6,7 @@ import { effectiveSettings } from '../stores/repoSettings';
 import type { CommitDraft, CommitTemplate } from '../stores/repoStore';
 import { exclusive, runPush } from '../gitActions';
 import type { AISettingsInfo, CommitDetailsInfo, CommitTemplateInfo, ReflogEntry } from '../types';
-import { appendCoAuthors, buildCommitMessage, parseCommitMessage, stripTemplateComments, templateToDraft } from '../utils/commitMessage';
+import { appendCoAuthors, buildCommitMessage, parseCommitMessage, stripTemplateComments, subjectLimit, SUBJECT_LIMIT, templateToDraft } from '../utils/commitMessage';
 import { toastError } from '../utils/errorHandler';
 import { showToast } from './Toast';
 import { ensureAiConsent } from '../actions/aiActions';
@@ -82,10 +82,9 @@ export function Composer(props: ComposerProps) {
 
   const draft = commitDraft;
   const charCount = () => draft().subject.length;
+  const limit = () => subjectLimit(charCount());
   const charColor = () =>
-    charCount() < 60 ? 'var(--feat)' :
-    charCount() < 72 ? '#a16207'      :
-                       'var(--removed)';
+    limit().level === 'ok' ? 'var(--feat)' : limit().level === 'near' ? 'var(--fix)' : 'var(--removed)';
 
   const TABS: CommitTemplate[] = ['conventional', 'gitmoji', 'freeform'];
   const TAB_LABELS: Record<CommitTemplate, string> = {
@@ -288,6 +287,10 @@ export function Composer(props: ComposerProps) {
         </button>
       </div>
 
+      <Show when={amend()}>
+        <div class="composer-amend-note">Amending the last commit: it will be replaced, not added to.</div>
+      </Show>
+
       {/* Subject row */}
       <div class="composer-subject-row">
         <Show when={draft().template === 'conventional'}>
@@ -312,15 +315,19 @@ export function Composer(props: ComposerProps) {
               value={draft().scope}
               onInput={e => setCommitDraft(d => ({ ...d, scope: e.currentTarget.value }))}
             />
+            <span class="composer-punct">)</span>
             <button
               class="composer-breaking-btn"
               classList={{ active: !!draft().breaking }}
               aria-pressed={!!draft().breaking}
-              title="Breaking change (type!:)"
+              title="Breaking change: adds ! after the scope (feat(api)!: …)"
               onClick={() => setCommitDraft(d => ({ ...d, breaking: !d.breaking }))}
               aria-label="Breaking change"
             >!</button>
-            <span class="composer-punct">):</span>
+            <span class="composer-punct">:</span>
+            <Show when={draft().breaking}>
+              <span class="composer-breaking-note">breaking change</span>
+            </Show>
           </div>
         </Show>
 
@@ -352,6 +359,7 @@ export function Composer(props: ComposerProps) {
           placeholder={amend() ? 'Amended commit message…' : 'Commit message…'}
           value={draft().subject}
           onInput={e => setCommitDraft(d => ({ ...d, subject: e.currentTarget.value }))}
+          onBlur={e => { e.currentTarget.scrollLeft = 0; }}
         />
         <Show when={streaming()}>
           <div class="composer-stream-indicator" />
@@ -360,11 +368,11 @@ export function Composer(props: ComposerProps) {
 
       {/* Ruler */}
       <div class="composer-ruler">
-        <span class="ruler-count" style={`color:${charColor()}`}>{charCount()}/72</span>
+        <span class="ruler-count" style={`color:${charColor()}`}>{charCount()}/{SUBJECT_LIMIT}</span>
         <div class="ruler-bar">
           <div
             class="ruler-fill"
-            style={`width:${Math.min(charCount()/72*100, 100)}%;background:${charColor()}`}
+            style={`width:${Math.min(charCount() / SUBJECT_LIMIT * 100, 100)}%;background:${charColor()}`}
           />
         </div>
         <button
@@ -380,6 +388,10 @@ export function Composer(props: ComposerProps) {
           </svg>
         </button>
       </div>
+
+      <Show when={limit().message}>
+        <div class="composer-limit-note" classList={{ 'is-over': limit().level === 'over' }} role="status">{limit().message}</div>
+      </Show>
 
       {/* Body */}
       <Show when={showBody()}>
@@ -403,6 +415,7 @@ export function Composer(props: ComposerProps) {
       <div class="composer-ai-row">
         <button
           class="composer-ai-btn"
+          classList={{ 'is-generating': streaming() }}
           disabled={streaming() || !props.repoId}
           onClick={suggestWithAI}
           title={props.stagedCount === 0 ? 'AI suggestions are based on staged changes' : `Generate with ${providerLabel()}`}
@@ -431,35 +444,36 @@ export function Composer(props: ComposerProps) {
         </label>
       </div>
 
-      {/* Commit row */}
-      <div class="composer-commit-row">
-        <button
-          class="composer-commit-btn"
-          classList={{ disabled: !!disabledReason(), 'is-amend': amend() }}
-          disabled={!!disabledReason()}
-          onClick={doCommit}
-          title={disabledReason() ?? 'Commit (Ctrl+Enter)'}
-        >
-          {busy() ? 'Committing…' : commitLabel()}
-        </button>
-        <button
-          class="composer-amend-btn"
-          classList={{ active: amend() }}
-          title={amend() ? 'Cancel amend' : 'Amend last commit'}
-          aria-pressed={amend()}
-          onClick={toggleAmend}
-        >
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-            <path d="M2 9l7-7M6 2l4 4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-          </svg>
-        </button>
+      <div class="composer-footer">
+        <Show when={disabledReason() && !busy() && props.repoId}>
+          <div class="composer-hint">{disabledReason()}</div>
+        </Show>
+        <Show when={!disabledReason() && willStageAll()}>
+          <div class="composer-hint">Nothing staged — all {props.changesCount} changed file{props.changesCount > 1 ? 's' : ''} will be staged.</div>
+        </Show>
+        <div class="composer-commit-row">
+          <button
+            class="composer-commit-btn"
+            classList={{ disabled: !!disabledReason(), 'is-amend': amend() }}
+            disabled={!!disabledReason()}
+            onClick={doCommit}
+            title={disabledReason() ?? 'Commit (Ctrl+Enter)'}
+          >
+            {busy() ? 'Committing…' : commitLabel()}
+          </button>
+          <button
+            class="composer-amend-btn"
+            classList={{ active: amend() }}
+            title={amend() ? 'Cancel amend' : 'Amend last commit'}
+            aria-pressed={amend()}
+            onClick={toggleAmend}
+          >
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+              <path d="M2 9l7-7M6 2l4 4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
       </div>
-      <Show when={disabledReason() && !busy() && props.repoId}>
-        <div class="composer-hint">{disabledReason()}</div>
-      </Show>
-      <Show when={!disabledReason() && willStageAll()}>
-        <div class="composer-hint">Nothing staged — all {props.changesCount} changed file{props.changesCount > 1 ? 's' : ''} will be staged.</div>
-      </Show>
     </div>
   );
 }

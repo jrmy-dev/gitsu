@@ -184,7 +184,7 @@ export function SubmoduleSettingsModal(props: { repoId: string }) {
       title="Submodule settings"
       width={520}
       busy={busy()}
-      footer={<button class="btn-primary" onClick={closeModal}>Done</button>}
+      footer={<button class="btn-secondary" onClick={closeModal}>Done</button>}
     >
       <div class="modal-form">
         <div class="form-label" style="font-weight:600">This repository</div>

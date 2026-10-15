@@ -1,5 +1,7 @@
 // A whole file at the working tree or a commit: highlighted code, Markdown preview, encoding
 // choice, image preview, and the editor for working-tree files.
+import { OverflowMenu } from '../OverflowMenu';
+import { createToolbarFit, hiddenAt } from '../../utils/toolbarFit';
 import { createEffect, createSignal, For, lazy, on, Show, Suspense } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
@@ -120,6 +122,9 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
     await share(repoId, target);
   };
 
+  const fit = createToolbarFit(4);
+  createEffect(() => { file(); inEditor(); preview(); fit.refit(); });
+
   function onPreviewClick(e: MouseEvent) {
     const a = (e.target as HTMLElement | null)?.closest?.('a');
     if (!a) return;
@@ -132,7 +137,7 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
 
   return (
     <div class="dv-content fv-file">
-      <div class="dv-toolbar">
+      <div class="dv-toolbar has-overflow" data-hide={fit.level()} ref={fit.bind}>
         <Show when={file()}>
           {(f) => (
             <span class="fv-file-meta">
@@ -157,16 +162,24 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
                 <button class="diff-seg-btn" classList={{ active: preview() }} aria-pressed={preview()} onClick={() => setPreview(true)}>Preview</button>
               </div>
             </Show>
-            <button class="diff-tool-btn" disabled={text() === null} onClick={copy}>Copy</button>
-            <button class="diff-tool-btn" onClick={() => void showFileViewTab('blame')}>Blame</button>
+            <button class="diff-tool-btn tb-p4" disabled={text() === null} onClick={copy}>Copy</button>
+            <button class="diff-tool-btn tb-p3" onClick={() => void showFileViewTab('blame')}>Blame</button>
             <Show when={props.rev !== WORKTREE}>
-              <button class="diff-tool-btn" title="Select lines first to link to them" onClick={() => void linkTo(copyHostingLink)()}>Copy link</button>
-              <button class="diff-tool-btn" title="Select lines first to link to them" onClick={() => void linkTo(openHostingLink)()}>Open on the web</button>
+              <button class="diff-tool-btn tb-p2" title="Select lines first to link to them" onClick={() => void linkTo(copyHostingLink)()}>Copy link</button>
+              <button class="diff-tool-btn tb-p1" title="Select lines first to link to them" onClick={() => void linkTo(openHostingLink)()}>Open on the web</button>
             </Show>
             <Show when={props.rev === WORKTREE}>
               <button class="diff-tool-btn accent" disabled={editable() !== true} title={editable() === true ? 'Edit this file' : String(editable())}
                 onClick={() => setEditing(true)}>Edit</button>
             </Show>
+            <OverflowMenu items={[
+              ...(props.rev !== WORKTREE ? [
+                { label: 'Open on the web', hidden: 1, onClick: () => void linkTo(openHostingLink)() },
+                { label: 'Copy link', hidden: 2, onClick: () => void linkTo(copyHostingLink)() },
+              ] : []),
+              { label: 'Blame', hidden: 3, onClick: () => void showFileViewTab('blame') },
+              { label: 'Copy', hidden: 4, disabled: text() === null, onClick: copy },
+            ].filter(it => hiddenAt(fit.level(), it.hidden))} />
           </Show>
         </div>
       </div>

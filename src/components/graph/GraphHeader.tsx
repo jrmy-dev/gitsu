@@ -4,15 +4,17 @@ import { createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import {
   AUTO_WIDTH, COLUMN_LABELS, columnLayout, FIXED_VISIBLE, moveColumnBefore, resetColumnLayout, resizeColumn,
-  saveColumnLayout, setCompact, toggleColumn, updateColumnLayout, visibleColumns, type ColumnId,
+  saveColumnLayout, setCompact, toggleColumn, updateColumnLayout, visibleColumns, type ColumnId, type ColumnLayout,
 } from './columns';
-import { MenuItem, MenuSep, MenuShell } from './GraphMenu';
+import { MenuHeader, MenuItem, MenuSep, MenuShell } from './GraphMenu';
 
 const DRAG_THRESHOLD = 4;
 
 interface GraphHeaderProps {
   /** Extra controls shown in the Branch / Tag cell (hidden refs, pin, options). */
   refsTools: JSX.Element;
+  /** Columns actually shown (narrow windows drop some); defaults to the stored layout. */
+  layout?: () => ColumnLayout;
   ref?: (el: HTMLDivElement) => void;
 }
 
@@ -21,6 +23,7 @@ export function ColumnMenu(props: { x: number; y: number; onClose: () => void })
   const act = (fn: () => void) => () => { props.onClose(); fn(); };
   return (
     <MenuShell x={props.x} y={props.y} onClose={props.onClose}>
+      <MenuHeader kind="Graph" title="Columns" />
       <For each={l().columns.filter(c => !FIXED_VISIBLE.has(c.id))}>
         {(c) => <MenuItem label={COLUMN_LABELS[c.id]} checked={c.visible} onClick={act(() => updateColumnLayout(x => toggleColumn(x, c.id)))} />}
       </For>
@@ -105,7 +108,7 @@ export function GraphHeader(props: GraphHeaderProps): JSX.Element {
       ref={(e) => { el = e; props.ref?.(e); }}
       onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}
     >
-      <For each={visibleColumns(columnLayout())}>
+      <For each={visibleColumns(props.layout?.() ?? columnLayout())}>
         {(c) => (
           <div
             data-col={c.id}

@@ -9,6 +9,7 @@ import { confirm } from '../ConfirmDialog';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { isConflictError, openConflictsIfNeeded } from '../../gitActions';
 import { prepareStashApply, renameStash, takeStashFile, type StashFile } from '../../stashActions';
+import { dropStashPrompt, stashName } from '../../utils/dialogCopy';
 import type { StashInfo } from '../../types';
 
 type StashCmd = 'cmd_stash_apply' | 'cmd_stash_pop' | 'cmd_stash_drop';
@@ -45,13 +46,7 @@ export function StashActions() {
     const s = stash();
     if (!r || !s || busy()) return;
     if (cmd === 'cmd_stash_drop') {
-      const ok = await confirm({
-        title: `Drop ${ref()}?`,
-        message: 'The stashed changes will be permanently deleted.',
-        detail: s.message,
-        confirmLabel: 'Drop',
-        dangerConfirm: true,
-      });
+      const ok = await confirm({ ...dropStashPrompt(s), dangerConfirm: true });
       if (!ok) return;
     }
     const index = cmd === 'cmd_stash_drop' ? (s.index ?? 0) : await prepareStashApply(r.id, s.index ?? 0, cmd === 'cmd_stash_pop' ? 'Pop' : 'Apply');
@@ -90,15 +85,16 @@ export function StashActions() {
 
   return (
     <ModalFrame
-      title={ref()}
-      subtitle={stash()?.message}
+      title={stash() ? stashName(stash()!) : ref()}
+      subtitle={ref()}
       width={480}
       busy={busy() !== null}
       footer={
         <>
-          <button class="btn-secondary" disabled={busy() !== null} onClick={closeModal}>Cancel</button>
+          <button class="btn-secondary is-destructive" disabled={busy() !== null} onClick={() => act('cmd_stash_drop')}>Drop…</button>
+          <span class="modal-footer-spacer" />
+          <button class="btn-secondary" disabled={busy() !== null} onClick={closeModal}>Close</button>
           <button class="btn-secondary" disabled={busy() !== null} onClick={() => void rename()}>Rename…</button>
-          <button class="btn-secondary stash-drop-btn" disabled={busy() !== null} onClick={() => act('cmd_stash_drop')}>Drop</button>
           <button class="btn-secondary" disabled={busy() !== null} onClick={() => act('cmd_stash_apply')}>
             {busy() === 'cmd_stash_apply' ? 'Applying…' : 'Apply'}
           </button>
@@ -108,10 +104,12 @@ export function StashActions() {
         </>
       }
     >
-      <p class="modal-hint" style="margin:0">
-        <strong>Apply</strong> restores the changes and keeps the stash. <strong>Pop</strong> restores them and removes the stash.
-        <strong> Drop</strong> deletes it without applying. <strong>Take</strong> restores one file and keeps the stash.
-      </p>
+      <dl class="stash-help">
+        <dt>Apply</dt><dd>Restores the changes and keeps the stash.</dd>
+        <dt>Pop</dt><dd>Restores the changes and deletes the stash.</dd>
+        <dt>Drop</dt><dd>Deletes the stash without applying it.</dd>
+        <dt>Take</dt><dd>Restores a single file below and keeps the stash.</dd>
+      </dl>
       <div class="stash-files" role="list" aria-label="Files in this stash">
         <Show when={files()?.error}><div class="dv-empty dv-error">{files()!.error}</div></Show>
         <For each={files()?.files ?? []}>

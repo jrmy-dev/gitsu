@@ -105,7 +105,7 @@ export function CherryPickPanel() {
   return (
     <ModalFrame
       title="Interactive cherry-pick"
-      subtitle={`Applied top to bottom onto ${repo?.branch || 'HEAD'} · Alt+↑/↓ to reorder · Space to pick / drop`}
+      subtitle={`Commits are applied top to bottom onto ${repo?.branch || 'HEAD'}`}
       width={640}
       busy={busy()}
       footer={
@@ -127,19 +127,23 @@ export function CherryPickPanel() {
         </div>
         <Show when={error()}><div class="prompt-error">{error()}</div></Show>
         <Show when={notice()}><div class="cp-notice" role="status">{notice()}</div></Show>
-        <Show when={items().length} fallback={<div class="cp-empty">No commits yet: select commits in the graph, or add those of a branch.</div>}>
+        <Show when={items().length} fallback={<div class="cp-empty">
+          <strong>No commits selected</strong>
+          <span>Pick a branch above to add the commits it has that this branch lacks, or select commits in the graph and choose Cherry-pick.</span>
+        </div>}>
           <div class="cp-list" role="listbox" aria-label="Commits to cherry-pick">
             <For each={items()}>{(it, i) => (
               <div class="cp-row" classList={{ focused: focused() === i(), dropped: !it.pick }} role="option" aria-selected={focused() === i()} onClick={() => setFocused(i())}>
-                <input type="checkbox" checked={it.pick} title={it.pick ? 'Pick (Space to drop)' : 'Dropped (Space to pick)'} onChange={() => setItems(list => togglePick(list, i()))} />
+                <input type="checkbox" aria-label={`${it.pick ? "Pick" : "Dropped"} ${it.sha.slice(0, 7)}`} checked={it.pick} title={it.pick ? 'Pick (Space to drop)' : 'Dropped (Space to pick)'} onChange={() => setItems(list => togglePick(list, i()))} />
                 <span class="cp-sha mono">{it.sha.slice(0, 7)}</span>
                 <span class="cp-summary" title={it.summary}>{it.summary}</span>
                 <span class="cp-author">{it.author}</span>
-                <button class="icon-btn-sm" title="Move up" disabled={i() === 0} onClick={(e) => { e.stopPropagation(); move(i(), -1); }}>↑</button>
-                <button class="icon-btn-sm" title="Move down" disabled={i() === items().length - 1} onClick={(e) => { e.stopPropagation(); move(i(), 1); }}>↓</button>
+                <button class="icon-btn-sm" title="Move up (Alt+↑)" aria-label="Move up" disabled={i() === 0} onClick={(e) => { e.stopPropagation(); move(i(), -1); }}>↑</button>
+                <button class="icon-btn-sm" title="Move down (Alt+↓)" aria-label="Move down" disabled={i() === items().length - 1} onClick={(e) => { e.stopPropagation(); move(i(), 1); }}>↓</button>
               </div>
             )}</For>
           </div>
+          <p class="modal-hint">Space picks or drops the selected commit. Alt+↑/↓ moves it.</p>
         </Show>
       </div>
     </ModalFrame>

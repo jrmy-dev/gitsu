@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { activeRepoId, getActiveRepo, notifyRepoChanged, openRepos, refreshRepoStatus, type ManagedRepo } from './stores/repoStore';
 import { showToast } from './components/Toast';
 import { confirm } from './components/ConfirmDialog';
+import { undoDetail } from './utils/dialogCopy';
 import { appSettings, openModal, type PullMode } from './stores/appStore';
 import { effectiveSettings } from './stores/repoSettings';
 import { withBackgroundNotice } from './utils/notifications';
@@ -281,9 +282,8 @@ async function describeUndo(repo: ManagedRepo): Promise<{ detail: string; summar
       showToast('Nothing to undo', 'info', plan.description || undefined);
       return null;
     }
-    const target = plan.target_sha ? `\n→ ${plan.target_sha.slice(0, 7)}` : '';
     return {
-      detail: `${describeReflogEntry(plan.operation)}\n${plan.description}${target}`,
+      detail: undoDetail(describeReflogEntry(plan.operation), plan.description, plan.target_sha),
       summary: describeReflogEntry(plan.operation),
     };
   } catch {
@@ -299,7 +299,7 @@ async function describeUndo(repo: ManagedRepo): Promise<{ detail: string; summar
   const last = entries[0];
   if (!last) { showToast('Nothing to undo', 'info'); return null; }
   return {
-    detail: `${describeReflogEntry(last.message)}\n${last.sha.slice(0, 7)} · ${last.message}`,
+    detail: undoDetail(describeReflogEntry(last.message), '', last.sha),
     summary: describeReflogEntry(last.message),
   };
 }

@@ -46,7 +46,7 @@ export function ShortcutSettings() {
       setRecording(null);
       const clash = conflictsFor(spec, id, overrides());
       if (clash.length) {
-        setProblem({ id, spec, message: `${formatShortcut(spec)} is already used by ${clash.map(c => `“${c.title}”`).join(', ')}.` });
+        setProblem({ id, spec, message: `${formatShortcut(spec)} is already used by ${clash.map(c => `“${c.title}”`).join(', ')}. Pick another combination, or take it over.` });
         return;
       }
       setProblem(null);
@@ -83,9 +83,10 @@ export function ShortcutSettings() {
           value={filter()}
           onInput={e => setFilter(e.currentTarget.value)}
         />
-        <button class="btn-secondary" disabled={!Object.keys(overrides()).length} onClick={resetAll}>Reset all</button>
+        <button class="btn-secondary" disabled={!Object.keys(overrides()).length}
+          title={Object.keys(overrides()).length ? 'Restore every default shortcut' : 'No shortcut has been customised'} onClick={resetAll}>Reset all</button>
       </div>
-      <p class="settings-hint">Click “Change”, then press the new combination (Esc cancels). Changes apply immediately.</p>
+      <p class="settings-hint settings-hint-gap">Click “Change”, then press the new combination (Esc cancels). Changes apply immediately.</p>
       <Show when={conflicts().length > 0}>
         <p class="settings-hint error" role="alert">
           Conflicting bindings: {conflicts().map(c => `${formatShortcut(c.spec)} (${c.ids.map(titleOf).join(', ')})`).join('; ')}. Only the first action runs.
@@ -101,7 +102,7 @@ export function ShortcutSettings() {
                   const specs = () => bindingsOf(a.id);
                   return (
                     <>
-                      <div class="shortcut-row keybind-row" classList={{ recording: recording() === a.id }}>
+                      <div class="shortcut-row keybind-row" classList={{ recording: recording() === a.id, conflict: problem()?.id === a.id }}>
                         <span class="shortcut-action">
                           {a.title}
                           <Show when={isOverridden(a.id)}><span class="keybind-custom">custom</span></Show>
@@ -115,7 +116,7 @@ export function ShortcutSettings() {
                               </Show>
                             }
                           >
-                            <kbd class="shortcut-kbd keybind-recording" aria-live="polite">Press keys… (Esc to cancel)</kbd>
+                            <kbd class="shortcut-kbd keybind-recording" aria-live="polite">Press the new keys…</kbd>
                           </Show>
                         </span>
                         <span class="keybind-actions">
@@ -140,7 +141,7 @@ export function ShortcutSettings() {
                             <span>{p.message}</span>
                             <Show when={p.spec}>
                               <button class="keybind-btn" onClick={() => { setProblem(null); save(withBinding(overrides(), a.id, p.spec!, true)); }}>
-                                Use it here and unbind the other
+                                Take it over (unbind the other action)
                               </button>
                             </Show>
                             <button class="keybind-btn" onClick={() => setProblem(null)}>Dismiss</button>

@@ -66,6 +66,8 @@ export function InitRepoModal() {
   const remoteError = () => (remote() !== 'none' ? remoteRepoNameError(name().trim()) : null);
   const firstError = () => (!parent().trim() ? 'Choose a parent folder' : null) ?? nameError() ?? branchError() ?? authorError() ?? remoteError();
 
+  const showName = () => (touched() || !!name().trim()) && nameError();
+
   async function browse() {
     try {
       const path = await dialogOpen({ directory: true, multiple: false, title: 'Create the repository in', defaultPath: parent() || undefined });
@@ -143,7 +145,8 @@ export function InitRepoModal() {
       footer={
         <>
           <button class="btn-secondary" style="margin-right:auto" disabled={!!busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!!busy() || !defaults() || (touched() && !!firstError())} onClick={create}>
+          <Show when={!busy() && firstError()}><span class="modal-why">{firstError()}</span></Show>
+          <button class="btn-primary" disabled={!!busy() || !defaults() || !!firstError()} onClick={create}>
             {busy() ? 'Creating…' : 'Create repository'}
           </button>
         </>
@@ -159,11 +162,13 @@ export function InitRepoModal() {
         <div class="lc-grid2">
           <div>
             <label class="form-label" for="init-name">Name</label>
-            <input id="init-name" class="form-input" autofocus classList={{ invalid: touched() && !!nameError() }} placeholder="my-project" value={name()} disabled={!!busy()} onInput={e => setName(e.currentTarget.value)} />
+            <input id="init-name" class="form-input" autofocus classList={{ invalid: !!showName() }} aria-invalid={!!showName()} placeholder="my-project" value={name()} disabled={!!busy()} onInput={e => setName(e.currentTarget.value)} />
+            <Show when={showName()}><span class="form-error" role="alert">{nameError()}</span></Show>
           </div>
           <div>
             <label class="form-label" for="init-branch">Default branch</label>
-            <input id="init-branch" class="form-input mono" classList={{ invalid: !!branchError() }} value={branchValue()} disabled={!!busy()} onInput={e => setBranch(e.currentTarget.value)} />
+            <input id="init-branch" class="form-input mono" classList={{ invalid: !!branchError() }} aria-invalid={!!branchError()} value={branchValue()} disabled={!!busy()} onInput={e => setBranch(e.currentTarget.value)} />
+            <Show when={branchError()}><span class="form-error" role="alert">{branchError()}</span></Show>
           </div>
         </div>
         <Show when={parent().trim() && name().trim() && !nameError()}>
@@ -171,7 +176,7 @@ export function InitRepoModal() {
         </Show>
 
         <label class="form-label" for="init-desc">Description <span class="lc-dim">(optional, used by the README and the remote)</span></label>
-        <input id="init-desc" class="form-input" value={description()} disabled={!!busy()} onInput={e => setDescription(e.currentTarget.value)} />
+        <input id="init-desc" class="form-input" placeholder="A short description" value={description()} disabled={!!busy()} onInput={e => setDescription(e.currentTarget.value)} />
 
         <label class="form-label" for="init-gitignore">.gitignore templates</label>
         <input id="init-gitignore" class="form-input" placeholder="Filter templates (Node, Python, Rust, macOS…)" value={query()} disabled={!!busy()} onInput={e => setQuery(e.currentTarget.value)} />
@@ -245,9 +250,6 @@ export function InitRepoModal() {
           </div>
         </Show>
 
-        <Show when={touched() && firstError()}>
-          <span class="form-error">{firstError()}</span>
-        </Show>
         <Show when={busy()}>
           <div class="repo-picker-progress"><div class="spinner" /><span>{busy()}</span></div>
         </Show>

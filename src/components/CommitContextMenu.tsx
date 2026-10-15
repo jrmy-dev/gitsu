@@ -5,7 +5,7 @@ import { openModal } from '../stores/appStore';
 import { confirm, promptText } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
-import { MenuShell, MenuHeader, MenuItem, MenuSep } from './graph/GraphMenu';
+import { MenuShell, MenuHeader, MenuItem, MenuSection, MenuSep } from './graph/GraphMenu';
 import { REWRITE_LABEL, type RewriteKind } from './graph/rewrite';
 import { exportCommits } from '../patches';
 import { createWorktreeFrom } from '../repoTools/worktrees';
@@ -140,7 +140,7 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
 
   return (
     <MenuShell x={props.x} y={props.y} onClose={props.onClose}>
-      <MenuHeader kind={`commit ${short(sha())}`} title={commit.message_short} sub={commit.author} />
+      <MenuHeader kind="Commit" title={commit.message_short} sub={`${short(sha())} · ${commit.author}`} />
       <MenuItem label="View details" hint="Enter" onClick={act(() => openModal('commit-details', sha()))} />
       <MenuItem label="Copy SHA" onClick={copy(sha(), 'SHA')} />
       <MenuItem label="Copy message" onClick={copy(commit.message_short, 'Message')} />
@@ -152,24 +152,27 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
       <MenuItem label="Create tag here…" onClick={createTag} />
       <MenuItem label="Create worktree here…" onClick={act(() => createWorktreeFrom(sha()))} />
       <MenuSep />
-      <MenuItem label="Cherry-pick commit" onClick={cherryPick} disabled={props.isHead} />
+      <MenuItem label="Cherry-pick commit" onClick={cherryPick} disabled={props.isHead} title={props.isHead ? 'Already on the current branch' : undefined} />
       <MenuItem label="Revert commit…" onClick={revert} />
       <MenuSep />
       <MenuItem label="Explain with AI" onClick={act(() => explainCommits([sha()]))} />
-      <MenuItem label="Recompose later commits with AI…" hint="unpushed" onClick={act(() => recomposeCommits(sha()))} />
+      <MenuItem label="Recompose later commits with AI…" hint="Unpushed only" onClick={act(() => recomposeCommits(sha()))} />
       <Show when={rewrite}>
         <MenuSep />
+        <MenuSection label="Rewrite history" />
         {rewriteItem('reword')}
         {rewriteItem('edit')}
         {rewriteItem('move-up', 'Alt+↑')}
         {rewriteItem('move-down', 'Alt+↓')}
         {rewriteItem('fixup')}
-        {rewriteItem('drop')}
       </Show>
       <MenuSep />
-      <MenuItem label="Reset current branch here (soft)…" onClick={reset('soft')} disabled={props.isHead} />
-      <MenuItem label="Reset current branch here (mixed)…" onClick={reset('mixed')} disabled={props.isHead} />
-      <MenuItem label="Reset current branch here (hard)…" onClick={reset('hard')} danger />
+      <MenuSection label="Reset current branch here" />
+      <MenuItem label="Soft reset…" onClick={reset('soft')} disabled={props.isHead} title={props.isHead ? 'Already at this commit' : undefined} />
+      <MenuItem label="Mixed reset…" onClick={reset('mixed')} disabled={props.isHead} title={props.isHead ? 'Already at this commit' : undefined} />
+      <MenuSep />
+      <Show when={rewrite}>{rewriteItem('drop')}</Show>
+      <MenuItem label="Hard reset current branch here…" onClick={reset('hard')} danger />
     </MenuShell>
   );
 }

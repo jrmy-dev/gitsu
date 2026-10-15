@@ -36,7 +36,7 @@ import {
 import { GraphOptionsMenu, HiddenRefsMenu, type GraphOption } from './graph/GraphHeaderMenus';
 import { MenuHeader, MenuItem, MenuShell } from './graph/GraphMenu';
 import { ColumnMenu, GraphHeader } from './graph/GraphHeader';
-import { columnLayout, gridTemplate, visibleColumns, type ColumnId } from './graph/columns';
+import { columnLayout, fitColumns, gridTemplate, visibleColumns, type ColumnId } from './graph/columns';
 import { AuthorAvatar } from './graph/AuthorAvatar';
 import { commitStatsOf, requestCommitStats } from './graph/commitStats';
 import { commitShasIn, SIGNATURE_SETTLE_MS } from './graph/signatureMarks';
@@ -254,6 +254,10 @@ export function Graph(props: GraphProps) {
     const order = selectable();
     return { shas, compare: compareTarget(shas, order), oldestFirst: oldestFirst(shas, order), newestFirst: newestFirst(shas, order) };
   });
+  const commitName = (sha: string) => {
+    const subject = rows()[indexBySha().get(sha) ?? -1]?.commit.message_short;
+    return subject ? `${sha.slice(0, 7)} ${subject}` : sha.slice(0, 7);
+  };
   const clearMulti = () => { const c = selectedCommitSha(); setSelection(c ? { anchor: c, cursor: c, shas: [c] } : EMPTY_SELECTION); };
 
   // ── History rewriting (reword, drop, move, squash, fixup, edit) ─────────────
@@ -281,7 +285,8 @@ export function Graph(props: GraphProps) {
     return i === undefined ? null : reachableRows(rows(), indexBySha(), i, range().end);
   });
 
-  createEffect(() => setCommitCount(rows().reduce((n, r) => n + (r.kind === 'commit' ? 1 : 0), 0)));
+  // null while the history is not there yet: "0 commits" would be wrong.
+  createEffect(() => setCommitCount(!rows().length && (loading() || loadErr()) ? null : rows().reduce((n, r) => n + (r.kind === 'commit' ? 1 : 0), 0)));
   createEffect(() => {
     const m = merged();
     if (!m) { setMatchInfo(null); return; }
@@ -302,7 +307,10 @@ export function Graph(props: GraphProps) {
 
   // ── Columns ─────────────────────────────────────────────────────────────────
   // Ids only: resizing (new widths) must not rebuild every row's cells.
-  const colIds = createMemo<ColumnId[]>(() => visibleColumns(columnLayout()).map(c => c.id), [], { equals: (a, b) => a.join() === b.join() });
+  const [graphPx, setGraphPx] = createSignal(0);
+  const shownLayout = createMemo(() => fitColumns(columnLayout(), graphPx(), graphW()));
+  const narrow = () => graphPx() > 0 && graphPx() < 640;
+  const colIds = createMemo<ColumnId[]>(() => visibleColumns(shownLayout()).map(c => c.id), [], { equals: (a, b) => a.join() === b.join() });
   /** The ref connector line only makes sense when the refs column touches the graph. */
   const refsBeforeGraph = () => { const ids = colIds(); const i = ids.indexOf('graph'); return i > 0 && ids[i - 1] === 'refs'; };
   // The SVG is positioned over the graph column, wherever the column order puts it.
@@ -311,11 +319,12 @@ export function Graph(props: GraphProps) {
     const cell = headerEl?.querySelector<HTMLElement>('[data-col="graph"]');
     if (cell) setGraphX(cell.offsetLeft);
   };
-  createEffect(on([colIds, columnLayout, graphW], () => requestAnimationFrame(measureGraphX)));
+  createEffect(on([colIds, shownLayout, graphW], () => requestAnimationFrame(measureGraphX)));
   createEffect(() => {
     if (!headerEl || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measureGraphX());
+    const ro = new ResizeObserver(() => { setGraphPx(headerEl!.clientWidth); measureGraphX(); });
     ro.observe(headerEl);
+    setGraphPx(headerEl.clientWidth);
     onCleanup(() => ro.disconnect());
   });
 
@@ -592,7 +601,7 @@ export function Graph(props: GraphProps) {
     const tagsHidden = p.hidden.includes(ALL_TAGS);
     return [
       [
-        { label: 'Show all commits', hint: data.hasMore() ? `${data.total().toLocaleString('en')} in total` : 'all loaded',
+        { label: 'Show all commits', hint: data.hasMore() ? `${data.total().toLocaleString('en')} in total` : 'All loaded',
           disabled: !data.hasMore() || data.loadingMore(), run: () => void data.loadAll() },
         { label: `Load ${PAGE_SIZE.toLocaleString('en')} more commits`, disabled: !data.hasMore() || data.loadingMore(), run: () => void data.loadMore(PAGE_SIZE) },
       ],
@@ -617,11 +626,12 @@ export function Graph(props: GraphProps) {
   return (
     <div
       class="graph-wrap-outer gr"
-      classList={{ 'gr-no-connector': !refsBeforeGraph(), 'gr-compact': columnLayout().compact }}
-      style={`--graph-w:${graphW()}px;--graph-x:${graphX()}px;--gr-cols:${gridTemplate(columnLayout(), graphW())};--gr-row-h:${geo().rowH}px`}
+      classList={{ 'gr-no-connector': !refsBeforeGraph(), 'gr-compact': columnLayout().compact, 'gr-narrow': narrow() }}
+      style={`--graph-w:${graphW()}px;--graph-x:${graphX()}px;--gr-cols:${gridTemplate(shownLayout(), graphW())};--gr-row-h:${geo().rowH}px`}
     >
       <GraphHeader
         ref={el => (headerEl = el)}
+        layout={shownLayout}
         refsTools={
           <span class="gr-h-tools">
             <Show when={hiddenCount(prefs()) > 0}>
@@ -653,7 +663,7 @@ export function Graph(props: GraphProps) {
         <Show when={loadErr() && !rows().length}>
           <div class="gr-empty">
             <div class="gr-empty-title">Could not load history</div>
-            <div class="gr-empty-sub">{loadErr()}</div>
+            <div class="gr-empty-sub gr-empty-error" role="alert">{(loadErr() ?? '').replace(/^could not load history:?\s*/i, '')}</div>
             <button class="btn-secondary" onClick={() => notifyRepoChanged()}>Retry</button>
           </div>
         </Show>
@@ -661,6 +671,7 @@ export function Graph(props: GraphProps) {
           <div class="gr-empty">
             <div class="gr-empty-title">No commits yet</div>
             <div class="gr-empty-sub">Stage some files and create the first commit.</div>
+            <button class="btn-secondary" onClick={() => document.querySelector<HTMLInputElement>('.composer-subject-input')?.focus()}>Write the first commit</button>
           </div>
         </Show>
         <Show when={loading() && !allRows().length}>
@@ -774,7 +785,7 @@ export function Graph(props: GraphProps) {
                         <Match when={col() === 'message'}>
                           <div class="gr-msg">
                             <Show when={kind() === 'wip'}>
-                              <span class="gr-wip-label">// WIP</span>
+                              <span class="gr-wip-label">WIP</span>
                               <span class="gr-subject gr-subject-muted">{wipSummary() || 'Uncommitted changes'}</span>
                             </Show>
                             <Show when={kind() === 'stash'}>
@@ -783,7 +794,7 @@ export function Graph(props: GraphProps) {
                             <Show when={kind() === 'worktree' && row()?.worktree}>
                               {(w) => (
                                 <>
-                                  <span class="gr-wip-label" title={w().path}>// WIP · {worktreeLabel(w())}</span>
+                                  <span class="gr-wip-label" title={w().path}>WIP · {worktreeLabel(w())}</span>
                                   <span class="gr-subject gr-subject-muted">{worktreeSummary(w())}</span>
                                 </>
                               )}
@@ -844,7 +855,7 @@ export function Graph(props: GraphProps) {
                           <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
                             <circle cx="5" cy="11.5" r="2.5" /><circle cx="11.5" cy="12" r="2.5" /><path d="M5 9c0-4 3-6.5 6-7M11.5 9.5C11 6 9.5 3.5 11 2" />
                           </svg>
-                          Pick
+                          <span class="gr-action-label">Pick</span>
                         </button>
                       </Show>
                       <button class="gr-action" title="Create a branch at this commit" onClick={(e) => { e.stopPropagation(); void quickCreateBranch(sha()); }}>
@@ -852,7 +863,7 @@ export function Graph(props: GraphProps) {
                           <circle cx="4" cy="3.5" r="1.5" /><circle cx="4" cy="12.5" r="1.5" /><circle cx="12" cy="3.5" r="1.5" />
                           <path d="M4 5v6M4 9c0-3 8-2 8-4" />
                         </svg>
-                        Branch
+                        <span class="gr-action-label">Branch</span>
                       </button>
                     </div>
                   </Show>
@@ -931,13 +942,13 @@ export function Graph(props: GraphProps) {
       <Show when={multi()}>
         {(m) => (
           <div class="gr-multi-bar" role="toolbar" aria-label="Selected commits">
-            <span class="gr-multi-count">{m().shas.length} selected</span>
+            <span class="gr-multi-count">{m().oldestFirst.length} commit{m().oldestFirst.length === 1 ? '' : 's'} selected</span>
             <Show when={m().compare}>
               {(c) => <button class="btn-secondary gr-multi-btn" onClick={() => openCompare(c())}>Compare</button>}
             </Show>
-            <button class="btn-secondary gr-multi-btn" disabled={!m().oldestFirst.length} onClick={() => props.repoId && void cherryPickMany(props.repoId, m().oldestFirst)}>Cherry-pick</button>
-            <button class="btn-secondary gr-multi-btn" disabled={!m().oldestFirst.length} title="Pick, drop and reorder before applying" onClick={() => pickInteractive(m().oldestFirst)}>Pick…</button>
-            <button class="btn-secondary gr-multi-btn" disabled={!m().newestFirst.length} onClick={() => props.repoId && void revertMany(props.repoId, m().newestFirst)}>Revert…</button>
+            <button class="btn-secondary gr-multi-btn" disabled={!m().oldestFirst.length} onClick={() => props.repoId && void cherryPickMany(props.repoId, m().oldestFirst, commitName)}>Cherry-pick</button>
+            <button class="btn-secondary gr-multi-btn" disabled={!m().oldestFirst.length} title="Choose, reorder and drop commits before cherry-picking them" onClick={() => pickInteractive(m().oldestFirst)}>Pick &amp; reorder…</button>
+            <button class="btn-secondary gr-multi-btn" disabled={!m().newestFirst.length} onClick={() => props.repoId && void revertMany(props.repoId, m().newestFirst, commitName)}>Revert…</button>
             <button class="gr-multi-close" title="Clear selection (Esc)" aria-label="Clear selection" onClick={clearMulti}>×</button>
           </div>
         )}
@@ -946,7 +957,7 @@ export function Graph(props: GraphProps) {
       <Show when={wipMenu()} keyed>
         {(m) => (
           <MenuShell x={m.x} y={m.y} onClose={() => setWipMenu(null)}>
-            <MenuHeader kind="working copy" title="Uncommitted changes" />
+            <MenuHeader kind="Working copy" title="Uncommitted changes" />
             <For each={['staged', 'unstaged', 'all'] as const}>
               {(scope) => (
                 <MenuItem label={`Export ${SCOPE_LABEL[scope]} as patch…`}
@@ -964,13 +975,14 @@ export function Graph(props: GraphProps) {
       <Show when={parentMenu()} keyed>
         {(m) => (
           <MenuShell x={m.x} y={m.y} onClose={() => setParentMenu(null)}>
-            <MenuHeader kind="go to parent" title={`Merge ${m.sha.slice(0, 7)}`} />
+            <MenuHeader kind="Go to parent" title="Merge commit" sub={m.sha.slice(0, 7)} />
             <For each={m.parents}>
               {(p, i) => {
                 const row = rows()[indexBySha().get(p) ?? -1];
                 return (
                   <MenuItem
-                    label={`${i() === 0 ? 'First parent' : `Parent ${i() + 1}`} · ${p.slice(0, 7)}${row ? ` ${row.commit.message_short}` : ''}`}
+                    label={row?.commit.message_short || `Commit ${p.slice(0, 7)}`}
+                    hint={`${i() === 0 ? 'First parent' : `Parent ${i() + 1}`} · ${p.slice(0, 7)}`}
                     onClick={() => { setParentMenu(null); void revealSha(p, 'The parent commit'); }}
                   />
                 );
@@ -1001,6 +1013,7 @@ export function Graph(props: GraphProps) {
           <RefContextMenu
             repoId={props.repoId ?? ''}
             sha={m.sha}
+            subject={rows()[indexBySha().get(m.sha) ?? -1]?.commit.message_short}
             groups={m.groups}
             group={m.group}
             x={m.x}

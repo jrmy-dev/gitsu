@@ -7,10 +7,14 @@ import { errorMessage } from '../../utils/errorHandler';
 import { dedupeByPath, middleTruncatePath, pathKey } from '../../utils/shellUtils';
 import { filterLibrary, type LibraryRepo } from '../../utils/repoManagement';
 import { Icon } from '../../icons';
-import type { Workspace } from '../../stores/repoLibrary';
+import { summaryOf, type Workspace } from '../../stores/repoLibrary';
 import '../../styles/lifecycle.css';
 
 export const WORKSPACE_COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#8e4ec6', '#d6409f'];
+const COLOR_NAMES: Record<string, string> = {
+  '#e5484d': 'Red', '#f76b15': 'Orange', '#ffc53d': 'Yellow', '#46a758': 'Green',
+  '#12a594': 'Teal', '#0090ff': 'Blue', '#8e4ec6': 'Purple', '#d6409f': 'Pink',
+};
 export const WORKSPACE_ICONS = ['folder', 'branch', 'cloud', 'remote', 'worktree', 'submodule', 'stash', 'tag'] as const;
 
 export function workspaceIcon(name: string | null | undefined, size = 14): JSX.Element {
@@ -101,7 +105,7 @@ export function WorkspaceEditor(props: {
         <>
           <button class="btn-secondary" style="margin-right:auto" onClick={addFolder} disabled={busy()}>Add folder…</button>
           <button class="btn-secondary" onClick={props.onClose} disabled={busy()}>Cancel</button>
-          <button class="btn-primary" onClick={save} disabled={busy() || !name().trim()}>{busy() ? 'Saving…' : 'Save'}</button>
+          <button class="btn-primary" onClick={save} disabled={busy() || !name().trim()} title={name().trim() ? undefined : 'Enter a workspace name first'}>{busy() ? 'Saving…' : 'Save'}</button>
         </>
       }
     >
@@ -117,7 +121,8 @@ export function WorkspaceEditor(props: {
                 class="rm-swatch"
                 role="radio"
                 aria-checked={color() === c}
-                aria-label={`Color ${c}`}
+                aria-label={`Color ${COLOR_NAMES[c] ?? c}`}
+                title={COLOR_NAMES[c] ?? c}
                 classList={{ selected: color() === c }}
                 style={{ background: c }}
                 onClick={() => setColor(c)}
@@ -128,7 +133,7 @@ export function WorkspaceEditor(props: {
         <div class="lc-row" role="radiogroup" aria-label="Icon" style="margin-top:6px">
           <For each={WORKSPACE_ICONS}>
             {(i) => (
-              <button class="rm-icon-choice" role="radio" aria-checked={icon() === i} aria-label={`Icon ${i}`} classList={{ selected: icon() === i }} onClick={() => setIcon(i)}>
+              <button class="rm-icon-choice" role="radio" aria-checked={icon() === i} aria-label={`Icon ${i}`} title={i[0].toUpperCase() + i.slice(1)} classList={{ selected: icon() === i }} onClick={() => setIcon(i)}>
                 {workspaceIcon(i)}
               </button>
             )}
@@ -140,9 +145,10 @@ export function WorkspaceEditor(props: {
         <div class="lc-account-list" role="group" aria-label="Repositories">
           <For each={choices()} fallback={<div class="repo-picker-empty">No repository. Use Add folder… or scan project folders.</div>}>
             {(r) => (
-              <label class="lc-account-row">
-                <input type="checkbox" checked={included(r.path)} onChange={() => toggle(r)} disabled={busy()} />
+              <label class="lc-account-row" title={summaryOf(r.path)?.available === false && !included(r.path) ? 'Folder not found' : undefined}>
+                <input type="checkbox" checked={included(r.path)} onChange={() => toggle(r)} disabled={busy() || (summaryOf(r.path)?.available === false && !included(r.path))} />
                 <span class="lc-account-name">{r.name}</span>
+                <Show when={summaryOf(r.path)?.available === false}><span class="rm-missing">missing</span></Show>
                 <span class="lc-dim" title={r.path}>{middleTruncatePath(r.path, 40)}</span>
               </label>
             )}

@@ -175,3 +175,8 @@ export function loadFileListPrefs(panel: string): FileListPrefs {
 export function saveFileListPrefs(panel: string, prefs: FileListPrefs): void {
   try { localStorage.setItem(KEY(panel), JSON.stringify(prefs)); } catch { /* storage unavailable */ }
 }
+
+/** Left padding of a tree row: one level is the width of a folder chevron plus its gap, so a file lines up with its folder's name. */
+export function treeIndent(depth: number): string {
+  return `${6 + Math.max(0, depth) * 16}px`;
+}

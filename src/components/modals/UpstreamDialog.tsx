@@ -51,7 +51,7 @@ export function UpstreamDialog(props: { repoId: string } & UpstreamDialogProps) 
       footer={
         <>
           <Show when={props.current}>
-            <button class="btn-secondary" style="margin-right:auto" disabled={busy()} onClick={() => save(null)}>Unset upstream</button>
+            <button class="btn-secondary is-destructive" style="margin-right:auto" disabled={busy()} onClick={() => save(null)}>Unset upstream</button>
           </Show>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
           <button class="btn-primary" disabled={busy() || !!valueError()} onClick={() => save(value().trim())}>Save</button>
@@ -59,9 +59,10 @@ export function UpstreamDialog(props: { repoId: string } & UpstreamDialogProps) 
       }
     >
       <div class="modal-form">
-        <p class="modal-hint">
-          {props.current ? <>Currently tracking <span class="mono">{props.current}</span>.</> : 'No upstream yet.'} Pull, push and the ahead / behind counts use this branch.
+        <p class="modal-hint upstream-current">
+          {props.current ? <>Currently tracking <span class="mono">{props.current}</span>.</> : 'This branch does not track a remote branch yet.'}
         </p>
+        <p class="modal-hint upstream-help">Pull, push and the ahead / behind counts use the upstream.</p>
         <label class="form-label" for="upstream-input">Remote branch</label>
         <input id="upstream-input" class="form-input mono" autofocus list="upstream-options" placeholder="origin/main" value={value()} onInput={e => setValue(e.currentTarget.value)} />
         <datalist id="upstream-options">

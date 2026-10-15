@@ -116,3 +116,34 @@
 .hx-launch-main:hover { background: var(--bg-2); }
 .hx-launch-title { flex: 1 1 100%; color: var(--fg); font-weight: 500; }
 .hx-launch-actions { display: flex; gap: 8px; padding-top: 8px; flex: none; }
+
+/* Empty / not-connected / error states */
+.hx-notice { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 28px 20px; margin: 8px 0; }
+.hx-notice-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
+.hx-notice.error .hx-notice-title { color: var(--removed); }
+.hx-notice-text { margin: 0; max-width: 42ch; font-size: 12px; line-height: 1.5; color: var(--fg-3); }
+.hx-notice-detail { margin: 0; max-width: 52ch; font-family: var(--font-mono); font-size: 11px; color: var(--fg-4); overflow-wrap: anywhere; }
+.hx-notice-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
+
+/* Pull request panel header: the slug truncates instead of wrapping and the actions keep their size. */
+.pr-header-title { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.pr-header-repo { font-family: var(--font-mono); font-size: 11px; font-weight: 400; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pr-header-btn { flex-shrink: 0; white-space: nowrap; padding: 4px 10px; font-size: 11.5px; }
+.pr-header { gap: 6px; }
+.pr-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 32px 24px; }
+.pr-empty-icon { color: var(--fg-4); }
+.pr-empty-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
+.pr-empty-text { margin: 0; max-width: 44ch; font-size: 12px; line-height: 1.5; color: var(--fg-3); }
+.pr-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
+.pr-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px; color: var(--fg-3); font-size: 12px; }
+.pr-title[title] { cursor: inherit; }
+
+/* Markdown task list checkboxes stay visible on both themes. */
+.md-preview input[type="checkbox"] { appearance: auto; width: 14px; height: 14px; margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent); opacity: 1; }
+.md-preview li:has(> input[type="checkbox"]) { list-style: none; margin-left: -18px; }
+
+/* Status dot legend */
+.hx-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--fg-3); }
+.hx-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.hx-launch-actions .hx-link { color: var(--fg-3); }
+.hx-launch-actions .hx-link:hover { color: var(--fg); text-decoration: underline; }

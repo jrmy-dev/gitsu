@@ -19,7 +19,7 @@ export function BisectRunModal(props: { repoId: string }) {
   return (
     <ModalFrame
       title="Run bisect automatically"
-      subtitle="Like git bisect run"
+      subtitle="Tests each commit with a command (git bisect run)"
       width={520}
       onSubmit={submit}
       footer={
@@ -33,9 +33,14 @@ export function BisectRunModal(props: { repoId: string }) {
         <label class="form-label">Command or script testing the checked-out commit</label>
         <input class="form-input mono" autofocus placeholder="npm test" value={command()} onInput={e => setCommand(e.currentTarget.value)} />
         <p class="settings-hint">
-          Runs in the working tree (through cmd on Windows, sh elsewhere and inside WSL) on each commit the bisect checks out.
-          Exit code 0 marks the commit good, 125 skips it, 1–127 mark it bad; 128 and above stop the run. The command must not leave tracked files modified.
+          Runs in the working tree on each commit the bisect checks out (cmd on Windows, sh elsewhere and in WSL). The command must not leave tracked files modified.
         </p>
+        <ul class="settings-hint bisect-codes">
+          <li><code>0</code> marks the commit good</li>
+          <li><code>125</code> skips it</li>
+          <li><code>1</code> to <code>127</code> mark it bad</li>
+          <li><code>128</code> and above stop the run</li>
+        </ul>
         <label class="form-label">Time limit per commit, in seconds (optional)</label>
         <input class="form-input mono" inputMode="numeric" placeholder="No limit" value={timeout()} onInput={e => setTimeoutSecs(e.currentTarget.value)} />
         <p class="settings-hint" classList={{ 'form-error': timeoutSecs() === undefined }}>

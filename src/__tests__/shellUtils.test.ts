@@ -102,6 +102,8 @@ describe('misc', () => {
     expect(formatRelativeSecs(1000, 1000 + 5 * 60)).toBe('5m ago');
     expect(formatRelativeSecs(1000, 1000 + 3 * 3600)).toBe('3h ago');
     expect(formatRelativeSecs(1000, 1000 + 2 * 86400)).toBe('2d ago');
+    expect(formatRelativeSecs(1000, 1000 + 45 * 86400)).toBe('1mo ago');
+    expect(formatRelativeSecs(1000, 1000 + 400 * 86400)).toBe('1y ago');
   });
 
   it('splits remote branch names on the first slash only', () => {

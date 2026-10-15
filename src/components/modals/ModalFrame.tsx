@@ -3,11 +3,22 @@ import { closeModal } from '../../stores/appStore';
 import { isEditableTarget } from '../../shortcuts';
 import { setupDialogFocus } from '../../utils/a11y';
 
+/** Standard dialog widths: callers pass a size name or a legacy pixel width, which snaps to the nearest standard. */
+const SIZES = { sm: 460, md: 560, lg: 720 } as const;
+
+export function modalWidth(width: number | string): string {
+  if (typeof width === 'string') return width in SIZES ? `${SIZES[width as keyof typeof SIZES]}px` : width;
+  if (width <= 500) return `${SIZES.sm}px`;
+  if (width <= 600) return `${SIZES.md}px`;
+  if (width <= 760) return `${SIZES.lg}px`;
+  return `${width}px`;
+}
+
 interface ModalFrameProps {
   title:    string;
   subtitle?: string;
   icon?:    JSX.Element;
-  width:    number | string;
+  width:    number | string | 'sm' | 'md' | 'lg';
   footer?:  JSX.Element;
   onClose?: () => void;
   /** Called on Enter in a single-line field, or Ctrl/⌘+Enter in a textarea. */
@@ -54,7 +65,7 @@ export function ModalFrame(props: ModalFrameProps) {
   });
   onCleanup(() => window.removeEventListener('keydown', handleKeyDown));
 
-  const w = typeof props.width === 'number' ? `${props.width}px` : props.width;
+  const w = modalWidth(props.width);
 
   return (
     <div class="modal-backdrop" onClick={handleBackdropClick}>

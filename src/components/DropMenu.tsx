@@ -171,7 +171,7 @@ export function DropMenu() {
         const close = () => setMenu(null);
         return (
           <MenuShell x={m.x} y={m.y} onClose={close}>
-            <MenuHeader kind="Drop" title={m.plan.title} sub={m.plan.sub} />
+            <MenuHeader kind="Drop action" title={m.plan.title} sub={m.plan.sub} />
             <Index each={m.plan.groups}>
               {(group, i) => (
                 <>

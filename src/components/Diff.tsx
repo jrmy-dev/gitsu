@@ -23,12 +23,15 @@ import type { WorkdirStatus } from '../utils/fileStatus';
 import { normalizeBlame } from '../utils/blame';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { exactDate, formatDate } from '../utils/dateFormat';
+import { binaryNotice, formatCount, largeDiffNotice } from '../utils/diffNotice';
 import { AuthorAvatar } from './graph/AuthorAvatar';
 import { useConfirm } from './ConfirmDialog';
 import { confirmDestructive } from '../utils/destructive';
 import { showToast } from './Toast';
-import { diffPrefs, diffViewArg, diffViewKey, diffWrap } from '../stores/diffPrefs';
-import { openFileView } from '../stores/fileViewStore';
+import { diffPrefs, diffViewArg, diffViewKey, diffWrap, setDiffPrefs } from '../stores/diffPrefs';
+import { openFileView, WORKTREE } from '../stores/fileViewStore';
+import { OverflowMenu, type OverflowItem } from './OverflowMenu';
+import { createToolbarFit, hiddenAt } from '../utils/toolbarFit';
 import { isImagePath } from '../utils/textFile';
 import type { Seg } from '../utils/highlight';
 import {
@@ -115,6 +118,14 @@ export function Diff(props: DiffProps) {
   // ── Working-tree data ──────────────────────────────────────────────────────
   const [wd,        setWd]        = createSignal<WorkdirSnapshot>(EMPTY_WD);
   const [wdDiffs,   setWdDiffs]   = createSignal<Map<string, FileDiff> | null>(null);
+  const wdSummary = () => {
+    const w = wd();
+    const n = w.staged.length + w.unstaged.length + w.conflicted.length;
+    if (!n) return 'Working tree clean';
+    const parts = [`${w.staged.length} staged`, `${w.unstaged.length} unstaged`];
+    if (w.conflicted.length) parts.push(`${w.conflicted.length} conflicted`);
+    return `${n.toLocaleString('en')} changed file${n === 1 ? '' : 's'} (${parts.join(', ')}). Select a file in the list to see its changes.`;
+  };
   const [wdErr,     setWdErr]     = createSignal<string | null>(null);
 
   createEffect(() => {
@@ -513,6 +524,51 @@ export function Diff(props: DiffProps) {
     );
   };
 
+  const fit = createToolbarFit(7);
+  // Anything that changes which controls the toolbar holds can change whether it wraps.
+  createEffect(() => {
+    activePath(); mode(); wdEntry()?.side; selLines().size; diffMode(); isSvg(); canEdit(); details();
+    fit.refit();
+  });
+
+  /** Items hidden from the bar at the current fit level; mirrors the `tb-pN` buttons. */
+  const overflowItems = (): OverflowItem[] => {
+    const path = activePath();
+    const id = props.repoId;
+    if (!path || !id) return [];
+    const lv = fit.level();
+    const d = details();
+    const w = wdEntry();
+    const items: OverflowItem[] = [];
+    const add = (prio: number, item: OverflowItem) => { if (hiddenAt(lv, prio)) items.push(item); };
+    add(7, { label: 'Ignore whitespace', checked: diffPrefs().ignoreWhitespace, onClick: () => setDiffPrefs({ ignoreWhitespace: !diffPrefs().ignoreWhitespace }) });
+    add(7, { label: 'Wrap long lines', checked: diffWrap(), onClick: () => setDiffPrefs({ wrap: !diffWrap() }) });
+    add(6, { label: 'File history', sepBefore: true, onClick: () => void openFileView(id, path, 'history') });
+    add(6, { label: 'Blame file', onClick: () => void openFileView(id, path, 'blame', { rev: mode() === 'commit' ? d?.sha : WORKTREE }) });
+    if (mode() === 'commit') {
+      add(6, {
+        label: 'Inline blame', checked: blameOn() && diffMode() === 'inline', disabled: diffMode() === 'split',
+        title: diffMode() === 'split' ? 'Blame is only available in inline mode' : undefined,
+        onClick: () => setBlameOn(v => !v),
+      });
+    }
+    if (canEdit()) add(5, { label: 'Edit file', sepBefore: true, onClick: () => void openFileView(id, path, 'file', { rev: WORKTREE, edit: true }) });
+    if (mode() === 'commit' && d) {
+      add(4, { label: 'Restore…', sepBefore: true, onClick: () => setRestoring([path]) });
+      if (activeStatus() !== 'Deleted') add(3, { label: 'View file', onClick: () => void openFileView(id, path, 'file', { rev: d.sha }) });
+    }
+    if (mode() === 'commit' ? !!d : !!w && w.side !== 'conflicted' && w.status !== 'Untracked') {
+      add(2, {
+        label: 'External diff', sepBefore: true,
+        onClick: () => void openDiffTool(id, mode() === 'commit'
+          ? { path, sha: d!.sha }
+          : { path, side: w!.side === 'staged' ? 'staged' : 'unstaged' }),
+      });
+    }
+    if (isSvg()) add(1, { label: 'SVG source', checked: svgAsText(), onClick: () => setSvgAsText(v => !v) });
+    return items;
+  };
+
   return (
     <div class="diff-viewer dv" data-mode={mode()}>
       {/* ── Header ── */}
@@ -567,10 +623,10 @@ export function Diff(props: DiffProps) {
                   <span>{d().changed_files.length} file{d().changed_files.length === 1 ? '' : 's'}</span>
                   <Show when={props.repoId}>{(id) => <SignatureBadge repoId={id()} sha={d().sha} showUnsigned />}</Show>
                   <Show when={d().changed_files.length > 0}>
-                    <button class="dv-parent" title="Restore files of this commit into the working tree" onClick={() => setRestoring([])}>restore…</button>
+                    <button class="dv-parent" title="Restore files of this commit into the working tree" onClick={() => setRestoring([])}>Restore files…</button>
                   </Show>
-                  <Show when={commitTotals().a > 0}><span class="dv-add">+{commitTotals().a}</span></Show>
-                  <Show when={commitTotals().d > 0}><span class="dv-rem">−{commitTotals().d}</span></Show>
+                  <Show when={commitTotals().a > 0}><span class="dv-add">+{formatCount(commitTotals().a)}</span></Show>
+                  <Show when={commitTotals().d > 0}><span class="dv-rem">−{formatCount(commitTotals().d)}</span></Show>
                 </div>
               </div>
             )}
@@ -626,9 +682,13 @@ export function Diff(props: DiffProps) {
         <div class="dv-content">
           <Show
             when={activePath()}
-            fallback={<div class="dv-empty">{mode() === 'commit' ? (detailsMatch() ? 'Select a file to see its changes' : '') : 'Select a file to see its changes'}</div>}
+            fallback={
+              <div class="dv-empty">
+                {mode() === 'commit' ? (detailsMatch() ? 'Select a file to see its changes' : '') : wdSummary()}
+              </div>
+            }
           >
-            <div class="dv-toolbar">
+            <div class="dv-toolbar has-overflow" data-hide={fit.level()} ref={fit.bind}>
               <Show when={activeStatus()}>
                 <span class={`file-status-badge wt-stat-${statusClass(activeStatus())}`} title={statusTitle(activeStatus())}>{statusCode(activeStatus())}</span>
               </Show>
@@ -636,8 +696,8 @@ export function Diff(props: DiffProps) {
                 <span class="wt-dir">{splitPath(activePath()!).dir}</span>{splitPath(activePath()!).name}
               </span>
               <Show when={isLfs()}><span class="lfs-badge" title="Stored with Git LFS">LFS</span></Show>
-              <Show when={(fileDiff()?.additions ?? 0) > 0}><span class="dv-add">+{fileDiff()!.additions}</span></Show>
-              <Show when={(fileDiff()?.deletions ?? 0) > 0}><span class="dv-rem">−{fileDiff()!.deletions}</span></Show>
+              <Show when={(fileDiff()?.additions ?? 0) > 0}><span class="dv-add">+{formatCount(fileDiff()!.additions)}</span></Show>
+              <Show when={(fileDiff()?.deletions ?? 0) > 0}><span class="dv-rem">−{formatCount(fileDiff()!.deletions)}</span></Show>
               <Show when={mode() === 'workdir' && wdEntry()}>
                 <span class="dv-side-pill">{wdEntry()!.side === 'staged' ? 'Staged' : wdEntry()!.status === 'Untracked' ? 'Untracked' : wdEntry()!.side === 'conflicted' ? 'Conflicted' : 'Unstaged'}</span>
               </Show>
@@ -672,13 +732,15 @@ export function Diff(props: DiffProps) {
                   <button class="diff-tool-btn wt-danger" disabled={busy()} title="Discard staged and unstaged changes" onClick={discardFile}>Discard</button>
                   <button class="diff-tool-btn" disabled={busy()} onClick={unstageFile}>Unstage file</button>
                 </Show>
+                <Show when={!fileDiff()?.binary}>
                 <div class="diff-seg">
                   <button class="diff-seg-btn" classList={{ active: diffMode() === 'inline' }} aria-pressed={diffMode() === 'inline'} onClick={() => setDiffMode('inline')}>Inline</button>
                   <button class="diff-seg-btn" classList={{ active: diffMode() === 'split' }} aria-pressed={diffMode() === 'split'} onClick={() => setDiffMode('split')}>Split</button>
                 </div>
                 <DiffViewControls />
+                </Show>
                 <Show when={isSvg()}>
-                  <button class="diff-tool-btn" classList={{ active: svgAsText() }} aria-pressed={svgAsText()} onClick={() => setSvgAsText(v => !v)}
+                  <button class="diff-tool-btn tb-p1" classList={{ active: svgAsText() }} aria-pressed={svgAsText()} onClick={() => setSvgAsText(v => !v)}
                     title="Compare the SVG source instead of the rendered images">SVG source</button>
                 </Show>
                 <Show when={props.repoId}>
@@ -688,25 +750,25 @@ export function Diff(props: DiffProps) {
                   )}
                 </Show>
                 <Show when={props.repoId && (mode() === 'commit' ? !!details() : wdEntry() && wdEntry()!.side !== 'conflicted' && wdEntry()!.status !== 'Untracked')}>
-                  <button class="diff-tool-btn" title="Open in the external diff tool (Ctrl/⌘+D)"
+                  <button class="diff-tool-btn tb-p2" title="Open in the external diff tool (Ctrl/⌘+D)"
                     onClick={() => void openDiffTool(props.repoId!, mode() === 'commit'
                       ? { path: activePath()!, sha: details()!.sha }
                       : { path: activePath()!, side: wdEntry()!.side === 'staged' ? 'staged' : 'unstaged' })}>External diff</button>
                 </Show>
                 <Show when={mode() === 'commit' && details() && props.repoId}>
-                  <button class="diff-tool-btn" title="Restore this file (or others of the commit) from this commit or from before it"
+                  <button class="diff-tool-btn tb-p4" title="Restore this file (or others of the commit) from this commit or from before it"
                     onClick={() => setRestoring([activePath()!])}>Restore…</button>
                 </Show>
                 <Show when={mode() === 'commit' && activeStatus() !== 'Deleted' && details() && props.repoId}>
                   <button
-                    class="diff-tool-btn"
+                    class="diff-tool-btn tb-p3"
                     title="Show the whole file as it is in this commit"
                     onClick={() => void openFileView(props.repoId!, activePath()!, 'file', { rev: details()!.sha })}
                   >View file</button>
                 </Show>
                 <Show when={mode() === 'commit'}>
                   <button
-                    class="diff-tool-btn"
+                    class="diff-tool-btn tb-p6"
                     classList={{ active: blameOn() && diffMode() === 'inline' }}
                     aria-pressed={blameOn() && diffMode() === 'inline'}
                     disabled={diffMode() === 'split'}
@@ -714,6 +776,7 @@ export function Diff(props: DiffProps) {
                     title={diffMode() === 'split' ? 'Blame is only available in inline mode' : 'Toggle blame'}
                   >Blame</button>
                 </Show>
+                <OverflowMenu items={overflowItems()} />
               </div>
             </div>
 
@@ -813,11 +876,11 @@ function FileGroup(props: {
               <span class={`file-status-badge wt-stat-${statusClass(it.status)}`}>{statusCode(it.status)}</span>
               <span class="dv-file-name">
                 <span class="wt-name">{parts.name}</span>
-                <Show when={parts.dir && !props.tree}><span class="wt-dir"> {parts.dir}</span></Show>
+                <Show when={parts.dir && !props.tree}><span class="wt-dir"><bdo dir="ltr">{parts.dir}</bdo></span></Show>
               </span>
               <span class="wt-lines">
-                <Show when={(it.additions ?? 0) > 0}><span class="add">+{it.additions}</span></Show>
-                <Show when={(it.deletions ?? 0) > 0}><span class="rem">−{it.deletions}</span></Show>
+                <Show when={(it.additions ?? 0) > 0}><span class="add">+{formatCount(it.additions!)}</span></Show>
+                <Show when={(it.deletions ?? 0) > 0}><span class="rem">−{formatCount(it.deletions!)}</span></Show>
               </span>
             </button>
           );
@@ -878,7 +941,7 @@ export function DiffBody(props: DiffBodyProps): JSX.Element {
     <Show when={!props.error} fallback={<div class="dv-empty dv-error">{props.error}</div>}>
       <Show when={props.file} fallback={<div class="dv-empty">{props.loading ? 'Loading diff…' : 'No changes to show for this file.'}</div>}>
         {(file) => (
-          <Show when={!file().binary} fallback={<div class="dv-empty">Binary file — no text diff available.</div>}>
+          <Show when={!file().binary} fallback={<div class="dv-empty">{binaryNotice(file().path)}</div>}>
             <Show when={file().truncated}>
               <div class="dv-notice dv-truncated" role="status">Diff truncated: this file is too large to display completely. Line staging is disabled for it.</div>
             </Show>
@@ -887,7 +950,7 @@ export function DiffBody(props: DiffBodyProps): JSX.Element {
                 when={props.forceLarge || lineCount() <= LARGE_DIFF_LINES}
                 fallback={
                   <div class="dv-empty">
-                    Large diff ({lineCount().toLocaleString('en')} lines) hidden for performance.
+                    {largeDiffNotice(lineCount())}
                     <button class="diff-tool-btn" onClick={props.onForceLarge}>Show anyway</button>
                   </div>
                 }

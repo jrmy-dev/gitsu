@@ -142,7 +142,9 @@ export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated:
     }
   };
 
-  const ready = () => !!title().trim() && !!head().trim() && !!base().trim() && !busy();
+  const sameBranch = () => !!head().trim() && head().trim() === base().trim();
+  const ready = () => !!title().trim() && !!head().trim() && !!base().trim() && !sameBranch() && !busy();
+  const whyNot = () => (!title().trim() ? `Enter a title` : !head().trim() || !base().trim() ? 'Choose both branches' : sameBranch() ? 'Head and base are the same branch' : null);
 
   const submit = async () => {
     if (!ready()) return;
@@ -180,14 +182,15 @@ export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated:
       <div class="pr-create-branches">
         <div style="flex:1">
           <label class="form-label">From (head)</label>
-          <input class="form-input mono" value={head()} onInput={e => setHead(e.currentTarget.value)} />
+          <input class="form-input mono" classList={{ invalid: sameBranch() }} aria-invalid={sameBranch()} value={head()} onInput={e => setHead(e.currentTarget.value)} />
         </div>
         <span class="pr-create-arrow">→</span>
         <div style="flex:1">
           <label class="form-label">Into (base)</label>
-          <input class="form-input mono" value={base()} onInput={e => { setBaseTouched(true); setBase(e.currentTarget.value); }} />
+          <input class="form-input mono" classList={{ invalid: sameBranch() }} aria-invalid={sameBranch()} value={base()} onInput={e => { setBaseTouched(true); setBase(e.currentTarget.value); }} />
         </div>
       </div>
+      <Show when={sameBranch()}><span class="form-error" role="alert">Head and base are the same branch: there is nothing to compare.</span></Show>
       <div class="pr-create-desc-label">
         <label class="form-label">Description</label>
         <Show when={(templates() ?? []).length > 0}>
@@ -200,7 +203,7 @@ export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated:
           {generating() ? 'Generating…' : 'Generate description'}
         </button>
       </div>
-      <textarea class="form-input" rows={7} value={description()} onInput={e => setDescription(e.currentTarget.value)} placeholder="Optional (Markdown)" />
+      <textarea class="form-input resizable" rows={7} value={description()} onInput={e => setDescription(e.currentTarget.value)} placeholder="Optional (Markdown)" />
       <label class="hx-check">
         <input type="checkbox" checked={draft()} onChange={e => setDraft(e.currentTarget.checked)} />
         Create as draft
@@ -225,6 +228,7 @@ export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated:
       </Show>
       <Show when={error()}><div class="repo-picker-error" role="alert"><span>{error()}</span></div></Show>
       <div class="pr-create-actions">
+        <Show when={!busy() && whyNot()}><span class="modal-why">{whyNot()}</span></Show>
         <button class="btn-secondary" onClick={props.onCancel} disabled={busy()}>Cancel</button>
         <button class="btn-primary" onClick={submit} disabled={!ready()}>
           {busy() ? 'Creating…' : draft() ? 'Create draft' : `Create ${noun}`}

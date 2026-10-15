@@ -6,7 +6,7 @@ import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { exclusive } from '../gitActions';
-import type { ConflictFile, RebaseProgress, RebaseResult } from '../types';
+import type { ConflictDetails, ConflictFile, RebaseProgress, RebaseResult } from '../types';
 
 export type RepoOpState = 'merge' | 'cherry-pick' | 'revert' | 'rebase' | 'am' | 'none';
 
@@ -65,6 +65,19 @@ export function progressLabel(kind: RepoOpState, conflicts: number, p: RebasePro
   return 'ready to commit';
 }
 
+/** "abc1234 subject" out of the backend's "Cherry-picked commit abc1234 subject" / "Revert of abc1234 subject". */
+export function operationCommit(kind: RepoOpState, label: string | null | undefined): string | null {
+  if (!label || (kind !== 'cherry-pick' && kind !== 'revert')) return null;
+  const text = label.replace(/^(Cherry-picked commit|Revert of)\s*/i, '').trim();
+  return text || null;
+}
+
+/** Banner detail: which commit a cherry-pick / revert is applying, then where it stands. */
+export function operationMeta(kind: RepoOpState, commit: string | null, progress: string): string {
+  if (!commit) return progress;
+  return `${kind === 'revert' ? 'Reverting' : 'Cherry-picking'} ${commit} · ${progress}`;
+}
+
 /**
  * Continues a paused rebase or `git am`. When it stops again on conflicts the resolver
  * opens. Resolves true when the operation finished.
@@ -111,6 +124,17 @@ export async function skipCurrentStep(repoId: string, kind: RepoOpState): Promis
   return done;
 }
 
+async function opCommitLabel(repoId: string, kind: RepoOpState): Promise<string | null> {
+  try {
+    const first = (await invoke<ConflictFile[]>('cmd_get_conflicts', { repoId }))[0];
+    if (!first) return null;
+    const d = await invoke<ConflictDetails>('cmd_get_conflict_details', { repoId, path: first.path });
+    return operationCommit(kind, d.theirs_label);
+  } catch {
+    return null;
+  }
+}
+
 /** Persistent strip shown while a merge/rebase is in progress or conflicts are left in the index. */
 export function RepoStateBanner() {
   const [state, { refetch }] = createResource(
@@ -124,7 +148,10 @@ export function RepoStateBanner() {
       const progress = continuesWithSequencer(st.kind)
         ? await invoke<RebaseProgress | null>('cmd_get_rebase_progress', { repoId: id }).catch(() => null)
         : null;
-      return { repoId: id, ...st, progress };
+      const commit = (st.kind === 'cherry-pick' || st.kind === 'revert') && st.conflicts > 0
+        ? await opCommitLabel(id, st.kind)
+        : null;
+      return { repoId: id, ...st, progress, commit };
     },
   );
 
@@ -137,7 +164,7 @@ export function RepoStateBanner() {
   const label = () => {
     const s = state.latest!;
     const what = s.kind === 'none' ? 'Unresolved conflicts' : `${opLabel(s.kind)} in progress`;
-    return { what, meta: progressLabel(s.kind, s.conflicts, s.progress, (getActiveRepo()?.staged_count ?? 0) === 0) };
+    return { what, meta: operationMeta(s.kind, s.commit, progressLabel(s.kind, s.conflicts, s.progress, (getActiveRepo()?.staged_count ?? 0) === 0)) };
   };
 
   async function abort() {
@@ -190,7 +217,7 @@ export function RepoStateBanner() {
           <path d="M8 2 14 13H2L8 2Z"/><path d="M8 6.5v3M8 11.5v.1"/>
         </svg>
         <span class="repo-state-title">{label().what}</span>
-        <span class="repo-state-meta">{label().meta}</span>
+        <span class="repo-state-meta" title={label().meta}>{label().meta}</span>
         <div style="flex:1" />
         <button class="btn-feat" onClick={primary}>
           {state.latest!.conflicts ? 'Resolve conflicts' : continuesWithSequencer(state.latest!.kind) ? 'Continue' : 'Commit'}
@@ -199,7 +226,7 @@ export function RepoStateBanner() {
           <button class="btn-secondary repo-state-abort" title="Drop the commit being applied and continue" onClick={skip}>Skip commit</button>
         </Show>
         <Show when={state.latest!.kind !== 'none'}>
-          <button class="btn-secondary repo-state-abort" onClick={abort}>Abort</button>
+          <button class="btn-secondary repo-state-abort is-destructive" onClick={abort}>Abort {opLabel(state.latest!.kind).toLowerCase()}</button>
         </Show>
       </div>
     </Show>

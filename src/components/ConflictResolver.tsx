@@ -291,7 +291,7 @@ export function ConflictResolver() {
       footer={
         <>
           <Show when={opState() !== 'none'}>
-            <button class="btn-danger" disabled={busy() !== null} onClick={abort}>
+            <button class="btn-secondary is-destructive" disabled={busy() !== null} onClick={abort}>
               Abort {opLabel(opState()).toLowerCase()}
             </button>
           </Show>
@@ -406,10 +406,10 @@ export function ConflictResolver() {
                   <button
                     class="btn-secondary conflict-resolve-btn"
                     disabled={busy() !== null}
-                    title="Stage the file as it is on disk (after editing it in an external editor)"
+                    title="Mark the file resolved and stage it exactly as it is on disk (after editing it in an external editor)"
                     onClick={markResolvedAsIs}
                   >
-                    Mark resolved (keep file)
+                    Keep file as is
                   </button>
                   <Show when={choiceFor(file().path) !== 'merge'}>
                     <button

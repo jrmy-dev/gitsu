@@ -20,6 +20,7 @@ import {
 import { splitRemoteBranch } from '../../utils/shellUtils';
 import type { BranchInfo } from '../../types';
 import { linkUnavailableReason } from '../../utils/remotes';
+import { deleteTagPrompt } from '../../utils/dialogCopy';
 
 /** Graph view actions on refs (hide, solo, pin), provided by the graph. */
 export interface RefViewActions {
@@ -36,6 +37,8 @@ export interface RefViewActions {
 interface RefContextMenuProps {
   repoId:  string;
   sha:     string;
+  /** Message of the commit the refs are on: a stash is named by it. */
+  subject?: string;
   /** All ref groups on the commit; `group` picks the one the menu is for. */
   groups:  RefGroup[];
   group:   RefGroup | null;
@@ -140,7 +143,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
   });
 
   const deleteTag = (name: string) => act(async () => {
-    const ok = await confirm({ title: 'Delete tag', message: `Delete local tag "${name}"?`, confirmLabel: 'Delete', dangerConfirm: true });
+    const ok = await confirm({ ...deleteTagPrompt(name), dangerConfirm: true });
     if (!ok) return;
     await runRepoAction(repoId, () => invoke('cmd_delete_tag', { repoId, name }), `Deleted tag ${name}`, 'Delete tag failed');
   });
@@ -148,7 +151,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
   const stashIndex = (label: string) => Number(/\{(\d+)\}/.exec(label)?.[1] ?? 0);
   const stashOp = (cmd: 'cmd_stash_apply' | 'cmd_stash_pop' | 'cmd_stash_drop', label: string, done: string) => act(async () => {
     if (cmd === 'cmd_stash_drop') {
-      const ok = await confirm({ title: 'Drop stash', message: `Permanently delete ${label}?`, confirmLabel: 'Drop', dangerConfirm: true });
+      const ok = await confirm({ title: 'Drop this stash?', message: `${label} is deleted with its changes. This cannot be undone.`, confirmLabel: 'Drop stash', dangerConfirm: true });
       if (!ok) return;
     }
     const index = cmd === 'cmd_stash_drop' ? stashIndex(label) : await prepareStashApply(repoId, stashIndex(label), cmd === 'cmd_stash_pop' ? 'Pop' : 'Apply');
@@ -253,7 +256,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
         when={g()}
         fallback={
           <>
-            <MenuHeader kind={`${props.groups.length} refs`} title={`on ${props.sha.slice(0, 7)}`} />
+            <MenuHeader kind="Refs" title={`${props.groups.length} refs on this commit`} sub={props.sha.slice(0, 7)} />
             <For each={props.groups}>
               {(item) => (
                 <button role="menuitem" class="gmenu-item gmenu-ref" title={describeRefGroup(item)} onClick={() => props.onPick(item)}>
@@ -269,7 +272,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
       >
         {(grp) => (
           <>
-            <MenuHeader kind={grp().kind === 'branch' ? (grp().isHead ? 'current branch' : 'local branch') : grp().kind} title={grp().label} sub={grp().remotes.length && grp().kind === 'branch' ? `tracks ${grp().remotes.join(', ')}` : undefined} />
+            <MenuHeader kind={grp().kind === 'branch' ? (grp().isHead ? 'Current branch' : 'Local branch') : grp().kind === 'remote' ? 'Remote branch' : grp().kind === 'tag' ? 'Tag' : 'Stash'} title={grp().kind === 'stash' && props.subject ? props.subject : grp().label} sub={grp().kind === 'stash' ? (props.subject ? grp().label : undefined) : grp().remotes.length && grp().kind === 'branch' ? `Tracks ${grp().remotes.join(', ')}` : undefined} />
 
             <Show when={grp().kind === 'branch' && grp().local}>
               {(local) => {
@@ -296,12 +299,15 @@ export function RefContextMenu(props: RefContextMenuProps) {
                     {linkItems('branch', () => { const b = info(); return b ? branchLink(b, remoteNames()) : null; })}
                     <MenuItem label="Create worktree from branch…" onClick={worktreeFrom(local())} />
                     <MenuItem label="Explain branch with AI" onClick={explainRef(local())} />
+                    {viewItems(grp())}
                     <MenuSep />
                     <MenuItem label="Delete branch…" danger disabled={grp().isHead} title={grp().isHead ? 'Checked out: switch to another branch first' : undefined} onClick={deleteBranch(local(), false)} />
                     <MenuItem label="Force delete branch…" danger disabled={grp().isHead} title={grp().isHead ? 'Checked out: switch to another branch first' : undefined} onClick={deleteBranch(local(), true)} />
-                    <MenuItem label={`Delete local and ${upstream() ?? 'remote'}…`} danger disabled={grp().isHead || !upstream()}
-                      title={grp().isHead ? 'Checked out: switch to another branch first' : !upstream() ? 'No upstream branch' : undefined}
-                      onClick={deleteWithRemote(local())} />
+                    <Show when={!grp().isHead}>
+                      <MenuItem label={`Delete local and ${upstream() ?? 'remote'}…`} danger disabled={!upstream()}
+                        title={!upstream() ? 'No upstream branch' : undefined}
+                        onClick={deleteWithRemote(local())} />
+                    </Show>
                   </>
                 );
               }}
@@ -320,6 +326,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
                     {linkItems('branch', () => remoteBranchLink(full(), remoteNames()))}
                     <MenuItem label="Create worktree from branch…" onClick={worktreeFrom(full())} />
                     <MenuItem label="Explain branch with AI" onClick={explainRef(full())} />
+                    {viewItems(grp())}
                     <MenuSep />
                     <MenuItem label={`Delete ${parts().branch} on ${parts().remote || remoteOf(full())}…`} danger disabled={!loaded()}
                       onClick={deleteOnRemote(full(), remoteNames())} />
@@ -335,6 +342,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
               <MenuSep />
               {tagRemoteItems(grp().label, false)}
               {linkItems('tag', () => ({ target: { kind: 'tag', name: grp().label }, remote: null }))}
+              {viewItems(grp())}
               <MenuSep />
               <MenuItem label="Delete tag…" danger onClick={deleteTag(grp().label)} />
               {tagRemoteItems(grp().label, true)}
@@ -344,10 +352,10 @@ export function RefContextMenu(props: RefContextMenuProps) {
               <MenuItem label="Apply stash" onClick={stashOp('cmd_stash_apply', grp().label, `Applied ${grp().label}`)} />
               <MenuItem label="Pop stash" onClick={stashOp('cmd_stash_pop', grp().label, `Popped ${grp().label}`)} />
               <MenuItem label="Explain with AI" onClick={explainStashAt(grp().label)} />
+              {viewItems(grp())}
               <MenuSep />
               <MenuItem label="Drop stash…" danger onClick={stashOp('cmd_stash_drop', grp().label, `Dropped ${grp().label}`)} />
             </Show>
-            {viewItems(grp())}
           </>
         )}
       </Show>

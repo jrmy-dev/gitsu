@@ -86,7 +86,7 @@ export const [diffMode,          setDiffMode]          = createSignal<DiffMode>(
 export const [blameOn,           setBlameOn]           = createSignal(false);
 export const [commitFilter,      setCommitFilter]      = createSignal('');
 export const [commitScope,       setCommitScope]       = createSignal<CommitScope>('all');
-export const [commitCount,       setCommitCount]       = createSignal(0);
+export const [commitCount,       setCommitCount]       = createSignal<number | null>(0);
 export const [sidebarSections,   setSidebarSections]   = createSignal<SidebarSections>({
   local: true, remotes: true, prs: false, tags: false,
   stash: false, worktrees: false, submodules: false, lfs: false,

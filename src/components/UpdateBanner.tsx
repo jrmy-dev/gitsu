@@ -12,31 +12,40 @@ export function UpdateBanner() {
       {(u) => (
         <div class="update-banner" role="status">
           <span class="update-banner-text">
-            <strong>Gitsu v{u().version}</strong> is available <span class="lc-dim">(you have v{u().current})</span>
+            <Switch>
+              <Match when={installPhase() === 'downloading'}><strong>Downloading Gitsu v{u().version}</strong></Match>
+              <Match when={installPhase() === 'ready'}><strong>Gitsu v{u().version}</strong> is installed. Restart to finish updating.</Match>
+              <Match when={installPhase() === 'error'}>
+                <strong class="update-banner-error">Update to v{u().version} failed</strong>
+                <Show when={installError()}><span class="lc-dim" title={installError() ?? ''}> {installError()}</span></Show>
+              </Match>
+              <Match when={true}><strong>Gitsu v{u().version}</strong> is available <span class="lc-dim">(you have v{u().current})</span></Match>
+            </Switch>
           </span>
-          <Switch>
-            <Match when={installPhase() === 'downloading'}>
-              <span class="update-banner-progress" aria-label="Download progress">
-                <span style={{ width: `${Math.round((installProgress() ?? 0.05) * 100)}%` }} />
-              </span>
-              <span class="lc-dim">{installProgress() === null ? 'Downloading…' : `${Math.round(installProgress()! * 100)}%`}</span>
-            </Match>
-            <Match when={installPhase() === 'ready'}>
-              <span class="lc-dim">Installed.</span>
-              <button class="btn-primary rm-btn" onClick={() => restartApp().catch(e => toastError(e, 'Could not restart'))}>Restart now</button>
-            </Match>
-            <Match when={true}>
-              <Show when={installPhase() === 'error'}>
-                <span class="update-banner-error" title={installError() ?? ''}>Update failed</span>
-              </Show>
-              <button class="btn-secondary rm-btn" onClick={() => void openExternal(u().url)}>View release</button>
-              <Show when={u().can_install}>
-                <button class="btn-primary rm-btn" onClick={() => void installUpdate()}>Download and install</button>
-              </Show>
-              <button class="btn-secondary rm-btn" onClick={() => void remindLater()}>Remind me later</button>
-              <button class="btn-secondary rm-btn" onClick={() => void skipUpdate()}>Skip this version</button>
-            </Match>
-          </Switch>
+          <div class="update-banner-actions">
+            <Switch>
+              <Match when={installPhase() === 'downloading'}>
+                <span class="update-banner-progress" role="progressbar" aria-label="Download progress" aria-valuemin={0} aria-valuemax={100}
+                  aria-valuenow={installProgress() === null ? undefined : Math.round(installProgress()! * 100)}>
+                  <span style={{ width: `${Math.round((installProgress() ?? 0.05) * 100)}%` }} />
+                </span>
+                <span class="lc-dim update-banner-pct">{installProgress() === null ? '…' : `${Math.round(installProgress()! * 100)}%`}</span>
+              </Match>
+              <Match when={installPhase() === 'ready'}>
+                <button class="btn-primary rm-btn" onClick={() => restartApp().catch(e => toastError(e, 'Could not restart'))}>Restart now</button>
+              </Match>
+              <Match when={true}>
+                <button class="btn-secondary rm-btn" title="Open the release page" onClick={() => void openExternal(u().url)}>Release notes</button>
+                <Show when={u().can_install}>
+                  <button class="btn-primary rm-btn" onClick={() => void installUpdate()}>
+                    {installPhase() === 'error' ? 'Retry' : 'Install'}
+                  </button>
+                </Show>
+                <button class="btn-secondary rm-btn" title="Remind me later" onClick={() => void remindLater()}>Later</button>
+                <button class="btn-secondary rm-btn" title="Skip this version" onClick={() => void skipUpdate()}>Skip</button>
+              </Match>
+            </Switch>
+          </div>
         </div>
       )}
     </Show>

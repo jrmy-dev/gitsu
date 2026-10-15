@@ -119,6 +119,13 @@ export function statusLabel(state: StatusState | null | undefined): string {
   }
 }
 
+/** Warning shown next to the Merge button; merging stays possible. */
+export function mergeChecksWarning(state: StatusState | null | undefined): string | null {
+  if (state === 'Failure') return 'Checks failed on this pull request. You can still merge, but the result is untested.';
+  if (state === 'Pending') return 'Checks are still running.';
+  return null;
+}
+
 export function combinedStatus(s: CommitStatus | null | undefined): StatusState {
   return s?.state ?? 'Unknown';
 }
@@ -343,4 +350,32 @@ export function createLimiter(max: number): <T>(task: () => Promise<T>) => Promi
 /** Deleting the head branch after a merge is offered only for a branch known to be in this repository. */
 export function canDeleteBranch(d: Pick<PrDetail, 'is_fork' | 'head_clone_url'>): boolean {
   return !d.is_fork && !!d.head_clone_url;
+}
+
+export interface FriendlyError { title: string; hint: string; detail: string; reauth: boolean }
+
+/** Turns a provider or AI error into a short message with the raw text kept as secondary detail. */
+export function friendlyError(raw: string): FriendlyError {
+  const detail = raw.trim();
+  const code = /\b([45]\d\d)\b/.exec(detail)?.[1];
+  const has = (re: RegExp) => re.test(detail);
+  if (code === '401' || has(/bad credentials|unauthorized|invalid token/i)) {
+    return { title: 'Your account needs to be reconnected', hint: 'The saved token was rejected or has expired.', detail, reauth: true };
+  }
+  if (code === '429' || has(/rate limit|too many requests/i)) {
+    return { title: 'Rate limit reached', hint: 'Too many requests were sent. Wait a moment, then try again.', detail, reauth: false };
+  }
+  if (code === '403') {
+    return { title: 'Access denied', hint: 'The account may lack access to this resource, or the token is missing a permission.', detail, reauth: true };
+  }
+  if (code === '404') {
+    return { title: 'Not found', hint: 'It may have been deleted, or your account cannot see it.', detail, reauth: false };
+  }
+  if (code && code.startsWith('5')) {
+    return { title: 'The service is having problems', hint: 'This is not caused by Gitsu. Try again in a few minutes.', detail, reauth: false };
+  }
+  if (has(/could not reach|did not answer|timed? ?out|network|connection/i)) {
+    return { title: 'Could not reach the server', hint: 'Check your connection, then try again.', detail, reauth: false };
+  }
+  return { title: 'Something went wrong', hint: '', detail, reauth: false };
 }

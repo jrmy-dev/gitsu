@@ -73,6 +73,8 @@ export function NewTag() {
   const error = () => validateRefName(name(), 'tag');
   const canCreate = () => !error() && !!target().trim() && (!annotated() || !!message().trim()) && !loading();
 
+  const why = () => (error() ?? (!target().trim() ? 'Enter the commit to tag' : annotated() && !message().trim() ? 'An annotated tag needs a message' : null));
+
   async function create() {
     setTouched(true);
     const r = getActiveRepo();
@@ -120,6 +122,7 @@ export function NewTag() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
+          <Show when={!loading() && why()}><span class="modal-why">{why()}</span></Show>
           <button class="btn-primary" disabled={!canCreate()} onClick={create}>
             {loading() ? 'Creating…' : 'Create tag'}
           </button>
@@ -131,13 +134,14 @@ export function NewTag() {
         <input
           class="form-input mono"
           classList={{ invalid: touched() && !!error() }}
+          aria-invalid={touched() && !!error()}
           autofocus
           placeholder="v1.0.0"
           value={name()}
           onInput={e => { setName(e.currentTarget.value); setTouched(true); }}
         />
         <Show when={touched() && error()}>
-          <span class="form-error">{error()}</span>
+          <span class="form-error" role="alert">{error()}</span>
         </Show>
 
         <label class="form-label" style="margin-top:12px">Commit (SHA, branch or HEAD)</label>

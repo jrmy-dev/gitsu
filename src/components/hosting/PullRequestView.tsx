@@ -3,7 +3,7 @@
 import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from '../modals/ModalFrame';
-import { closeModal } from '../../stores/appStore';
+import { closeModal, openModal } from '../../stores/appStore';
 import { confirm } from '../ConfirmDialog';
 import { showToast } from '../Toast';
 import { DiffBody } from '../Diff';
@@ -12,10 +12,11 @@ import { openExternal } from '../../utils/external';
 import { parseUnifiedDiff, splitPath, type FileDiff } from '../../utils/diffParser';
 import {
   MERGE_METHOD_LABEL, PROVIDER_LABEL, REVIEW_STATE_LABEL, canDeleteBranch, prNoun, prRef, repoTarget, statusLabel, type PrDetail,
+  mergeChecksWarning,
 } from '../../utils/hosting';
 import { checkoutPullRequest, viewPullRequestInGraph, type PrViewProps } from '../../hosting/pullRequests';
 import { invalidateBranchPrs } from '../../stores/branchPrStore';
-import { Chips, CommentItem, MarkdownBody, ReplyBox, StatusDot } from './shared';
+import { Chips, CommentItem, ErrorNotice, MarkdownBody, ReplyBox, StatusDot } from './shared';
 import { exactDate, formatDate } from '../../utils/dateFormat';
 
 const NO_LINES = new Set<string>();
@@ -85,8 +86,9 @@ export function PullRequestView(props: PrViewProps) {
     if (!det) return;
     const ok = await confirm({
       title: `Merge ${prRef(provider(), det.pr.number)}`,
-      message: `${MERGE_METHOD_LABEL[mergeMethod()] ?? mergeMethod()} ${det.pr.head_branch} into ${det.pr.base_branch}${deleteBranch() && canDeleteBranch(det) ? `, then delete ${det.pr.head_branch}` : ''}?`,
-      confirmLabel: 'Merge',
+      message: `${MERGE_METHOD_LABEL[mergeMethod()] ?? mergeMethod()} ${det.pr.head_branch} into ${det.pr.base_branch}${deleteBranch() && canDeleteBranch(det) ? `, then delete ${det.pr.head_branch}` : ''}?${det.checks_state === 'Failure' ? ` ${mergeChecksWarning(det.checks_state)}` : ''}`,
+      confirmLabel: det.checks_state === 'Failure' ? 'Merge anyway' : 'Merge',
+      dangerConfirm: det.checks_state === 'Failure',
     });
     if (!ok) return;
     await act('merge', async () => {
@@ -98,7 +100,7 @@ export function PullRequestView(props: PrViewProps) {
   async function setOpen(open: boolean) {
     const det = d();
     if (!det) return;
-    if (!open && !(await confirm({ title: `Close ${prRef(provider(), det.pr.number)}`, message: `Close this ${noun()} without merging?`, confirmLabel: 'Close', dangerConfirm: true }))) return;
+    if (!open && !(await confirm({ title: `Close ${prRef(provider(), det.pr.number)}`, message: `Close this ${noun()} without merging?`, confirmLabel: 'Close' }))) return;
     await act(open ? 'reopen' : 'close', () => call('cmd_pr_set_state', { open }), open ? 'Reopened' : 'Closed', open ? 'Could not reopen' : 'Could not close');
   }
 
@@ -131,12 +133,12 @@ export function PullRequestView(props: PrViewProps) {
               </>
             )}
           </Show>
-          <button class="btn-primary" onClick={closeModal} disabled={!!busy()}>Close</button>
+          <button class="btn-secondary" onClick={closeModal} disabled={!!busy()}>Close</button>
         </>
       }
     >
       <Show when={!detail.loading || d()} fallback={<div class="file-viewer-status"><span class="spinner" /> Loading…</div>}>
-        <Show when={d()} fallback={<div class="file-viewer-status error" role="alert">{detail()?.error}</div>}>
+        <Show when={d()} fallback={<ErrorNotice message={detail()?.error ?? ''} onRetry={() => refetch()} onReconnect={() => openModal('settings', 'accounts')} />}>
           {(det) => (
             <div class="hx-view">
               <div class="hx-meta">
@@ -198,6 +200,7 @@ export function PullRequestView(props: PrViewProps) {
                           <button class="btn-secondary" disabled={!!busy() || provider() === 'bitbucket'} onClick={() => act('ready', () => call('cmd_pr_mark_ready'), 'Marked ready for review', 'Could not mark ready')}>Ready for review</button>
                         </Show>
                         <Show when={det().mergeable === false}><p class="hx-hint hx-warn">Cannot be merged as is (conflicts or blocked by rules).</p></Show>
+                        <Show when={mergeChecksWarning(det().checks_state)}>{(w) => <p class="hx-hint hx-warn" role="status">{w()}</p>}</Show>
                         <select class="form-input" value={mergeMethod()} onChange={e => setMethod(e.currentTarget.value)} aria-label="Merge method">
                           <For each={det().merge_methods}>{(m) => <option value={m}>{MERGE_METHOD_LABEL[m] ?? m}</option>}</For>
                         </select>

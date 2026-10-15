@@ -86,8 +86,12 @@ export function Titlebar(): JSX.Element {
                 <Show when={hintFor(repo)}>
                   <span class="repo-tab-hint">{hintFor(repo)}</span>
                 </Show>
-                <Show when={repo.branch}>
-                  <span class="repo-tab-branch">{repo.branch}</span>
+                <Show when={repo.missing} fallback={
+                  <Show when={repo.branch}>
+                    <span class="repo-tab-branch">{repo.branch}</span>
+                  </Show>
+                }>
+                  <span class="repo-tab-missing">missing</span>
                 </Show>
                 <button
                   class="repo-tab-close"

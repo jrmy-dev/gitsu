@@ -47,6 +47,9 @@ export function ConfigScopeSwitch(props: { scope: ConfigScope; onChange: (s: Con
   );
 }
 
+/** "Line endings (core.autocrlf)" -> "Line endings": the key is shown beside it as a secondary hint. */
+const readableLabel = (f: ConfigField) => f.label.replace(/\s*\([^)]*\)$/, '');
+
 /** One editable key: value of the chosen scope, Save / Unset, the value in effect. */
 export function ConfigRow(props: { field: ConfigField; scope: ConfigScope; values: ConfigValue[] | undefined; onSaved: () => void }): JSX.Element {
   const repoId = () => activeRepoId();
@@ -85,7 +88,7 @@ export function ConfigRow(props: { field: ConfigField; scope: ConfigScope; value
   const id = () => `gc-${props.field.key}`;
   return (
     <div class="gc-row">
-      <label class="form-label" for={id()}>{props.field.label}</label>
+      <label class="form-label" for={id()}>{readableLabel(props.field)} <code class="gc-key">{props.field.key}</code></label>
       <div class="lc-row">
         <Show
           when={props.field.options}
@@ -96,13 +99,13 @@ export function ConfigRow(props: { field: ConfigField; scope: ConfigScope; value
         >
           {(options) => (
             <select id={id()} class="form-input lc-grow" value={shown()} disabled={saving()} onChange={e => setDraft(e.currentTarget.value)}>
-              <option value="" disabled>Not set</option>
-              <For each={options()}>{(o) => <option value={o}>{o}</option>}</For>
+              <option value="" selected={shown() === ''} disabled>Not set</option>
+              <For each={options()}>{(o) => <option value={o} selected={shown() === o}>{o}</option>}</For>
             </select>
           )}
         </Show>
         <button class="btn-primary rm-btn" disabled={!dirty() || saving()} onClick={() => void save(shown())}>Save</button>
-        <button class="btn-secondary rm-btn" disabled={current() === null || saving()} title={`Remove from ${props.scope === 'local' ? 'this repository' : 'the global config'}`} onClick={() => void save(null)}>Unset</button>
+        <button class="btn-secondary rm-btn" disabled={current() === null || saving()} title={current() === null ? 'Nothing to remove: no value is set in this scope' : `Remove from ${props.scope === 'local' ? 'this repository' : 'the global config'}`} onClick={() => void save(null)}>Unset</button>
       </div>
       <p class="settings-hint">
         {props.field.hint}

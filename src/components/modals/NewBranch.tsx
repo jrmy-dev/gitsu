@@ -1,4 +1,4 @@
-import { createSignal, Show } from 'solid-js';
+import { createResource, createSignal, onMount, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
@@ -8,6 +8,8 @@ import { asCommitSha } from '../graph/graphStore';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 import { validateRefName } from '../../utils/refNames';
+import { commitSubject } from '../../utils/dialogCopy';
+import type { BranchInfo, CommitDetailsInfo } from '../../types';
 
 export function NewBranch() {
   // Graph context menu may pass { sha } to branch from a specific commit.
@@ -20,7 +22,23 @@ export function NewBranch() {
   const [checkout, setCheckout] = createSignal(true);
   const [loading, setLoading] = createSignal(false);
 
-  const error = () => validateRefName(name(), 'branch');
+  const [startCommit] = createResource(
+    () => (startSha && getActiveRepo() ? { repoId: getActiveRepo()!.id, sha: startSha } : null),
+    (k) => invoke<CommitDetailsInfo>('cmd_get_commit_details', k).catch(() => null),
+  );
+
+  const [existing, setExisting] = createSignal<string[]>([]);
+  onMount(async () => {
+    const repo = getActiveRepo();
+    if (!repo) return;
+    try {
+      const all = await invoke<BranchInfo[]>('cmd_list_branches', { repoId: repo.id });
+      setExisting(all.filter(b => b.is_local).map(b => b.name));
+    } catch { /* validation falls back to the backend error on submit */ }
+  });
+
+  const error = () => validateRefName(name(), 'branch')
+    ?? (existing().includes(name().trim()) ? `A branch named "${name().trim()}" already exists` : null);
   const canCreate = () => !error() && !loading();
 
   async function create() {
@@ -67,6 +85,7 @@ export function NewBranch() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
+          <Show when={!name().trim() && !loading()}><span class="modal-why">Enter a branch name</span></Show>
           <button class="btn-primary" disabled={!canCreate()} onClick={create}>
             {loading() ? 'Creating…' : checkout() ? 'Create & checkout' : 'Create branch'}
           </button>
@@ -78,13 +97,14 @@ export function NewBranch() {
         <input
           class="form-input mono"
           classList={{ invalid: touched() && !!error() }}
+          aria-invalid={touched() && !!error()}
           autofocus
           placeholder="feat/my-feature"
           value={name()}
           onInput={e => { setName(e.currentTarget.value); setTouched(true); }}
         />
         <Show when={touched() && error()}>
-          <span class="form-error">{error()}</span>
+          <span class="form-error" role="alert">{error()}</span>
         </Show>
 
         <label class="form-label" style="margin-top:12px">Start from</label>
@@ -95,7 +115,8 @@ export function NewBranch() {
         <Show when={startSha}>
           <label class="form-checkbox" style="margin-top:4px">
             <input type="radio" name="branch-base" checked={base() === 'commit'} onChange={() => setBase('commit')} />
-            Selected commit <span class="mono">{startSha!.slice(0, 7)}</span>
+            Commit <span class="mono">{startSha!.slice(0, 7)}</span>
+            <Show when={startCommit()}>{(c) => <span class="form-checkbox-note">{commitSubject(c().message_short ?? c().message, 48)}</span>}</Show>
           </label>
         </Show>
 

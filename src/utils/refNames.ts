@@ -6,7 +6,6 @@ export function validateRefName(raw: string, kind: 'branch' | 'tag' = 'branch'):
   const name = raw.trim();
   if (!name) return `${kind === 'branch' ? 'Branch' : 'Tag'} name is required`;
   if (name !== raw) return 'Name cannot start or end with spaces';
-  if (/\s/.test(name)) return 'Name cannot contain spaces';
   if (name === '@') return 'Name cannot be "@"';
   if (name.startsWith('-')) return 'Name cannot start with "-"';
   if (name.startsWith('/') || name.endsWith('/')) return 'Name cannot start or end with "/"';
@@ -16,6 +15,7 @@ export function validateRefName(raw: string, kind: 'branch' | 'tag' = 'branch'):
   if (name.includes('@{')) return 'Name cannot contain "@{"';
   // eslint-disable-next-line no-control-regex
   if (/[\x00-\x1f\x7f~^:?*[\\]/.test(name)) return 'Name cannot contain ~ ^ : ? * [ \\ or control characters';
+  if (/\s/.test(name)) return 'Name cannot contain spaces';
   for (const part of name.split('/')) {
     if (part.startsWith('.')) return 'A path component cannot start with "."';
     if (part.endsWith('.lock')) return 'A path component cannot end with ".lock"';

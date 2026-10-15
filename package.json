@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "node --test --test-concurrency=1 --test-timeout=120000 e2e/app.e2e.mjs",
-    "screenshots": "node e2e/screenshots.mjs"
+    "screenshots": "node e2e/screenshots.mjs",
+    "audit:ui": "node e2e/audit.mjs"
   },
   "license": "MIT",
   "devDependencies": {

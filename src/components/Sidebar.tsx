@@ -20,6 +20,7 @@ import { showToast } from './Toast';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { withBackgroundNotice } from '../utils/notifications';
 import { validateRefName } from '../utils/refNames';
+import { locateMissingRepo, removeMissingRepo } from './MissingRepo';
 import { joinPath, matchesFilter, parseRemoteUrl, splitRemoteBranch } from '../utils/shellUtils';
 import { loadPullRequests } from './PRPanel';
 import { openPullRequest } from '../hosting/pullRequests';
@@ -28,8 +29,10 @@ import type { PRLoadResult } from './PRPanel';
 import { exclusive } from '../gitActions';
 import { Icon } from '../icons';
 import { focusFirstMenuItem, handleMenuKey, isContextMenuKey, menuPointFor, nextIndex } from '../utils/a11y';
+import { fitMenu } from '../utils/menuPlacement';
 import { linkUnavailableReason, type RemoteInfo } from '../utils/remotes';
 import { tagsHidden, setTagsHidden } from '../utils/hiddenTags';
+import { deleteTagPrompt, dropStashPrompt } from '../utils/dialogCopy';
 import { copyHostingLink, deleteTagOnRemotes, openHostingLink, openTagMessage, pushTagToRemotes, type LinkTarget } from '../utils/refActions';
 import { canFastForward, checkoutRemoteBranch, deleteBranches, fastForwardBranch, openPushDialog, openUpstreamDialog, pushToAllRemotes } from '../utils/refActions';
 import { explainBranch, explainStash } from '../actions/aiActions';
@@ -70,13 +73,20 @@ interface MenuState { x: number; y: number; items: MenuItem[] }
 
 const [menu, setMenu] = createSignal<MenuState | null>(null);
 
+/** Drops leading, trailing and doubled separators left by conditional groups. */
+function tidyItems(items: MenuItem[]): MenuItem[] {
+  const out: MenuItem[] = [];
+  for (const it of items) {
+    if (it === 'sep' && (out.length === 0 || out[out.length - 1] === 'sep')) continue;
+    out.push(it);
+  }
+  if (out[out.length - 1] === 'sep') out.pop();
+  return out;
+}
+
+// The menu clamps itself to the viewport once rendered (fitMenu).
 function showMenu(x: number, y: number, items: MenuItem[]) {
-  const height = items.reduce((h, it) => h + (it === 'sep' ? 9 : 28), 12);
-  setMenu({
-    x: Math.min(x, window.innerWidth - 236),
-    y: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
-    items,
-  });
+  setMenu({ x, y, items });
 }
 
 function openMenu(e: MouseEvent, items: MenuItem[]) {
@@ -94,7 +104,8 @@ function openMenuAt(el: Element, items: MenuItem[]) {
 function ContextMenu() {
   let menuEl: HTMLDivElement | undefined;
   createEffect(() => {
-    if (!menu()) return;
+    const at = menu();
+    if (!at) return;
     const opener = document.activeElement as HTMLElement | null;
     const close = () => setMenu(null);
     const onKey = (e: KeyboardEvent) => {
@@ -102,7 +113,7 @@ function ContextMenu() {
       else if (e.key === 'Tab') { e.preventDefault(); close(); }
       else if (menuEl) handleMenuKey(e, menuEl);
     };
-    queueMicrotask(() => { if (menuEl) focusFirstMenuItem(menuEl); });
+    queueMicrotask(() => { if (menuEl) { fitMenu(menuEl, at.x, at.y); focusFirstMenuItem(menuEl); } });
     const onDown = (e: MouseEvent) => {
       if (!(e.target as HTMLElement).closest?.('.sb-ctx-menu')) close();
     };
@@ -126,7 +137,7 @@ function ContextMenu() {
       {(m) => (
         <Portal>
           <div ref={menuEl} class="sb-ctx-menu" role="menu" style={{ left: `${m().x}px`, top: `${m().y}px` }} onContextMenu={e => e.preventDefault()}>
-            <For each={m().items}>
+            <For each={tidyItems(m().items)}>
               {(item) => item === 'sep'
                 ? <div class="sb-ctx-sep" />
                 : (
@@ -137,7 +148,10 @@ function ContextMenu() {
                     disabled={item.disabled}
                     title={item.disabled ? item.reason : undefined}
                     onClick={() => { setMenu(null); item.onClick(); }}
-                  >{item.label}</button>
+                  >
+                    <span class="sb-ctx-label">{item.label}</span>
+                    <Show when={item.disabled && item.reason}><span class="sb-ctx-reason">{item.reason}</span></Show>
+                  </button>
                 )}
             </For>
           </div>
@@ -323,7 +337,7 @@ export function Sidebar() {
   const [data] = createResource(
     () => {
       const id = repoId();
-      return id ? { id, v: repoVersion() } : undefined;
+      return id && !repo()?.missing ? { id, v: repoVersion() } : undefined;
     },
     async ({ id }): Promise<SidebarData> => {
       const results = await Promise.allSettled([
@@ -388,6 +402,7 @@ export function Sidebar() {
   const worktrees = createMemo(() => snapshot().worktrees.filter(w => !w.is_main && matchesFilter(`${w.branch} ${w.path}`, f())));
   const submodules = createMemo(() => snapshot().submodules.filter(s => matchesFilter(s.path, f())));
   const filtering = () => f().trim().length > 0;
+  const noMatches = () => filtering() && localBranches().length + remoteGroups().length + tags().length + stashes().length + worktrees().length + submodules().length === 0;
   const remoteNames = () => (snapshot().remotes.length ? snapshot().remotes.map(r => r.name) : remoteGroups().map(g => g.remote));
   const remoteInfo = (name: string) => snapshot().remotes.find(r => r.name === name);
 
@@ -645,6 +660,7 @@ export function Sidebar() {
     { label: 'Push to…', onClick: () => openPushDialog(b.name), disabled: remoteNames().length === 0 },
     { label: 'Push to all remotes', onClick: () => { const id = repoId(); if (id) void pushToAllRemotes(id, b.name); }, disabled: remoteNames().length < 2, reason: 'Only one remote' },
     { label: b.upstream ? 'Change upstream…' : 'Set upstream…', onClick: () => openUpstreamDialog(b), disabled: remoteNames().length === 0 },
+    'sep',
     { label: 'Create branch from here…', onClick: () => openModal('new-branch', { from: b.name, sha: b.target_sha }) },
     { label: 'Create worktree from branch…', onClick: () => createWorktreeFrom(b.name) },
     { label: 'Rename…', onClick: () => renameBranch(b.name) },
@@ -654,11 +670,12 @@ export function Sidebar() {
       return linkItems({ kind: 'branch', name: up?.branch ?? b.name }, up?.remote ?? null, 'branch', !!up);
     })(),
     { label: 'Explain branch with AI', onClick: () => explainBranch(b.name) },
+    ...graphMenu(`refs/heads/${b.name}`, true),
     'sep',
     { label: 'Delete…', onClick: () => deleteBranch(b.name), danger: true, disabled: b.is_head, reason: 'Checked out: switch to another branch first' },
-    { label: `Delete local and ${b.upstream ?? 'remote'}…`, onClick: () => deleteSelected([b.name], true), danger: true, disabled: b.is_head || !b.upstream,
-      reason: b.is_head ? 'Checked out: switch to another branch first' : 'No upstream branch' },
-    ...graphMenu(`refs/heads/${b.name}`, true),
+    // Deleting the checked-out branch is impossible, so its remote twin is not offered either.
+    ...(b.is_head ? [] : [{ label: `Delete local and ${b.upstream ?? 'remote'}…`, onClick: () => deleteSelected([b.name], true), danger: true, disabled: !b.upstream,
+      reason: 'No upstream branch' }]),
   ];
 
   const remoteMenu = (b: BranchInfo): MenuItem[] => {
@@ -673,15 +690,16 @@ export function Sidebar() {
       { label: 'Copy branch name', onClick: () => copyText(b.name) },
       ...linkItems({ kind: 'branch', name: branch }, remote, 'branch'),
       { label: 'Explain branch with AI', onClick: () => explainBranch(b.name) },
-      { label: `Delete ${branch} on ${remote}…`, onClick: () => deleteRemoteBranch(b.name), danger: true },
       ...graphMenu(`refs/remotes/${b.name}`, true),
+      'sep',
+      { label: `Delete ${branch} on ${remote}…`, onClick: () => deleteRemoteBranch(b.name), danger: true },
     ];
   };
 
   // ── Tag actions ──
 
   const deleteTag = async (name: string) => {
-    const ok = await confirmDestructive({ title: 'Delete tag', message: `Delete local tag ${name}? The tag stays on remotes it was pushed to.`, confirmLabel: 'Delete' });
+    const ok = await confirmDestructive(deleteTagPrompt(name));
     if (!ok) return;
     await guarded(`tag:${name}`, () => runOp('Delete tag failed', async () => {
       await invoke('cmd_delete_tag', { repoId: repoId(), name });
@@ -736,7 +754,7 @@ export function Sidebar() {
   };
 
   const dropStash = async (s: StashInfo) => {
-    const ok = await confirmDestructive({ title: 'Drop stash', message: `Drop stash@{${s.index}} “${s.message}”? This cannot be undone.`, confirmLabel: 'Drop' });
+    const ok = await confirmDestructive(dropStashPrompt(s));
     if (ok) await stashOp('cmd_stash_drop', s, 'Drop');
   };
 
@@ -916,7 +934,7 @@ export function Sidebar() {
         </Show>
       </div>
 
-      <Show when={repo()}>
+      <Show when={repo() && !repo()!.missing}>
         <div class="sidebar-filter">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
           <input
@@ -940,16 +958,32 @@ export function Sidebar() {
         onKeyDown={onTreeKeyDown}
         onFocusIn={onTreeFocusIn}
       >
-        <Show when={repo()} fallback={
-          <div class="sidebar-no-repo">
-            Open a repository to see its branches, tags and stashes.
-            <button class="sidebar-add-btn-text" onClick={() => openModal('repo-picker')}>Open repository…</button>
-          </div>
+        <Show when={repo() && !repo()!.missing} fallback={
+          <Show when={repo()} fallback={
+            <div class="sidebar-no-repo">
+              Open a repository to see its branches, tags and stashes.
+            </div>
+          }>
+            {(r) => (
+              <div class="sidebar-no-repo sidebar-missing">
+                <strong>Folder not found</strong>
+                <span>This repository was moved, deleted, or is on a disconnected drive.</span>
+                <div class="sidebar-missing-actions">
+                  <button class="sidebar-add-btn-text" onClick={() => { void locateMissingRepo(r()); }}>Locate…</button>
+                  <button class="sidebar-add-btn-text" onClick={() => { void removeMissingRepo(r()); }}>Remove from list</button>
+                </div>
+              </div>
+            )}
+          </Show>
         }>
+          <Show when={noMatches()}>
+            <div class="sidebar-no-repo">No branch, tag or stash matches “{filter().trim()}”.</div>
+          </Show>
           <Show when={snapshot().errors.length > 0}>
             <div class="sidebar-error" title={snapshot().errors.join('\n')}>Some lists failed to load: {snapshot().errors[0]}</div>
           </Show>
 
+          <Show when={!filtering() || localBranches().length > 0}>
           <SidebarSection
             label="Local"
             sectionKey="local"
@@ -1000,7 +1034,9 @@ export function Sidebar() {
               }}
             </For>
           </SidebarSection>
+          </Show>
 
+          <Show when={!filtering() || remoteGroups().length > 0}>
           <SidebarSection
             label="Remotes"
             sectionKey="remotes"
@@ -1057,7 +1093,9 @@ export function Sidebar() {
               )}
             </For>
           </SidebarSection>
+          </Show>
 
+          <Show when={!filtering()}>
           <SidebarSection
             label="Pull requests"
             sectionKey="prs"
@@ -1095,7 +1133,9 @@ export function Sidebar() {
               <button class="sidebar-view-all" onClick={() => setPrPanelOpen(true)}>View all →</button>
             </div>
           </SidebarSection>
+          </Show>
 
+          <Show when={!filtering() || tags().length > 0}>
           <SidebarSection
             label="Tags"
             sectionKey="tags"
@@ -1138,7 +1178,9 @@ export function Sidebar() {
               )}
             </For>
           </SidebarSection>
+          </Show>
 
+          <Show when={!filtering() || stashes().length > 0}>
           <SidebarSection
             label="Stashes"
             sectionKey="stash"
@@ -1166,7 +1208,9 @@ export function Sidebar() {
               )}
             </For>
           </SidebarSection>
+          </Show>
 
+          <Show when={!filtering() || worktrees().length > 0}>
           <SidebarSection
             label="Worktrees"
             sectionKey="worktrees"
@@ -1208,7 +1252,9 @@ export function Sidebar() {
               )}
             </For>
           </SidebarSection>
+          </Show>
 
+          <Show when={!filtering() || submodules().length > 0}>
           <SidebarSection
             label="Submodules"
             sectionKey="submodules"
@@ -1254,17 +1300,18 @@ export function Sidebar() {
               }}
             </For>
           </SidebarSection>
+          </Show>
 
-          <GitFlowSection filter={f()} />
+          <Show when={!filtering()}><GitFlowSection filter={f()} /></Show>
 
-          <Show when={lfsError()}>
+          <Show when={!filtering() && lfsError()}>
             {(err) => (
               <SidebarSection label="LFS" sectionKey="lfs">
                 <EmptyRow text={`Git LFS status unavailable: ${err()}`} />
               </SidebarSection>
             )}
           </Show>
-          <Show when={lfsInfo() && (lfsInfo()!.used || lfsInfo()!.version) ? lfsInfo() : null}>
+          <Show when={!filtering() && lfsInfo() && (lfsInfo()!.used || lfsInfo()!.version) ? lfsInfo() : null}>
             {(lfs) => (
               <SidebarSection
                 label="LFS"

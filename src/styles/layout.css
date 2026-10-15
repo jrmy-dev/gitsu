@@ -1,0 +1,209 @@
+/* Main-window layout at narrow widths (minimum window 1024x640, 125% zoom = ~820 CSS px).
+   Loaded last: it refines the base rules in tokens.css / App.css without editing them. */
+
+/* ── Side panels shrink before the graph is crushed ───────────────────────── */
+.app-main {
+  --sb-eff: max(168px, min(var(--sidebar-w, 252px), 26vw));
+  --rt-eff: max(248px, min(var(--right-w, 340px), 34vw));
+  grid-template-columns: var(--sb-eff) minmax(0, 1fr) var(--rt-eff);
+}
+@media (max-width: 1279px) {
+  .app-main {
+    --sb-eff: max(168px, min(var(--sidebar-w, 220px), 26vw));
+    --rt-eff: max(248px, min(var(--right-w, 300px), 34vw));
+  }
+}
+@media (max-width: 1100px) {
+  .app-main {
+    --sb-eff: max(168px, min(var(--sidebar-w, 196px), 24vw));
+    --rt-eff: max(248px, min(var(--right-w, 276px), 34vw));
+  }
+}
+@media (max-width: 900px) {
+  .app-main {
+    --sb-eff: max(160px, min(var(--sidebar-w, 172px), 22vw));
+    --rt-eff: max(240px, min(var(--right-w, 252px), 34vw));
+  }
+}
+.app-main.sidebar-hidden { --sb-eff: 0px; }
+.app-main.right-hidden { --rt-eff: 0px; }
+
+/* ── Graph / details split: code needs room ───────────────────────────────── */
+.app-center-body.has-diff > .gr { flex: 0 1 calc(var(--graph-split, 0.42) * 100%); min-height: 120px; }
+.app-center-body.has-diff > .diff-viewer { flex: 1 1 0; min-height: 200px; }
+
+/* ── Graph header and rows ────────────────────────────────────────────────── */
+.gr-h-cell { text-overflow: clip; }
+.gr-h-cell.gr-h-graph { padding: 0 4px; }
+.gr-h-label { text-overflow: clip; }
+.gr-h-refs .gr-h-label { text-overflow: ellipsis; }
+.gr-h-cell.gr-h-message .gr-h-label { text-overflow: ellipsis; }
+.gr-wip-label { max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gr-author { gap: 6px; }
+.gr-avatar { flex-shrink: 0; }
+
+/* Hover actions: compact icon buttons when the graph is narrow so the subject stays readable. */
+.gr-actions { min-width: 0; box-shadow: -10px 0 8px -2px var(--graph-hover); }
+.gr-narrow .gr-action-label { display: none; }
+.gr-narrow .gr-action { padding: 0 6px; }
+
+/* ── Commit filter row: query and match counter both stay visible ─────────── */
+.filter-row { container: filter-row / inline-size; gap: 8px; }
+.filter-search { flex: 1 1 140px; min-width: 120px; overflow: hidden; }
+.filter-input { flex: 1 1 60px; min-width: 40px; text-overflow: ellipsis; }
+.filter-matches, .filter-nav, .filter-search-icon { flex-shrink: 0; }
+.author-filter, .filter-scope, .filter-count { flex-shrink: 0; white-space: nowrap; }
+.filter-ai-pill { flex-shrink: 0; white-space: nowrap; }
+.filter-ai-pill-text { white-space: nowrap; }
+@container filter-row (max-width: 700px) {
+  .filter-count { display: none; }
+  .filter-ai-pill-text { display: none; }
+}
+@container filter-row (max-width: 520px) {
+  .filter-row { padding-left: 8px; padding-right: 8px; gap: 6px; }
+  .scope-btn { padding: 3px 7px; }
+  .filter-nav[title^="Previous"] { display: none; }
+}
+
+/* ── Right panel ──────────────────────────────────────────────────────────── */
+.ai-working-bar { container: ai-bar / inline-size; flex-wrap: nowrap; overflow: hidden; }
+.ai-working-bar .staging-action-btn { white-space: nowrap; flex-shrink: 0; }
+.ai-working-label { flex-shrink: 0; }
+.ai-label-short { display: none; }
+@container ai-bar (max-width: 330px) {
+  .ai-label-long { display: none; }
+  .ai-label-short { display: inline; }
+}
+
+.staging-section-header { flex-wrap: wrap; row-gap: 4px; }
+.staging-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+.staging-count, .staging-action-btn { white-space: nowrap; flex-shrink: 0; }
+.wt-conflicts .staging-section-header { column-gap: 8px; }
+
+/* The unstaged list takes what it needs; the composer absorbs the remaining height. */
+.staging-changes { flex: 0 1 auto; min-height: 112px; }
+.composer { container: composer / inline-size; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.composer-body { flex: 1 1 auto; min-height: 48px; }
+.composer-ai-row { flex-wrap: wrap; row-gap: 4px; }
+.composer-ai-btn, .composer-stop-btn, .composer-regen-btn, .composer-push-toggle { white-space: nowrap; flex-shrink: 0; }
+/* Footer always reachable: the commit row sticks to the bottom of the scrolling composer. */
+.composer-commit-row { position: sticky; bottom: 0; z-index: 3; background: var(--bg-2); padding-top: 8px; }
+.composer-commit-btn { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-hint { white-space: normal; }
+
+/* ── Details pane toolbars: one tidy row of controls, secondary actions in "…" ─ */
+.dv-toolbar { flex-wrap: wrap; row-gap: 4px; }
+.dv-toolbar > .dv-file-path { flex: 1 1 160px; min-width: 0; }
+.diff-toolbar-right { flex-wrap: nowrap; flex: 0 1 auto; max-width: 100%; overflow-x: auto; scrollbar-width: none; margin-left: auto; }
+.diff-toolbar-right::-webkit-scrollbar { display: none; }
+.diff-toolbar-right > *, .diff-toolbar-right .diff-seg { flex-shrink: 0; white-space: nowrap; }
+.diff-seg { flex-shrink: 0; }
+.diff-seg-btn, .diff-tool-btn { white-space: nowrap; }
+/* Priority tiers: data-hide="N" hides every .tb-pK with K <= N (toolbarFit.ts sets N, the "…" menu lists them). */
+.dv-toolbar[data-hide="1"] .tb-p1 { display: none; }
+.dv-toolbar[data-hide="2"] .tb-p1,
+.dv-toolbar[data-hide="2"] .tb-p2 { display: none; }
+.dv-toolbar[data-hide="3"] .tb-p1,
+.dv-toolbar[data-hide="3"] .tb-p2,
+.dv-toolbar[data-hide="3"] .tb-p3 { display: none; }
+.dv-toolbar[data-hide="4"] .tb-p1,
+.dv-toolbar[data-hide="4"] .tb-p2,
+.dv-toolbar[data-hide="4"] .tb-p3,
+.dv-toolbar[data-hide="4"] .tb-p4 { display: none; }
+.dv-toolbar[data-hide="5"] .tb-p1,
+.dv-toolbar[data-hide="5"] .tb-p2,
+.dv-toolbar[data-hide="5"] .tb-p3,
+.dv-toolbar[data-hide="5"] .tb-p4,
+.dv-toolbar[data-hide="5"] .tb-p5 { display: none; }
+.dv-toolbar[data-hide="6"] .tb-p1,
+.dv-toolbar[data-hide="6"] .tb-p2,
+.dv-toolbar[data-hide="6"] .tb-p3,
+.dv-toolbar[data-hide="6"] .tb-p4,
+.dv-toolbar[data-hide="6"] .tb-p5,
+.dv-toolbar[data-hide="6"] .tb-p6 { display: none; }
+.dv-toolbar[data-hide="7"] .tb-p1,
+.dv-toolbar[data-hide="7"] .tb-p2,
+.dv-toolbar[data-hide="7"] .tb-p3,
+.dv-toolbar[data-hide="7"] .tb-p4,
+.dv-toolbar[data-hide="7"] .tb-p5,
+.dv-toolbar[data-hide="7"] .tb-p6,
+.dv-toolbar[data-hide="7"] .tb-p7 { display: none; }
+.dv-toolbar.has-overflow .tb-overflow { display: inline-flex; align-items: center; justify-content: center; }
+@container dv (max-width: 760px) {
+  .dv-head .dv-meta { row-gap: 2px; }
+  .fv-blame-row { grid-template-columns: 150px 46px 1fr; }
+  .fv-history { grid-template-columns: minmax(170px, 34%) 1fr; }
+}
+
+/* File list rows: name first, then the folder, cut from the left so the end of the path survives. */
+.dv-file-name { display: flex; align-items: baseline; min-width: 0; overflow: hidden; text-overflow: clip; }
+.dv-file-name > .wt-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dv-file-name > .wt-dir {
+  flex: 1 1 0; min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  direction: rtl; text-align: left; font-size: 0.92em;
+}
+.dv-folder .dv-file-name > .wt-dir { direction: ltr; margin-left: 0; }
+
+/* File view header: tabs never wrap into extra rows. */
+.fv-tabs { flex-wrap: nowrap; overflow: hidden; }
+.fv-tab, .fv-rev, .fv-rev-reset { white-space: nowrap; flex-shrink: 0; }
+.fv-file-meta { flex: 1 1 120px; }
+
+/* ── Merge tool ───────────────────────────────────────────────────────────── */
+.mt-group { display: inline-flex; align-items: center; gap: 6px; flex-wrap: nowrap; white-space: nowrap; }
+.mt-group .diff-tool-btn, .mt-group .diff-seg { flex-shrink: 0; }
+.mt-dots { flex-wrap: nowrap; overflow: hidden; max-width: 120px; }
+.mt-toolbar { row-gap: 4px; }
+.mt-panes { min-height: 140px; }
+.mt-pane-header { min-width: 0; }
+.conflict-resolver { grid-template-columns: minmax(150px, 22%) minmax(0, 1fr); }
+.conflict-hunk-header { flex-wrap: wrap; row-gap: 4px; }
+.conflict-chip { white-space: nowrap; }
+
+/* ── Banners: one line, same height, nothing wraps ────────────────────────── */
+.repo-state-banner, .bisect-banner { min-height: 42px; flex-wrap: nowrap; white-space: nowrap; box-sizing: border-box; }
+.repo-state-banner > svg, .bisect-banner > svg { flex-shrink: 0; }
+.repo-state-title, .bisect-title { flex-shrink: 0; }
+.repo-state-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.bisect-meta { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
+.bisect-progress { flex: 1 1 40px; min-width: 40px; }
+.repo-state-banner button, .bisect-banner button { flex-shrink: 0; white-space: nowrap; }
+.repo-state-abort, .bisect-small-btn { padding: 4px 10px; height: 26px; }
+@media (max-width: 1100px) {
+  .bisect-progress { display: none; }
+}
+@media (max-width: 900px) {
+  .repo-state-banner > svg, .bisect-banner > svg { display: none; }
+}
+.missing-repo .app-empty-sub { overflow-wrap: anywhere; text-align: center; max-width: 520px; }
+
+.update-banner { flex-wrap: nowrap; min-height: 36px; box-sizing: border-box; align-items: center; gap: 12px; }
+.update-banner-text { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 0; }
+.update-banner-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.update-banner-actions .rm-btn { height: 24px; white-space: nowrap; }
+.update-banner-progress { width: 160px; height: 6px; }
+.update-banner-pct { min-width: 3ch; text-align: right; font-variant-numeric: tabular-nums; }
+
+/* ── Sidebar ──────────────────────────────────────────────────────────────── */
+.sidebar-filter { margin-bottom: 6px; position: relative; z-index: 3; }
+.sidebar-scroll { padding-bottom: 28px; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
+.sidebar-section-header { position: sticky; top: 0; z-index: 2; background: var(--bg-2); }
+.sidebar-section-header:hover { background: var(--bg-3); }
+.sb-row-name, .branch-row-name { min-width: 32px; }
+.sb-row-meta { max-width: 50%; overflow: hidden; }
+.sidebar-lfs-row { flex-wrap: wrap; row-gap: 4px; }
+.sidebar-lfs-actions { flex-wrap: wrap; }
+.sidebar-lfs-btn { white-space: nowrap; }
+
+/* ── Status bar ───────────────────────────────────────────────────────────── */
+.statusbar { gap: 10px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.statusbar > * { flex-shrink: 0; }
+.statusbar > .sb-branch { flex-shrink: 1; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+.statusbar > .sb-spacer { flex: 1 1 0; min-width: 0; }
+.sb-terminal-toggle { border: 1px solid var(--border); color: var(--fg-3); }
+.sb-terminal-toggle:hover { border-color: var(--border-strong); }
+.sb-terminal-toggle.active { border-color: var(--accent-soft-2); }
+.sb-terminal-toggle[aria-pressed="true"] { font-weight: 600; }
+@media (max-width: 1100px) {
+  .statusbar .sb-sync, .statusbar .sb-muted[title="Last fetch from remote"], .statusbar .sb-muted[title="Last fetch from remote"] + .sb-sep { display: none; }
+}

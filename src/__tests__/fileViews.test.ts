@@ -9,7 +9,6 @@ import { applyEol, defaultEol, detectEol, formatBytes, hasMixedEol, imageMime, i
 import { diffViewArg, diffViewKey, parseDiffPrefs } from '../stores/diffPrefs';
 import { cssFontFamily, settingsFromBackend, settingsToBackend } from '../stores/appStore';
 import { blameHeat } from '../components/fileview/BlameView';
-import { relativeAge } from '../components/fileview/FileHistoryView';
 import { parseUnifiedDiff } from '../utils/diffParser';
 
 describe('tokensToLines', () => {
@@ -197,12 +196,5 @@ describe('blame and history helpers', () => {
     expect(heat(200)).toBe(0.5);
     expect(heat(300)).toBe(1);
     expect(blameHeat([{ date: 5, committed: true }])(5)).toBe(1);
-  });
-
-  it('formats relative ages', () => {
-    expect(relativeAge(1000, 1030)).toBe('just now');
-    expect(relativeAge(0, 7200)).toBe('2 h ago');
-    expect(relativeAge(0, 86400 * 3)).toBe('3 d ago');
-    expect(relativeAge(0, 86400 * 400)).toBe('1 y ago');
   });
 });

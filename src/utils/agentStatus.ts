@@ -69,7 +69,7 @@ export function cardStatus(session: { exitCode: number | null } | null, live: Ag
 
 export function cardStatusLabel(s: CardStatus): string {
   switch (s.kind) {
-    case 'none': return 'No agent';
+    case 'none': return 'No agent running';
     case 'started': return 'Agent running';
     case 'idle': return 'Idle — waiting for a prompt';
     case 'running': return 'Working';

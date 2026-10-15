@@ -47,12 +47,12 @@ export function WorktreeRemoveModal(props: { repoId: string; worktree: WorktreeI
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-danger" disabled={busy()} onClick={submit}>{busy() ? 'Removing…' : 'Remove'}</button>
+          <button class="btn-primary is-danger" disabled={busy()} onClick={submit}>{busy() ? 'Removing…' : 'Remove worktree'}</button>
         </>
       }
     >
       <div class="modal-form">
-        <p class="settings-hint" style="margin-top:0">The worktree folder and its checkout are deleted. Commits stay in the repository.</p>
+        <p class="modal-hint" style="margin-top:0">The worktree folder and its checkout are deleted. Commits stay in the repository.</p>
         <Show when={branch}>
           {(b) => (
             <>

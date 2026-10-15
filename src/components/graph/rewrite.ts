@@ -6,6 +6,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { openModal } from '../../stores/appStore';
 import { confirm, promptText } from '../ConfirmDialog';
+import { dropCommitsPrompt } from '../../utils/dialogCopy';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 import type { RebasePlan, RebaseResult, RebaseRunOptions } from '../../types';
@@ -15,13 +16,13 @@ export type RewriteKind = 'reword' | 'drop' | 'move-up' | 'move-down' | 'squash'
 export interface ChainRow { sha: string; parents: string[]; kind: string }
 
 export const REWRITE_LABEL: Record<RewriteKind, string> = {
-  'reword':    'Reword…',
-  'edit':      'Edit commit (stop here)',
-  'move-up':   'Move up',
-  'move-down': 'Move down',
-  'fixup':     'Fixup into parent',
+  'reword':    'Reword commit…',
+  'edit':      'Edit commit…',
+  'move-up':   'Move commit up',
+  'move-down': 'Move commit down',
+  'fixup':     'Fixup into parent commit',
   'squash':    'Squash…',
-  'drop':      'Drop…',
+  'drop':      'Drop commit…',
 };
 
 /** The current branch's first-parent chain through the loaded commit rows, newest first. */
@@ -91,12 +92,7 @@ export async function rewriteHistory(repoId: string, kind: RewriteKind, shas: st
     message = await promptText({ title: `Squash ${shas.length} commits`, message: 'Message of the combined commit (Ctrl+Enter to apply)', initial: squashMessage(messages), confirmLabel: 'Squash', multiline: true });
     if (message === null) return false;
   } else if (kind === 'drop') {
-    const ok = await confirm({
-      title: shas.length === 1 ? 'Drop commit?' : `Drop ${shas.length} commits?`,
-      message: 'The changes of these commits are removed from the branch (Undo restores them).',
-      detail: shas.map(s => s.slice(0, 7)).join(' '),
-      confirmLabel: 'Drop', dangerConfirm: true,
-    });
+    const ok = await confirm({ ...dropCommitsPrompt(shas, messages), dangerConfirm: true });
     if (!ok) return false;
   }
   let planned: RewritePlanResult;

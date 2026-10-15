@@ -79,6 +79,7 @@ export function ActionToolbar() {
   const noRepo = () => !getActiveRepo();
   const conflicts = () => getActiveRepo()?.conflicted_count ?? 0;
   const missing = () => !!getActiveRepo()?.missing;
+  const repoDisabled = () => noRepo() || missing();
   const syncDisabled = () => noRepo() || missing() || busyOp() !== null;
   /** Tooltip of a sync button: says why it is disabled when the folder is gone. */
   const syncLabel = (label: string) => (missing() ? `${label} — ${MISSING_FOLDER}` : label);
@@ -177,26 +178,26 @@ export function ActionToolbar() {
       <ToolbarDivider />
 
       {/* Group 4: Branch ops */}
-      <ToolbarBtn icon={<IconBranch />}  label="New branch"         kbd={shortcutHint('newBranch')} caption="Branch" disabled={noRepo()} onClick={() => openModal('new-branch')} />
-      <ToolbarBtn icon={<IconMerge />}   label="Merge"              disabled={noRepo()} onClick={() => openModal('merge')} />
-      <ToolbarBtn icon={<IconRebase />}  label="Interactive rebase" disabled={noRepo()} onClick={() => openModal('rebase')} />
-      <ToolbarBtn icon={<IconCherry />}  label="Cherry-pick"        disabled={noRepo()} onClick={() => openModal('cherry-pick')} />
+      <ToolbarBtn icon={<IconBranch />}  label="New branch"         kbd={shortcutHint('newBranch')} caption="Branch" disabled={repoDisabled()} onClick={() => openModal('new-branch')} />
+      <ToolbarBtn icon={<IconMerge />}   label="Merge"              disabled={repoDisabled()} onClick={() => openModal('merge')} />
+      <ToolbarBtn icon={<IconRebase />}  label="Interactive rebase" disabled={repoDisabled()} onClick={() => openModal('rebase')} />
+      <ToolbarBtn icon={<IconCherry />}  label="Cherry-pick"        disabled={repoDisabled()} onClick={() => openModal('cherry-pick')} />
 
       <ToolbarDivider />
 
       {/* Group 5: Working tree */}
-      <ToolbarBtn icon={Icon.stashBox(16)} label="Stash"   caption="Stash" disabled={noRepo()} onClick={() => openModal('stash')} />
-      <ToolbarBtn icon={<IconTag />}       label="New tag" disabled={noRepo()} onClick={() => openModal('new-tag')} />
-      <ToolbarBtn icon={Icon.bisect(16)}   label="Bisect"  disabled={noRepo()} onClick={() => openModal('bisect')} />
+      <ToolbarBtn icon={Icon.stashBox(16)} label="Stash"   caption="Stash" disabled={repoDisabled()} onClick={() => openModal('stash')} />
+      <ToolbarBtn icon={<IconTag />}       label="New tag" disabled={repoDisabled()} onClick={() => openModal('new-tag')} />
+      <ToolbarBtn icon={Icon.bisect(16)}   label="Bisect"  disabled={repoDisabled()} onClick={() => openModal('bisect')} />
 
       <ToolbarDivider />
 
       {/* Group 6: Conflicts */}
       <ToolbarBtn
         icon={<IconConflict />}
-        label={conflicts() > 0 ? `Resolve ${conflicts()} conflicted file${conflicts() === 1 ? '' : 's'}` : 'Resolve conflicts (none)'}
+        label={conflicts() > 0 ? `Resolve ${conflicts()} conflicted file${conflicts() === 1 ? '' : 's'}` : 'No conflicts to resolve'}
         badge={conflicts()}
-        disabled={noRepo() || conflicts() === 0}
+        disabled={repoDisabled() || conflicts() === 0}
         onClick={() => openModal('conflicts')}
       />
 
@@ -204,7 +205,7 @@ export function ActionToolbar() {
       <div style="flex:1" />
 
       {/* Group 7: Right cluster */}
-      <ToolbarBtn icon={Icon.search(16)}         label="Search history"     kbd={shortcutHint('search')}   tipAlign="right" disabled={noRepo()} onClick={() => openModal('search')} />
+      <ToolbarBtn icon={Icon.search(16)}         label="Search history"     kbd={shortcutHint('search')}   tipAlign="right" disabled={repoDisabled()} onClick={() => openModal('search')} />
       <ToolbarBtn icon={Icon.pullRequest(16)}    label="Pull requests"      tipAlign="right" active={prPanelOpen()} onClick={() => setPrPanelOpen(v => !v)} />
       <ToolbarBtn icon={<IconAgents />}          label="Agents"             tipAlign="right" active={agentsPanelOpen()} onClick={() => setAgentsPanelOpen(v => !v)} />
       <ToolbarBtn icon={<IconTerminal />}        label="Terminal"           kbd={shortcutHint('terminal')} tipAlign="right" active={terminalOpen()} onClick={() => setTerminalOpen(v => !v)} />

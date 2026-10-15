@@ -108,7 +108,7 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>{phase() === 'ready' ? 'Done' : 'Cancel'}</button>
           <Show when={phase() === 'ready'} fallback={
             <button class="btn-primary" disabled={!provider || !user() || phase() !== 'idle'} onClick={start}>
-              {phase() === 'forking' ? 'Forking…' : phase() === 'waiting' ? 'Waiting for the fork…' : `Fork to ${user()?.login ?? 'my account'}`}
+              {phase() === 'forking' ? 'Forking…' : phase() === 'waiting' ? 'Waiting for the fork…' : 'Create fork'}
             </button>
           }>
             <button class="btn-primary" disabled={!!nameError() || busy()} onClick={addRemote}>Add as remote</button>

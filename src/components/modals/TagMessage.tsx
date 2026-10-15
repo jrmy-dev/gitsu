@@ -68,7 +68,7 @@ export function TagMessage(props: { repoId: string } & TagMessageProps) {
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>{editing() ? 'Cancel' : 'Close'}</button>
           <Show when={details()?.annotated}>
-            <Show when={editing()} fallback={<button class="btn-primary" onClick={() => setEditing(true)}>Edit message…</button>}>
+            <Show when={editing()} fallback={<button class="btn-secondary" onClick={() => setEditing(true)}>Edit message…</button>}>
               <button class="btn-primary" disabled={busy() || !text().trim()} onClick={save}>Save</button>
             </Show>
           </Show>

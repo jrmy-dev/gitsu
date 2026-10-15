@@ -79,12 +79,12 @@ export function ToastContainer(): JSX.Element {
       style={{ left: px(stackOffset()?.left), right: px(stackOffset()?.right), bottom: px(stackOffset()?.bottom) }}
     >
       <For each={toasts()}>{(t) => (
-        <div class={`toast ${t.kind}`} classList={{ leaving: leaving().has(t.id) }}>
-          <span class="ico">
-            {t.kind === 'success' ? Icon.check(11) : t.kind === 'error' ? Icon.cross(11) : '!'}
+        <div class={`toast ${t.kind}`} classList={{ leaving: leaving().has(t.id) }} role={t.kind === 'error' ? 'alert' : 'status'}>
+          <span class="ico" aria-hidden="true">
+            {t.kind === 'success' ? Icon.check(11) : t.kind === 'error' ? Icon.cross(11) : t.kind === 'warn' ? '!' : 'i'}
           </span>
-          <div style={{ display: "flex", "flex-direction": "column", "line-height": "1.35", "min-width": "0" }}>
-            <span>{t.title}</span>
+          <div class="toast-body">
+            <span class="toast-title" title={t.title}>{t.title}</span>
             {t.meta && <span class="meta">{t.meta}</span>}
             <Show when={t.detail}>
               {/* Opening the output keeps the toast until it is dismissed. */}
@@ -98,6 +98,7 @@ export function ToastContainer(): JSX.Element {
               </details>
             </Show>
           </div>
+          <button type="button" class="toast-close" aria-label="Dismiss notification" title="Dismiss" onClick={() => dismissToast(t.id)}>{Icon.cross(10)}</button>
         </div>
       )}</For>
     </div>

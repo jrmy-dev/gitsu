@@ -106,7 +106,7 @@ export async function renameTab(repoId: string): Promise<void> {
   if (!repo) return;
   const name = await promptText({
     title: 'Rename tab',
-    message: `Shown instead of “${repo.name}”. Use “Reset name” in the tab menu to go back to the folder name.`,
+    message: `Shown instead of “${repo.name}”. Enter the folder name again to go back to it.`,
     label: 'Tab name',
     initial: tabLabel(repo),
     confirmLabel: 'Rename',

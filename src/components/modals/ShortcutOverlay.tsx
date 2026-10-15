@@ -31,7 +31,7 @@ export function ShortcutOverlay() {
       footer={
         <>
           <button class="btn-secondary" style="margin-right:auto" onClick={() => openModal('settings', 'shortcuts')}>Customize…</button>
-          <button class="btn-primary" onClick={() => closeModal()}>Close</button>
+          <button class="btn-secondary" onClick={() => closeModal()}>Close</button>
         </>
       }
     >

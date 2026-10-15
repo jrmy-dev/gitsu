@@ -417,7 +417,7 @@ export default function App() {
                     label="Resize graph and diff"
                     measure={() => rectOf(':scope > .gr', centerBodyEl)?.height ?? 300}
                     min={120}
-                    max={() => (centerBodyEl?.clientHeight ?? 600) - 140}
+                    max={() => (centerBodyEl?.clientHeight ?? 600) - 204}
                     onResize={(v) => setPanelSize('graphSplit', v / Math.max(1, centerBodyEl?.clientHeight ?? 1))}
                     onCommit={savePanelSizes}
                     onReset={() => resetPanelSize('graphSplit')}
@@ -581,6 +581,15 @@ export default function App() {
 
 /** Last-resort fallback when a render error escapes every component. */
 function CrashScreen(props: { error: unknown; reset: () => void }) {
+  const [copied, setCopied] = createSignal(false);
+  const details = () => (props.error instanceof Error && props.error.stack ? props.error.stack : errorMessage(props.error, 'Unknown error'));
+  const copyDetails = async () => {
+    try {
+      await navigator.clipboard.writeText(details());
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch { /* clipboard unavailable: the text stays selectable */ }
+  };
   return (
     <div class="app-crash" role="alert">
       <div class="app-crash-card">
@@ -588,6 +597,7 @@ function CrashScreen(props: { error: unknown; reset: () => void }) {
         <p class="app-crash-sub">Gitsu hit an unexpected error. Your repositories are not affected.</p>
         <pre class="app-crash-detail">{errorMessage(props.error, 'Unknown error')}</pre>
         <div class="app-crash-actions">
+          <button class="btn-secondary" style="margin-right:auto" onClick={() => void copyDetails()}>{copied() ? 'Copied' : 'Copy details'}</button>
           <button class="btn-secondary" onClick={() => props.reset()}>Try again</button>
           <button class="btn-primary" onClick={() => window.location.reload()}>Reload Gitsu</button>
         </div>

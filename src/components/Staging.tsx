@@ -19,6 +19,7 @@ import { toastError, errorMessage } from '../utils/errorHandler';
 import { useConfirm } from './ConfirmDialog';
 import { Composer } from './Composer';
 import { exclusive } from '../gitActions';
+import { fitMenu } from '../utils/menuPlacement';
 import { focusFirstMenuItem, handleMenuKey, isContextMenuKey, menuPointFor } from '../utils/a11y';
 import { lfsTrackTargets, type LfsTrackTarget } from '../utils/lfs';
 import { showToast } from './Toast';
@@ -29,7 +30,7 @@ import { copyFilePath, folderOf, openDiffTool, openInEditor, openMergeTool, open
 import { stashPaths } from '../stashActions';
 import { ActionMenu, FileListBar, FolderRow } from './FileListParts';
 import {
-  buildFileTree, filterFiles, flattenTree, folderActions, folderFiles, loadFileListPrefs, reuseRows, ROW_LIMIT, saveFileListPrefs, sortFiles,
+  buildFileTree, filterFiles, flattenTree, folderActions, folderFiles, loadFileListPrefs, reuseRows, ROW_LIMIT, saveFileListPrefs, sortFiles, treeIndent,
   type FileListPrefs, type TreeFolder, type TreeRow,
 } from '../utils/fileTree';
 import {
@@ -572,7 +573,7 @@ function FileRow(props: FileRowProps) {
       title={`${props.entry.path} — ${statusTitle(props.entry.status)}`}
       data-path={props.entry.path}
       data-side={props.entry.side}
-      style={props.depth ? { 'padding-left': `${6 + props.depth * 14}px` } : undefined}
+      style={props.depth ? { 'padding-left': treeIndent(props.depth) } : undefined}
     >
       <Show when={props.pick}>
         {(pk) => (
@@ -616,6 +617,16 @@ function FileRow(props: FileRowProps) {
         </span>
       </Show>
       <span class="wt-row-actions" onMouseDown={e => e.stopPropagation()}>
+        <Show when={props.onToggle}>
+          <button
+            class="wt-icon-btn"
+            title={isStaged() ? 'Unstage file' : 'Stage file'}
+            aria-hidden="true"
+            tabIndex={-1}
+            disabled={props.disabled}
+            onClick={e => { e.stopPropagation(); props.onToggle?.(); }}
+          >{isStaged() ? '−' : '+'}</button>
+        </Show>
         <Show when={props.onDiscard}>
           <button
             class="wt-icon-btn wt-danger"
@@ -656,14 +667,9 @@ function FileContextMenu(props: FileContextMenuProps) {
   const pick = (fn: () => void) => () => { props.onClose(); fn(); };
   const path = props.state.entry.path;
   const copyPath = () => navigator.clipboard.writeText(path).catch(err => toastError(err, 'Copy failed'));
-  // Keep the menu inside the viewport when opened near the bottom/right edge.
-  const left = () => Math.min(props.state.x, window.innerWidth - 200);
-  // Measured once shown: the menu grows with the file's actions.
-  const [height, setHeight] = createSignal(280);
-  const top  = () => Math.max(8, Math.min(props.state.y, window.innerHeight - height() - 8));
   let menuEl!: HTMLDivElement;
   const opener = document.activeElement as HTMLElement | null;
-  onMount(() => { setHeight(menuEl.offsetHeight); focusFirstMenuItem(menuEl); });
+  onMount(() => { fitMenu(menuEl, props.state.x, props.state.y); focusFirstMenuItem(menuEl); });
   onCleanup(() => { if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body || menuEl.contains(document.activeElement))) opener.focus({ preventScroll: true }); });
 
   return (
@@ -672,7 +678,7 @@ function FileContextMenu(props: FileContextMenuProps) {
       role="menu"
       class="wt-menu"
       onKeyDown={ev => { if (ev.key === 'Tab') { ev.preventDefault(); props.onClose(); } else handleMenuKey(ev, menuEl); }}
-      style={{ left: `${left()}px`, top: `${top()}px` }}
+      style={{ left: `${props.state.x}px`, top: `${props.state.y}px` }}
       onMouseDown={ev => ev.stopPropagation()}
       onContextMenu={ev => ev.preventDefault()}
     >

@@ -16,7 +16,11 @@ import type { RewriteKind } from './rewrite';
 import { exportCommits } from '../../patches';
 import { explainCommits } from '../../actions/aiActions';
 
-const short = (sha: string) => (sha === WIP_SHA ? 'working copy' : sha.slice(0, 7));
+const shortSha = (sha: string) => (sha === WIP_SHA ? 'working copy' : sha.slice(0, 7));
+const short = shortSha;
+
+/** How a commit is named in messages: the short SHA by default, "abc1234 subject" when the caller knows it. */
+export type Namer = (sha: string) => string;
 
 export function openCompare(c: NonNullable<CompareTarget>): void {
   openModal('compare', { base: c.base, target: c.target });
@@ -29,7 +33,7 @@ export const isAlreadyApplied = (e: unknown) => /^Nothing to cherry-pick/i.test(
  * Applies `shas` one by one with `cmd`; stops at the first failure. A commit whose changes
  * are already on the branch is skipped and reported.
  */
-async function applyEach(repoId: string, shas: string[], cmd: 'cmd_cherry_pick' | 'cmd_revert', verb: string): Promise<void> {
+async function applyEach(repoId: string, shas: string[], cmd: 'cmd_cherry_pick' | 'cmd_revert', verb: string, short: Namer = shortSha): Promise<void> {
   await exclusive(repoId, verb.toLowerCase(), async () => {
     let done = 0;
     const skipped: string[] = [];
@@ -53,20 +57,20 @@ async function applyEach(repoId: string, shas: string[], cmd: 'cmd_cherry_pick' 
   });
 }
 
-export async function cherryPickMany(repoId: string, oldestFirst: string[]): Promise<void> {
+export async function cherryPickMany(repoId: string, oldestFirst: string[], name: Namer = shortSha): Promise<void> {
   if (!oldestFirst.length) return;
-  await applyEach(repoId, oldestFirst, 'cmd_cherry_pick', 'Cherry-pick');
+  await applyEach(repoId, oldestFirst, 'cmd_cherry_pick', 'Cherry-pick', name);
 }
 
-export async function revertMany(repoId: string, newestFirst: string[]): Promise<void> {
+export async function revertMany(repoId: string, newestFirst: string[], name: Namer = shortSha): Promise<void> {
   if (!newestFirst.length) return;
   const ok = await confirm({
     title: `Revert ${newestFirst.length} commits`,
     message: 'Create one revert commit per selected commit, newest first?',
-    detail: newestFirst.map(short).join(' '),
+    detail: newestFirst.map(name).join('\n'),
     confirmLabel: 'Revert',
   });
-  if (ok) await applyEach(repoId, newestFirst, 'cmd_revert', 'Revert');
+  if (ok) await applyEach(repoId, newestFirst, 'cmd_revert', 'Revert', name);
 }
 
 interface MultiCommitMenuProps {
@@ -97,7 +101,7 @@ export function MultiCommitMenu(props: MultiCommitMenuProps): JSX.Element {
   });
   return (
     <MenuShell x={props.x} y={props.y} onClose={props.onClose}>
-      <MenuHeader kind="selection" title={`${props.count} rows selected`} sub={`${oldestFirst.length} commit${oldestFirst.length === 1 ? '' : 's'}`} />
+      <MenuHeader kind="Selection" title={`${props.count} rows selected`} sub={`${oldestFirst.length} commit${oldestFirst.length === 1 ? '' : 's'}`} />
       <Show when={compare}>
         {(c) => <MenuItem label={`Compare ${short(c().base)} … ${short(c().target)}`} onClick={act(() => openCompare(c()))} />}
       </Show>
@@ -105,8 +109,9 @@ export function MultiCommitMenu(props: MultiCommitMenuProps): JSX.Element {
       <MenuItem label="Cherry-pick interactively…" hint="reorder, drop" disabled={!oldestFirst.length || !onPickInteractive} onClick={act(() => onPickInteractive?.())} />
       <MenuItem label={`Revert ${newestFirst.length} commits…`} hint="newest first" disabled={!newestFirst.length} onClick={act(() => revertMany(repoId, newestFirst))} />
       <MenuItem label={`Squash ${oldestFirst.length} commits…`} disabled={can('squash') !== true} title={can('squash') === true ? undefined : String(can('squash'))} onClick={act(() => onRewrite?.('squash'))} />
-      <MenuItem label={`Drop ${oldestFirst.length} commits…`} danger disabled={can('drop') !== true} title={can('drop') === true ? undefined : String(can('drop'))} onClick={act(() => onRewrite?.('drop'))} />
       <MenuItem label={`Explain ${oldestFirst.length} commits with AI`} disabled={!oldestFirst.length} onClick={act(() => explainCommits(oldestFirst))} />
+      <MenuSep />
+      <MenuItem label={`Drop ${oldestFirst.length} commits…`} danger disabled={can('drop') !== true} title={can('drop') === true ? undefined : String(can('drop'))} onClick={act(() => onRewrite?.('drop'))} />
       <MenuSep />
       <MenuItem label="Export as patch series…" hint="folder" disabled={!oldestFirst.length} onClick={act(() => exportCommits(repoId, oldestFirst, [], 'folder'))} />
       <MenuItem label="Export as one patch file…" hint="mbox" disabled={!oldestFirst.length} onClick={act(() => exportCommits(repoId, oldestFirst, [], 'file'))} />

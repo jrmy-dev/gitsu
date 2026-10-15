@@ -45,6 +45,20 @@ export function trapTab(e: KeyboardEvent, root: HTMLElement): boolean {
   return false;
 }
 
+const NAV_KEYS = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+
+function quietFocus(el: HTMLElement): void {
+  el.setAttribute('data-focus-quiet', '');
+  const release = (e?: Event) => {
+    if (e instanceof KeyboardEvent && !NAV_KEYS.has(e.key)) return;
+    el.removeAttribute('data-focus-quiet');
+    document.removeEventListener('keydown', release, true);
+    el.removeEventListener('blur', release);
+  };
+  document.addEventListener('keydown', release, true);
+  el.addEventListener('blur', release);
+}
+
 /**
  * Dialog focus management: remembers the element focused before opening, moves focus
  * into the dialog (first field, else first button, else the frame itself), traps Tab and
@@ -62,7 +76,14 @@ export function setupDialogFocus(root: HTMLElement, initial?: () => HTMLElement 
       ?? tabbables(root).find(el => !el.classList.contains('modal-close-btn'))
       ?? root;
     target.focus();
-    if (target instanceof HTMLInputElement && target.type === 'text') target.select();
+    if (target instanceof HTMLInputElement && target.type === 'text') {
+      // Only rename-style prompts pre-select; elsewhere a prefilled value (URL, path) is left unhighlighted.
+      if (target.hasAttribute('data-select') || target.closest('.confirm-dialog')) target.select();
+      else target.setSelectionRange(target.value.length, target.value.length);
+    } else if (target instanceof HTMLButtonElement) {
+      // A script-focused button shows no ring until the user starts navigating with the keyboard.
+      quietFocus(target);
+    }
   });
   const onKey = (e: KeyboardEvent) => {
     // Only the topmost dialog traps: a confirm opened over a modal owns the keyboard.

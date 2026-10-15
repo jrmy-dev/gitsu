@@ -43,7 +43,7 @@ export function CompareRefs(props: { repoId: string; refs: CompareRefsProps }) {
       title={`Compare ${compareLabel(props.refs.base)} … ${compareLabel(props.refs.target)}`}
       subtitle={`Changes in ${compareLabel(props.refs.target)} relative to ${compareLabel(props.refs.base)}`}
       width="1100px"
-      footer={<button class="btn-primary" onClick={closeModal}>Close</button>}
+      footer={<button class="btn-secondary" onClick={closeModal}>Close</button>}
     >
       <Show when={!diff.loading} fallback={<div class="file-viewer-status"><span class="spinner" /> Comparing…</div>}>
         <Show when={!diff()?.error} fallback={<div class="file-viewer-status error" role="alert">{diff()?.error}</div>}>

@@ -13,6 +13,7 @@ import {
 } from '../stores/agentStore';
 import { cardStatus, cardStatusLabel, cardStatusTone } from '../utils/agentStatus';
 import { middleTruncatePath, pathKey } from '../utils/shellUtils';
+import { defaultAgentBranch } from '../utils/agentBranch';
 import { exactDate, formatDate } from '../utils/dateFormat';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { setupDialogFocus } from '../utils/a11y';
@@ -143,10 +144,6 @@ export function AgentsPanel(props: { repoId: string | null }) {
   );
 }
 
-function defaultBranchName(): string {
-  return `agent/${Math.random().toString(36).slice(2, 8)}`;
-}
-
 function NewAgentSessionForm(props: { repoId: string; onDone: () => void }) {
   const [agents] = createResource(() => invoke<AgentCli[]>('cmd_detect_agents').catch(() => [] as AgentCli[]));
   const [branches] = createResource(() => props.repoId, (id) =>
@@ -157,7 +154,7 @@ function NewAgentSessionForm(props: { repoId: string; onDone: () => void }) {
   const [customCommand, setCustomCommand] = createSignal(appSettings().agent_custom_command);
   const [customArgs, setCustomArgs] = createSignal(appSettings().agent_custom_args);
   const [base, setBase] = createSignal('');
-  const [branch, setBranch] = createSignal(defaultBranchName());
+  const [branch, setBranch] = createSignal(defaultAgentBranch());
   const [folder, setFolder] = createSignal('');
   const [setup, setSetup] = createSignal('');
   const [busy, setBusy] = createSignal(false);
@@ -234,7 +231,7 @@ function NewAgentSessionForm(props: { repoId: string; onDone: () => void }) {
       <p class="settings-hint">Typed into the session's shell before the agent, as you would type them; the agent starts only if they succeed.</p>
 
       <Show when={error()}>{(m) => <p class="ai-error" role="alert">{m()}</p>}</Show>
-      <div class="agent-row" style="justify-content:flex-end">
+      <div class="agent-actions">
         <button type="submit" class="btn-primary" disabled={busy() || !branch().trim() || !base()}>
           {busy() ? 'Starting…' : 'Create worktree and start'}
         </button>

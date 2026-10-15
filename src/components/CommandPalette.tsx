@@ -43,7 +43,7 @@ export function rankActions(list: AppAction[], query: string, recent: readonly s
 function Highlighted(props: { text: string; indices: number[] }) {
   return (
     <For each={highlightSegments(props.text, props.indices)}>
-      {(seg) => (seg.hit ? <mark class="pal-hit">{seg.text}</mark> : <>{seg.text}</>)}
+      {(seg) => (seg.hit ? <mark class="palette-hit">{seg.text}</mark> : <>{seg.text}</>)}
     </For>
   );
 }
@@ -259,15 +259,17 @@ export function CommandPalette() {
                         <span class="palette-reason">{state().reason}</span>
                       </Show>
                     </span>
-                    <Show when={row.kind === 'action' && row.recent && !query().trim()}>
-                      <span class="palette-tag">recent</span>
-                    </Show>
-                    <Show when={row.kind === 'item' && row.item.hint}>
-                      <span class="palette-tag">{(row as Extract<Row, { kind: 'item' }>).item.hint}</span>
-                    </Show>
-                    <Show when={keys()}>
-                      {(k) => <kbd class="palette-kbd">{formatShortcut(k())}</kbd>}
-                    </Show>
+                    <span class="palette-side">
+                      <Show when={row.kind === 'action' && row.recent && !query().trim()}>
+                        <span class="palette-tag">recent</span>
+                      </Show>
+                      <Show when={row.kind === 'item' && row.item.hint}>
+                        <span class="palette-tag">{(row as Extract<Row, { kind: 'item' }>).item.hint}</span>
+                      </Show>
+                      <Show when={keys()}>
+                        {(k) => <kbd class="palette-kbd">{formatShortcut(k())}</kbd>}
+                      </Show>
+                    </span>
                   </div>
                 );
               }}

@@ -6,6 +6,7 @@ import { diffMode, repoVersion } from '../../stores/repoStore';
 import { diffViewArg, diffWrap } from '../../stores/diffPrefs';
 import { revealCommit, showFileViewTab } from '../../stores/fileViewStore';
 import { parseUnifiedDiff, type FileDiff } from '../../utils/diffParser';
+import { exactDate, formatDate } from '../../utils/dateFormat';
 import { errorMessage } from '../../utils/errorHandler';
 import { isImagePath } from '../../utils/textFile';
 import type { FileHistoryEntry } from '../../types';
@@ -15,16 +16,7 @@ import { createDiffHighlighter, DiffViewControls, useChangeNavigation, type Side
 import { restoreFiles } from '../../workfileActions';
 
 const PAGE = 100;
-
-export function relativeAge(secs: number, now = Date.now() / 1000): string {
-  const d = Math.max(0, now - secs);
-  if (d < 60) return 'just now';
-  if (d < 3600) return `${Math.floor(d / 60)} min ago`;
-  if (d < 86400) return `${Math.floor(d / 3600)} h ago`;
-  if (d < 86400 * 30) return `${Math.floor(d / 86400)} d ago`;
-  if (d < 86400 * 365) return `${Math.floor(d / (86400 * 30))} mo ago`;
-  return `${Math.floor(d / (86400 * 365))} y ago`;
-}
+const FILE_STATUS_TITLES: Record<string, string> = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed' };
 
 function sidesOf(e: FileHistoryEntry): { old: SideRef | null; new: SideRef | null } {
   const parent = e.parents[0];
@@ -118,11 +110,11 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
                 title={`${e.message}\n${e.author} · ${new Date(e.date * 1000).toLocaleString('en')}`}>
                 <span class="fv-commit-msg">{e.message || '(no message)'}</span>
                 <span class="fv-commit-meta">
-                  <span class={`fv-status fv-status-${e.status}`}>{e.status}</span>
-                  <span>{e.author}</span>
+                  <span class="fv-author">{e.author}</span>
                   <span class="dv-dot">·</span>
-                  <span>{relativeAge(e.date)}</span>
+                  <span title={exactDate(e.date)}>{formatDate(e.date)}</span>
                   <span class="fv-sha">{e.sha.slice(0, 7)}</span>
+                  <span class={`fv-status fv-status-${e.status}`} title={FILE_STATUS_TITLES[e.status] ?? e.status}>{e.status}</span>
                 </span>
                 <Show when={e.old_path && e.old_path !== e.path}>
                   <span class="fv-commit-rename">renamed from {e.old_path}</span>
@@ -151,7 +143,7 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
                   <button class="diff-tool-btn" title="Select this commit in the graph" onClick={() => revealCommit(e().sha)}>Show in graph</button>
                   <button class="diff-tool-btn" title={`Write ${props.path} as it is in this commit to the working tree and the index`}
                     onClick={() => void restoreFiles({ repoId: props.repoId, rev: e().sha, revLabel: e().sha.slice(0, 7), paths: [props.path], sources: [e().path] })}>
-                    Reset file to {e().sha.slice(0, 7)}
+                    Restore this version
                   </button>
                   <Show when={e().parents[0]}>
                     <button class="diff-tool-btn" title={`Write ${props.path} as it was before this commit`}

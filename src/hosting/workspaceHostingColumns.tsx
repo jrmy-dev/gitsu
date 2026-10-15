@@ -52,10 +52,10 @@ function CountCell(props: { row: WorkspaceRow; pick: 'prs' | 'issues' }) {
   });
   return (
     <Show when={!data.loading} fallback={<span class="lc-dim">…</span>}>
-      <Show when={data()} fallback={<span class="lc-dim" title="No connected hosting account for this repository">—</span>}>
+      <Show when={data()} fallback={<span class="lc-dim rm-na" title="Connect a GitHub or GitLab account in Settings to see counts here">no account</span>}>
         {(c) => {
           const n = c()[props.pick];
-          return n === null ? <span class="lc-dim">—</span> : <span class="mono" classList={{ 'lc-dim': n === 0 }}>{n}</span>;
+          return n === null ? <span class="lc-dim rm-na" title="Not available for this repository">n/a</span> : <span class="mono" classList={{ 'lc-dim': n === 0 }}>{n}</span>;
         }}
       </Show>
     </Show>

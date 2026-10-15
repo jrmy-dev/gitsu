@@ -1,0 +1,245 @@
+/* ============================================================
+   Gitsu — dialogs, form controls, buttons and focus (loaded after polish.css)
+   One look for every modal: frame, scrim, fields, validation, buttons, focus ring.
+   ============================================================ */
+
+/* ── Tokens ────────────────────────────────────────────────────────────── */
+/* Same hue and lightness in both themes: the primary button no longer flips between coral and red. */
+:root,
+:root:not([data-theme="light"]),
+:root[data-theme="light"] {
+  --btn-primary-bg: oklch(0.57 0.18 30);
+  --btn-primary-bg-hover: oklch(0.51 0.18 30);
+  --btn-primary-fg: #ffffff;
+  --btn-danger-bg: oklch(0.50 0.20 22);
+  --btn-danger-bg-hover: oklch(0.44 0.20 22);
+  --btn-h: 32px;
+  /* Keyboard focus follows the accent so it never clashes with it; red stays reserved for invalid. */
+  --focus-ring: var(--accent);
+  --focus-halo: color-mix(in oklch, var(--accent) 28%, transparent);
+}
+:root:not([data-theme="light"]) {
+  --scrim: oklch(0.05 0.005 60 / 0.72);
+  --field-bg: var(--control-bg);
+  --field-border: var(--control-border);
+  --field-border-hover: var(--control-border-hover);
+  --placeholder: oklch(0.58 0.005 60);
+}
+:root[data-theme="light"] {
+  --scrim: oklch(0.20 0.01 60 / 0.52);
+  --field-bg: var(--control-bg);
+  --field-border: var(--control-border);
+  --field-border-hover: var(--control-border-hover);
+  --placeholder: oklch(0.60 0.005 60);
+}
+
+/* ── Modal frame ───────────────────────────────────────────────────────── */
+.modal-frame {
+  border: 1px solid var(--border-strong);
+  max-height: min(82vh, calc(100vh - 32px));
+}
+.modal-title { font-size: 14.5px; }
+.modal-close-btn { width: 30px; height: 30px; font-size: 20px; line-height: 1; color: var(--fg-2); }
+/* Fade at the fold: only the bottom padding is masked, so short bodies are untouched. */
+.modal-body {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
+  padding-bottom: 20px;
+}
+
+/* A confirm / credential prompt or a second modal opened above a modal: the lower frame recedes instead of bleeding through. */
+.modal-backdrop:has(~ .modal-backdrop) > .modal-frame,
+body:has(.confirm-backdrop:not(.motion-ghost), .cred-backdrop:not(.motion-ghost)) .modal-backdrop > .modal-frame {
+  opacity: 0.45;
+  filter: blur(1px);
+}
+
+.confirm-dialog {
+  width: 440px;
+  border-color: var(--border-strong);
+}
+.confirm-head { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+.confirm-head .confirm-title { margin: 0; }
+.confirm-icon { display: inline-flex; flex-shrink: 0; color: var(--removed); }
+.confirm-dialog.is-danger { border-top: 3px solid var(--removed); }
+.confirm-dialog.is-danger .confirm-title { color: var(--removed); }
+.confirm-actions { margin-top: 16px; }
+.confirm-message + .confirm-actions { margin-top: 4px; }
+
+/* ── Buttons ───────────────────────────────────────────────────────────── */
+.btn-primary {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+}
+.btn-primary:hover:not(:disabled) { background: var(--btn-primary-bg-hover); }
+.btn-primary:disabled {
+  background: var(--bg-3);
+  color: var(--fg-disabled);
+  box-shadow: inset 0 0 0 1px var(--border);
+  cursor: not-allowed;
+}
+/* Destructive confirm: a real danger variant, never the accent. */
+.btn-primary.confirm-danger,
+.btn-primary.is-danger {
+  background: var(--btn-danger-bg);
+  color: #ffffff;
+}
+.btn-primary.confirm-danger:hover:not(:disabled),
+.btn-primary.is-danger:hover:not(:disabled) { background: var(--btn-danger-bg-hover); }
+.btn-secondary { color: var(--fg); border-color: var(--field-border); background: var(--bg-2); }
+.btn-secondary:hover:not(:disabled) { background: var(--bg-3); border-color: var(--field-border-hover); }
+.btn-secondary.danger { color: var(--removed); border-color: color-mix(in oklch, var(--removed) 45%, var(--field-border)); }
+
+/* Same height as the neighbouring 32px inputs (Show, Browse, Copy...). */
+:is(.modal-footer, .confirm-actions, .cred-secret, .cred-mono-row, .modal-form-row, .form-row) > :is(.btn-primary, .btn-secondary, .btn-danger),
+.modal-frame .form-input + :is(.btn-primary, .btn-secondary) {
+  min-height: var(--btn-h);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  white-space: nowrap;
+}
+
+/* Why a primary is disabled. */
+.modal-why {
+  margin-right: auto;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── Focus: keyboard only, one ring ────────────────────────────────────── */
+:where(button, a[href], summary, [role="button"], [role="tab"], [role="option"], input[type="checkbox"], input[type="radio"],
+       [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+:where(button, [role="button"], a[href]):focus:not(:focus-visible) { outline: none; }
+/* The element focused by the dialog itself on open shows no ring until the user presses Tab / arrows. */
+[data-focus-quiet]:focus-visible { outline: none !important; box-shadow: none !important; }
+.modal-frame:focus, .modal-frame:focus-visible,
+.confirm-dialog:focus, .confirm-dialog:focus-visible { outline: none; }
+
+/* ── Text fields ───────────────────────────────────────────────────────── */
+.form-input, .input, .select {
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  color: var(--fg);
+  outline: none;
+}
+.form-input:hover:not(:disabled):not([readonly]),
+.input:hover:not(:disabled):not([readonly]),
+.select:hover:not(:disabled) { border-color: var(--field-border-hover); }
+.form-input::placeholder, .input::placeholder, .modal-frame textarea::placeholder, .confirm-dialog textarea::placeholder {
+  color: var(--placeholder);
+  opacity: 1;
+}
+.form-input:focus, .input:focus, .select:focus,
+.form-input.invalid:focus, .input.invalid:focus { box-shadow: none; }
+.form-input:focus-visible, .input:focus-visible, .select:focus-visible {
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 2px var(--focus-halo);
+}
+.form-input:focus:not(:focus-visible), .input:focus:not(:focus-visible), .select:focus:not(:focus-visible) {
+  border-color: var(--field-border-hover);
+}
+.form-input:disabled, .input:disabled, .select:disabled {
+  background: transparent;
+  border-style: dashed;
+  color: var(--fg-disabled);
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+/* Read-only values are real values: solid, quiet, selectable. */
+.form-input[readonly], .input[readonly] {
+  background: var(--bg-2);
+  border-color: var(--border);
+  color: var(--fg-2);
+  cursor: default;
+}
+.form-input[readonly]:focus-visible, .input[readonly]:focus-visible { box-shadow: none; border-color: var(--field-border); }
+
+.form-input.invalid, .form-input[aria-invalid="true"],
+.input.invalid, .input[aria-invalid="true"] {
+  border-color: var(--removed);
+  background: var(--field-bg);
+}
+.form-input.invalid:focus-visible, .form-input[aria-invalid="true"]:focus-visible,
+.input.invalid:focus-visible, .input[aria-invalid="true"]:focus-visible {
+  border-color: var(--removed);
+  box-shadow: 0 0 0 2px color-mix(in oklch, var(--removed) 28%, transparent);
+}
+.form-error {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--removed);
+  font-weight: 500;
+}
+/* A state, not a field: "already merged", "nothing to do"... */
+.form-note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border-left: 3px solid var(--fg-4);
+  background: var(--bg-2);
+  color: var(--fg-2);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.form-note.info { border-left-color: var(--chore); }
+.form-note.warn { border-left-color: var(--fix); }
+.form-note.danger { border-left-color: var(--removed); }
+
+textarea.form-input, textarea.input {
+  height: auto;
+  min-height: 64px;
+  padding: 8px 10px;
+  line-height: 1.4;
+  resize: none;
+}
+textarea.form-input.resizable { resize: vertical; }
+.modal-frame textarea:not(.resizable), .confirm-dialog textarea:not(.resizable) { resize: none; }
+
+input[type="number"].form-input { font-variant-numeric: tabular-nums; }
+input[type="number"].form-input::-webkit-inner-spin-button { opacity: 0.5; }
+
+/* Native selects look like the custom inputs: same height, border and a chevron. */
+select.form-input, select.input, select.select {
+  -webkit-appearance: none;
+  appearance: none;
+  height: var(--btn-h);
+  padding: 0 28px 0 10px;
+  cursor: pointer;
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--fg-3) 50%),
+    linear-gradient(135deg, var(--fg-3) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+select.form-input option, select.input option { background: var(--bg-2); color: var(--fg); }
+
+/* Launchpad checkboxes and Issues filters sat inside `.hx-filters input { flex: 1 1 180px }`,
+   which stretched them into wide bars (row) or 180px-tall boxes (column). */
+.hx-filters input:not([type="checkbox"]):not([type="radio"]) { flex: 1 1 180px; }
+.hx-filters input[type="checkbox"], .hx-filters input[type="radio"] { flex: 0 0 auto; }
+.hx-filters-stacked input:not([type="checkbox"]):not([type="radio"]) { flex: 0 0 auto; width: 100%; }
+.hx-check { cursor: pointer; }
+
+.modal-form > .form-note { margin-top: 10px; }
+.conflict-chip { min-height: 26px; }
+.conflict-chip.active { border-color: var(--accent); color: var(--fg); font-weight: 600; }
+.conflict-chip:disabled { opacity: 0.5; cursor: not-allowed; }
+.newtag-annotated-row .newtag-notes-btn { margin-top: 12px; }
+.lc-row > :is(.btn-primary, .btn-secondary) {
+  min-height: var(--btn-h);
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  white-space: nowrap;
+}

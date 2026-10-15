@@ -14,6 +14,7 @@ import { formatDate } from '../utils/dateFormat';
 import { openPullRequest } from '../hosting/pullRequests';
 import { openIssues } from '../hosting/issues';
 import { PullRequestCreateForm } from './hosting/PullRequestCreateForm';
+import { ErrorNotice, StateNotice } from './hosting/shared';
 
 interface PRPanelProps { repoId: string | null }
 
@@ -162,7 +163,7 @@ export function PRPanel(props: PRPanelProps) {
                   <div class="pr-row-body">
                     <div class="pr-row-meta">
                       <code class="pr-num">#{pr.number}</code>
-                      <span class="pr-title">{pr.title}</span>
+                      <span class="pr-title" title={pr.title}>{pr.title}</span>
                     </div>
                     <div class="pr-row-branches">
                       <code>{pr.head_branch}</code>
@@ -194,14 +195,13 @@ export function PRPanel(props: PRPanelProps) {
             </div>
           </Show>
           <Show when={result()?.kind === 'unauth'}>
-            <p class="staging-empty-hint">
-              Connect {PROVIDER_LABEL[remote()?.provider ?? 'github']} in{' '}
-              <a href="#" onClick={(e) => { e.preventDefault(); setPrPanelOpen(false); openModal('settings', 'accounts'); }}>Settings → Accounts</a>
-              {' '}to see pull requests.
-            </p>
+            <StateNotice title={`${PROVIDER_LABEL[remote()?.provider ?? 'github']} is not connected`} text="Connect your account to list and create pull requests for this repository.">
+              <button class="btn-primary" onClick={() => { setPrPanelOpen(false); openModal('settings', 'accounts'); }}>Connect account…</button>
+              <button class="btn-secondary" onClick={() => refetch()}>Check again</button>
+            </StateNotice>
           </Show>
           <Show when={result()?.kind === 'error' && result()}>
-            {(r) => <p class="staging-empty-hint pr-error">{(r() as { message: string }).message}</p>}
+            {(r) => <ErrorNotice message={(r() as { message: string }).message} onRetry={() => refetch()} onReconnect={() => { setPrPanelOpen(false); openModal('settings', 'accounts'); }} />}
           </Show>
           <Show when={result()?.kind === 'ok' && prs().length === 0 && !creating()}>
             <p class="staging-empty-hint">{allPrs().length === 0 && stateFilter() === 'open' ? 'No open pull requests.' : 'No pull requests match.'}</p>

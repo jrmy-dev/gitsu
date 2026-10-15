@@ -3,6 +3,7 @@ import { Portal } from 'solid-js/web';
 import { currentRequest, respond, type CredentialAnswer, type CredentialRequest } from '../stores/credentialPrompts';
 import { setupDialogFocus } from '../utils/a11y';
 import { showToast } from './Toast';
+import { trustLabel } from '../utils/dialogCopy';
 
 /**
  * Credential / trust dialogs requested by a running network operation. Rendered in a portal
@@ -122,7 +123,7 @@ function PromptCard(props: { req: CredentialRequest }) {
       <div
         ref={card}
         class="confirm-dialog cred-dialog gitsu-fadein"
-        classList={{ 'cred-danger': req.kind === 'changed_host_key' }}
+        classList={{ 'cred-danger': req.kind === 'changed_host_key', 'cred-warn': req.kind === 'unknown_host_key' || req.kind === 'certificate' }}
         role={isForm(req) ? 'dialog' : 'alertdialog'}
         aria-modal="true"
         aria-labelledby={ids.title}
@@ -166,6 +167,7 @@ function PromptCard(props: { req: CredentialRequest }) {
                 <p class="confirm-message">
                   The authenticity of <span class="mono">{r().port === 22 ? r().host : `[${r().host}]:${r().port}`}</span> can't be established.
                   Compare the fingerprint with the one published by the server's administrator before trusting it.
+                  Trusting adds the host to your known_hosts file.
                 </p>
                 <Fingerprint label={`${r().key_type} fingerprint`} value={r().fingerprint} />
                 <Show when={r().other_key_types.length}>
@@ -193,7 +195,7 @@ function PromptCard(props: { req: CredentialRequest }) {
               <>
                 <p class="confirm-message">
                   The TLS certificate of <span class="mono">{r().host}</span> is not trusted by your system (self-signed or private authority).
-                  Only proceed if you expected this certificate.
+                  Only trust it if you expected this certificate.
                 </p>
                 <For each={[['Subject', r().subject], ['Issuer', r().issuer]] as const}>
                   {([label, value]) => (
@@ -210,14 +212,13 @@ function PromptCard(props: { req: CredentialRequest }) {
         <div class="confirm-actions">
           <Show
             when={req.kind !== 'changed_host_key'}
-            fallback={<button class="btn-primary cred-cancel" onClick={cancel}>Close</button>}
+            fallback={<button class="btn-secondary cred-cancel" onClick={cancel}>Close</button>}
           >
             <button class="btn-secondary cred-cancel" onClick={cancel}>Cancel</button>
             <button class="btn-primary cred-ok" onClick={submit}>
               {req.kind === 'credentials' ? 'Sign in'
                 : req.kind === 'passphrase' ? 'Unlock'
-                : req.kind === 'unknown_host_key' ? 'Trust and add to known_hosts'
-                : `Proceed and trust this certificate for ${req.kind === 'certificate' ? req.host : ''}`}
+                : trustLabel(req.kind === 'certificate' ? 'certificate' : 'host')}
             </button>
           </Show>
         </div>

@@ -92,7 +92,8 @@ export function Stash() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={loading()} onClick={doStash}>{loading() ? 'Stashing…' : 'Stash'}</button>
+          <Show when={onlySome() && !picked().size && !loading()}><span class="modal-why">Select at least one file</span></Show>
+          <button class="btn-primary" disabled={loading() || (onlySome() && !picked().size)} onClick={doStash}>{loading() ? 'Stashing…' : 'Stash'}</button>
         </>
       }
     >
@@ -108,10 +109,12 @@ export function Stash() {
           <input type="checkbox" checked={keepIndex()} onChange={e => setKeepIndex(e.currentTarget.checked)} />
           Keep staged changes in index
         </label>
-        <label class="form-checkbox" style="margin-top:6px">
-          <input type="checkbox" checked={onlySome() || includeUntracked()} disabled={onlySome()} onChange={e => setIncludeUntracked(e.currentTarget.checked)} />
-          Include untracked files{onlySome() ? ' (selected ones)' : ''}
-        </label>
+        <Show when={!onlySome()}>
+          <label class="form-checkbox" style="margin-top:6px">
+            <input type="checkbox" checked={includeUntracked()} onChange={e => setIncludeUntracked(e.currentTarget.checked)} />
+            Include untracked files
+          </label>
+        </Show>
         <label class="form-checkbox" style="margin-top:6px">
           <input type="checkbox" checked={onlySome()} onChange={e => setOnlySome(e.currentTarget.checked)} />
           Only the selected files

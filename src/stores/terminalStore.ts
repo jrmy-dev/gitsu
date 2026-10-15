@@ -121,7 +121,7 @@ function themeFromTokens(): ITheme {
   return {
     background: bg,
     foreground: fg,
-    cursor: tok('--accent', fg),
+    cursor: light ? fg : tok('--accent', fg),
     cursorAccent: bg,
     selectionBackground: light ? 'rgba(0,0,0,0.18)' : 'rgba(255,255,255,0.18)',
     black: light ? '#1a1714' : tok('--bg-2', '#231f1a'),
@@ -132,6 +132,11 @@ function themeFromTokens(): ITheme {
     blue: tok('--accent-2', '#539bf5'),
     white: light ? tok('--fg-3', '#6b6560') : tok('--fg-2', '#d0ccc4'),
     brightWhite: fg,
+    // Light backgrounds need darker ANSI hues than the UI tokens give, or yellow and red wash out.
+    ...(light ? {
+      red: '#b4281f', green: '#1f6b2e', yellow: '#7a5a00', blue: '#1d5fb8', magenta: '#8a2f9e', cyan: '#0b6b73',
+      brightRed: '#c9362b', brightGreen: '#2b7a3d', brightYellow: '#8a6a00', brightBlue: '#2b6fd0', brightMagenta: '#9b3fb0', brightCyan: '#157a83',
+    } : {}),
   };
 }
 
