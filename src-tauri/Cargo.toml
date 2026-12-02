@@ -39,6 +39,7 @@ base64 = "0.22"
 zeroize = "1"
 notify = "8"
 tauri-plugin-single-instance = "2"
+tauri-plugin-deep-link = "2"
 # Desktop notifications, shown from Rust (no webview permission).
 tauri-plugin-notification = "2"
 # Signed self-update; registered only when the build has a public key (see updates.rs).

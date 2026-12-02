@@ -15,17 +15,21 @@ pub const SIGNING_KEYS: &[&str] = &[
     "gpg.format", "user.signingkey", "gpg.program", "gpg.ssh.program", "gpg.ssh.allowedSignersFile", "commit.gpgsign", "tag.gpgSign",
 ];
 
-/// The keys of a section: the Git config editor (`None`) or "signing".
+/// Keys of the repository settings dialog's Hooks section.
+pub const HOOKS_KEYS: &[&str] = &["core.hooksPath"];
+
+/// The keys of a section: the Git config editor (`None`), "signing" or "hooks".
 pub fn keys_for(section: Option<&str>) -> Result<&'static [&'static str], String> {
     match section {
         None | Some("general") => Ok(KEYS),
         Some("signing") => Ok(SIGNING_KEYS),
+        Some("hooks") => Ok(HOOKS_KEYS),
         Some(other) => Err(format!("Unknown config section '{}'", other)),
     }
 }
 
 fn editable(key: &str) -> bool {
-    KEYS.contains(&key) || SIGNING_KEYS.contains(&key)
+    KEYS.contains(&key) || SIGNING_KEYS.contains(&key) || HOOKS_KEYS.contains(&key)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -83,6 +87,14 @@ pub fn validate(key: &str, value: &str) -> Result<String, String> {
             }
         }
         "gpg.format" => one_of(&["openpgp", "x509", "ssh"]),
+        // Forward slashes: Git reads a backslash in a config value as an escape.
+        "core.hooksPath" => {
+            if v.is_empty() || v.len() > 8192 {
+                Err("Enter a folder for the hooks".into())
+            } else {
+                Ok(v.replace('\\', "/"))
+            }
+        }
         "user.signingkey" | "gpg.program" | "gpg.ssh.program" | "gpg.ssh.allowedSignersFile" => {
             if v.is_empty() || v.len() > 8192 {
                 Err(format!("Enter a value for {}", key))
@@ -165,6 +177,21 @@ pub fn local_config(repo: &git2::Repository) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_hooks_path_is_editable_and_written_with_forward_slashes() {
+        assert_eq!(keys_for(Some("hooks")).unwrap(), HOOKS_KEYS);
+        assert_eq!(validate("core.hooksPath", " C:\\repo\\hooks ").unwrap(), "C:/repo/hooks");
+        assert_eq!(validate("core.hooksPath", ".githooks").unwrap(), ".githooks");
+        assert!(validate("core.hooksPath", "  ").is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        let mut cfg = local_config(&repo).unwrap();
+        write(&mut cfg, "core.hooksPath", Some("~/team-hooks")).unwrap();
+        assert_eq!(crate::git::hooks::hooks_dir(&repo), crate::git::hooks::expand_home("~/team-hooks"));
+        write(&mut cfg, "core.hooksPath", None).unwrap();
+        assert_eq!(crate::git::hooks::hooks_dir(&repo), repo.path().join("hooks"));
+    }
 
     #[test]
     fn values_are_validated_and_normalized() {

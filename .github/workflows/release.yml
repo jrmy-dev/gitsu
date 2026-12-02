@@ -65,13 +65,20 @@ jobs:
             args: '--target universal-apple-darwin'
           - os: ubuntu-22.04
             args: ''
+          # Windows ARM64 is cross-compiled on the x64 runner (MSVC ARM64 tools are preinstalled).
+          - os: windows-latest
+            args: '--target aarch64-pc-windows-msvc'
+            rust_targets: aarch64-pc-windows-msvc
+          # Native Linux ARM64 runner (free for public repositories).
+          - os: ubuntu-22.04-arm
+            args: ''
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: v${{ needs.release.outputs.version }}
       - name: Linux system dependencies
-        if: matrix.os == 'ubuntu-22.04'
+        if: startsWith(matrix.os, 'ubuntu-22.04')
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
@@ -84,10 +91,12 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.rust_targets || (matrix.os == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '') }}
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # Separate caches per cross target; empty (as before) for the other jobs.
+          key: ${{ matrix.rust_targets }}
       - run: pnpm install --frozen-lockfile
       # Signed updater packages and latest.json when tauri.conf.json carries the public key.
       # Without the key the release goes out as before and installed apps get "a new version

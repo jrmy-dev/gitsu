@@ -8,6 +8,7 @@ import { openFileView } from './stores/fileViewStore';
 import { appSettings } from './stores/appStore';
 import { openInEditor } from './externalTools';
 import { confirmDestructive } from './utils/destructive';
+import { restoreFilesPrompt } from './utils/dialogCopy';
 import { errorMessage, toastError } from './utils/errorHandler';
 import type { IgnorePlan, IgnoreTarget } from './types';
 
@@ -221,17 +222,12 @@ export async function restoreFiles(req: RestoreRequest): Promise<boolean> {
   const ok = dirty.length
     ? await confirm({
       title: 'Overwrite uncommitted changes?',
-      message: `Restoring ${what} from ${revLabel} replaces the uncommitted changes of ${plural(dirty.length, 'file')}. They cannot be recovered.`,
+      message: `Restoring ${what} from ${revLabel} replaces the uncommitted changes of ${plural(dirty.length, 'file')}. They cannot be recovered, and Undo does not cover this.`,
       detail: dirty.slice(0, 20).join('\n') + (dirty.length > 20 ? `\n… and ${dirty.length - 20} more` : ''),
       confirmLabel: 'Overwrite and restore',
       dangerConfirm: true,
     })
-    : await confirmDestructive({
-      title: `Restore ${what}?`,
-      message: `The working tree and the index get ${paths.length === 1 ? 'the file' : 'the files'} as in ${revLabel}. A file absent there is deleted.`,
-      confirmLabel: 'Restore',
-      dangerConfirm: false,
-    });
+    : await confirmDestructive(restoreFilesPrompt(what, revLabel, paths.length));
   if (!ok) return false;
   return mutate(repoId, 'restore', 'Restore failed', async () => {
     await invoke('cmd_restore_files', { repoId, rev, paths, sources: req.sources ?? null, force: dirty.length > 0 });

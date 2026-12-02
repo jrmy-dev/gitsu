@@ -3,6 +3,7 @@ import { createSignal, For, onMount, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import type { ProviderUser } from '../types';
 import { errorMessage, toastError } from '../utils/errorHandler';
+import { tokenErrorMessage } from '../utils/hosting';
 import { openExternal } from '../utils/external';
 import { providerHosts, reloadProviderHosts } from '../stores/hostingStore';
 import { ProviderRow } from './ProviderSettings';
@@ -44,7 +45,7 @@ export function SelfHostedServers() {
       await reloadProviderHosts();
       showToast(`Connected to ${KIND_LABEL[kind()]}`, 'success', u?.login ? `Signed in as ${u.login}` : undefined);
     } catch (e) {
-      setError(errorMessage(e, 'Could not connect'));
+      setError(tokenErrorMessage(KIND_LABEL[kind()], errorMessage(e, 'Could not connect')));
     } finally {
       setSaving(false);
     }
@@ -61,7 +62,7 @@ export function SelfHostedServers() {
 
   return (
     <div class="self-hosted">
-      <div class="self-hosted-title">Self-hosted servers</div>
+      <h3 class="settings-section-title">Self-hosted servers</h3>
       <For each={providerHosts()}>
         {(h) => (
           <ProviderRow
@@ -85,21 +86,22 @@ export function SelfHostedServers() {
           <input
             type="password"
             class="form-input mono"
-            placeholder="Personal access token…"
+            placeholder="Paste a personal access token…"
             value={token()}
             onInput={e => setToken(e.currentTarget.value)}
             onKeyDown={e => { if (e.key === 'Enter') void connect(); }}
             aria-label="Personal access token"
           />
-          <button class="btn-primary provider-btn" onClick={connect} disabled={saving() || !token().trim() || !url().trim()}>
-            {saving() ? 'Connecting…' : 'Add server'}
+          <button class="btn-primary provider-btn" onClick={connect} disabled={saving() || !token().trim() || !url().trim() || !!checkServerUrl(url())}
+            title={url().trim() ? checkServerUrl(url()) ?? undefined : undefined}>
+            {saving() ? 'Connecting…' : 'Add server with token'}
           </button>
           <button class="btn-secondary provider-btn" onClick={openTokenPage}>Get token ↗</button>
         </div>
-        <Show when={error()}><span class="self-hosted-error" role="alert">{error()}</span></Show>
+        <Show when={error() ?? (url().trim() ? checkServerUrl(url()) : null)}>{(msg) => <span class="form-error" role="alert">{msg()}</span>}</Show>
         <p class="self-hosted-hint">
           The API is reached at <code>/api/v3</code> (GitHub Enterprise) or <code>/api/v4</code> (GitLab) on that server. Its token is only sent to that exact
-          address over HTTPS — for the API and for fetch / push.
+          address over HTTPS, for the API and for fetch and push.
         </p>
       </div>
     </div>

@@ -15,6 +15,7 @@ import {
 import type { ManagedRepo } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { errorMessage } from '../../utils/errorHandler';
+import { friendlyRepoError } from '../../utils/repoErrors';
 import { withBackgroundNotice } from '../../utils/notifications';
 import { joinPath, looksLikeCloneUrl, matchesFilter, middleTruncatePath, pathKey, repoNameFromUrl } from '../../utils/shellUtils';
 import { validateRemoteUrl } from '../../utils/remotes';
@@ -23,14 +24,14 @@ type Tab = 'open' | 'clone';
 
 const LAST_CLONE_DIR_KEY = 'gitsu_last_clone_dir';
 
-export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; initialFilter?: string }) {
+export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; initialFilter?: string; initialCloneUrl?: string }) {
   const [tab, setTab] = createSignal<Tab>(props.initialTab ?? 'open');
   const [filter, setFilter] = createSignal(props.initialFilter ?? '');
   const [recent, setRecent] = createSignal(loadRecentRepos());
   const [busy, setBusy] = createSignal<string | null>(null);
-  const [error, setError] = createSignal<{ message: string; path?: string } | null>(null);
+  const [error, setError] = createSignal<{ message: string; path?: string; detail?: string } | null>(null);
 
-  const [cloneUrl, setCloneUrl] = createSignal('');
+  const [cloneUrl, setCloneUrl] = createSignal(props.initialCloneUrl ?? '');
   const [cloneParent, setCloneParent] = createSignal<string>((() => {
     try { return localStorage.getItem(LAST_CLONE_DIR_KEY) ?? ''; } catch { return ''; }
   })());
@@ -63,7 +64,7 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; init
       await openRepo(p);
       closeModal();
     } catch (e) {
-      setError({ message: errorMessage(e, 'Could not open repository'), path: p });
+      setError({ ...friendlyRepoError(errorMessage(e, 'Could not open repository'), 'open'), path: p });
     } finally {
       setBusy(null);
     }
@@ -126,7 +127,7 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; init
       showToast(`Cloned ${repo.name}`, 'success', repo.path);
       closeModal();
     } catch (e) {
-      setError({ message: errorMessage(e, 'Clone failed') });
+      setError(friendlyRepoError(errorMessage(e, 'Clone failed'), 'clone'));
     } finally {
       unlistenProgress?.();
       unlistenProgress = undefined;
@@ -221,7 +222,10 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; init
           <Show when={error()}>
             {(err) => (
               <div class="repo-picker-error" role="alert">
-                <span>{err().message}</span>
+                <span>
+                  {err().message}
+                  <Show when={err().detail}><details class="lc-details"><summary>Details</summary><pre class="raw-detail">{err().detail}</pre></details></Show>
+                </span>
                 <Show when={err().path && recent().some(r => pathKey(r.path) === pathKey(err().path!))}>
                   <button class="btn-secondary repo-picker-error-btn" onClick={() => forget(err().path!)}>Remove from recents</button>
                 </Show>
@@ -281,6 +285,9 @@ export function RepoPicker(props: { onClose?: () => void; initialTab?: Tab; init
               disabled={busy() === 'clone'}
               onInput={e => { setCloneUrl(e.currentTarget.value); setError(null); }}
             />
+            <Show when={props.initialCloneUrl && cloneUrl() === props.initialCloneUrl}>
+              <div class="repo-picker-hint" role="status">Requested by a gitsu:// link. Check the URL, choose a destination, then press Clone.</div>
+            </Show>
             <Show when={cloneUrlError()} fallback={
               <Show when={cloneUrl().trim() && !looksLikeCloneUrl(cloneUrl())}>
                 <div class="repo-picker-hint">This doesn't look like a Git URL — cloning may fail.</div>

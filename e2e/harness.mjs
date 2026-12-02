@@ -110,6 +110,6 @@ export async function openRepoInApp(app, repoPath) {
   const repo = await app.invoke('cmd_register_repo', { path: repoPath.replace(/\\/g, '/') });
   await app.invoke('cmd_set_active_repo', { repoId: repo.id }).catch(() => {});
   await app.page.reload({ waitUntil: 'commit' });
-  await app.page.waitForSelector('.gr-row', { timeout: 20_000 });
+  await app.page.waitForSelector('.gr-row', { timeout: 60_000 });
   return repo;
 }

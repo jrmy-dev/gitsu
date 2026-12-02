@@ -56,11 +56,22 @@ pub fn status_of(event: &Value) -> Option<AgentStatus> {
         "PreToolUse" => AgentStatus::Tool { tool: text(event, "tool_name") },
         "Notification" => {
             let kind = text(event, "notification_type");
+            // Copilot also notifies when a shell command or a sub-agent ends: not a status change.
+            if matches!(kind.as_str(), "shell_completed" | "shell_detached_completed") {
+                return None;
+            }
+            if kind == "agent_completed" {
+                return Some(AgentStatus::Idle);
+            }
             if kind == "permission_prompt" || (kind.is_empty() && message.to_ascii_lowercase().contains("permission")) {
                 AgentStatus::Permission { message }
             } else {
                 AgentStatus::Waiting { message }
             }
+        }
+        "PermissionRequest" => {
+            let tool = text(event, "tool_name");
+            AgentStatus::Permission { message: if tool.is_empty() { "Permission requested".to_string() } else { format!("Permission requested for {tool}") } }
         }
         "SessionEnd" => AgentStatus::Stopped,
         _ => return None,
@@ -189,8 +200,18 @@ mod tests {
             s(json!({"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Allow?"})),
             Some(AgentStatus::Permission { message: "Allow?".into() })
         );
+        assert_eq!(s(json!({"hook_event_name": "Notification", "notification_type": "shell_completed", "message": "done"})), None);
+        assert_eq!(s(json!({"hook_event_name": "Notification", "notification_type": "agent_completed"})), Some(AgentStatus::Idle));
+        assert_eq!(
+            s(json!({"hook_event_name": "Notification", "notification_type": "agent_idle", "message": "Waiting"})),
+            Some(AgentStatus::Waiting { message: "Waiting".into() })
+        );
         assert_eq!(s(json!({"hook_event_name": "Stop"})), Some(AgentStatus::Idle));
         assert_eq!(s(json!({"hook_event_name": "SessionEnd", "reason": "exit"})), Some(AgentStatus::Stopped));
+        assert_eq!(
+            s(json!({"hook_event_name": "PermissionRequest", "tool_name": "shell"})),
+            Some(AgentStatus::Permission { message: "Permission requested for shell".into() })
+        );
         assert_eq!(s(json!({"hook_event_name": "PreCompact"})), None);
         let full = parse_event(&event(json!({"hook_event_name": "Stop", "session_id": "abc", "cwd": "/w"})), 7).unwrap();
         assert_eq!((full.terminal.as_str(), full.session_id.as_str(), full.cwd.as_str(), full.at), (T, "abc", "/w", 7));

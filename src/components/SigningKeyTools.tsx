@@ -5,6 +5,8 @@ import { activeRepoId } from '../stores/repoStore';
 import { appSettings } from '../stores/appStore';
 import { showToast } from './Toast';
 import { errorMessage } from '../utils/errorHandler';
+import { settled } from '../utils/resource';
+import { LoadError } from './LoadError';
 import {
   KEY_LIST_LABELS, keyIdentityError, keyOnAccount, validExpiry,
   type AccountKeys, type AddedKey, type GeneratedSshKey, type KeyList, type SigningKeys,
@@ -175,7 +177,7 @@ export function AccountKeyUpload(props: { keys: SigningKeys | undefined; exportG
 
   const alreadyOn = (): KeyList[] => {
     const c = choice();
-    const keys = accountKeys()?.keys ?? [];
+    const keys = settled(accountKeys)?.keys ?? [];
     if (!c) return [];
     if (c.kind === 'gpg') return keyOnAccount(keys, 'gpg', c.fingerprint ?? '') ? ['gpg'] : [];
     const line = props.keys?.ssh_files.concat(props.keys.ssh_agent).find(s => `ssh:${s.fingerprint}` === c.id)?.public_key ?? '';
@@ -235,14 +237,14 @@ export function AccountKeyUpload(props: { keys: SigningKeys | undefined; exportG
         <Show when={alreadyOn().length}>
           <p class="settings-hint">Already on this account for: {alreadyOn().map(l => KEY_LIST_LABELS[l]).join(', ')}.</p>
         </Show>
-        <For each={accountKeys()?.errors ?? []}>{(e) => <p class="settings-hint error">{e}</p>}</For>
-        <Show when={accountKeys.error}><p class="settings-hint error">{errorMessage(accountKeys.error, 'Could not list the account keys')}</p></Show>
+        <For each={settled(accountKeys)?.errors ?? []}>{(e) => <p class="settings-hint error">{e}</p>}</For>
+        <Show when={accountKeys.error}><LoadError error={accountKeys.error} fallback="Could not list the account keys" onRetry={() => void refetch()} /></Show>
         <Show when={error()}><span class="form-error" role="alert">{error()}</span></Show>
         <div class="lc-row">
           <button class="btn-primary" disabled={!choice() || busy() || (choice()?.kind === 'ssh' && !auth() && !signing())} onClick={() => void upload()}>
             {busy() ? 'Adding…' : `Add to ${current() === 'gitlab' ? 'GitLab' : 'GitHub'}`}
           </button>
-          <span class="lc-dim">{accountKeys()?.keys.length ?? 0} key(s) on the account</span>
+          <span class="lc-dim">{settled(accountKeys)?.keys.length ?? 0} key(s) on the account</span>
         </div>
       </div>
     </Show>

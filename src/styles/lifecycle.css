@@ -95,3 +95,6 @@
 /* Settings › Git config */
 .gc-row { margin-top: 10px; }
 .gc-row .settings-hint { margin-top: 4px; }
+
+.logs-view { margin: 0; max-height: 52vh; overflow: auto; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-2); font-family: var(--font-mono, monospace); font-size: var(--fs-xs); line-height: 1.5; white-space: pre-wrap; word-break: break-all; }
+.template-editor { width: 100%; min-height: 220px; resize: vertical; font-family: var(--font-mono, monospace); }

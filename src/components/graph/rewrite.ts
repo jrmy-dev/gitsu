@@ -60,10 +60,17 @@ export function rewriteAvailability(kind: RewriteKind, shas: readonly string[], 
     if ((row.get(sha)?.parents.length ?? 0) > 1) {
       return sha === shas[0] && shas.length === 1
         ? 'Merge commits cannot be rewritten from the graph'
-        : 'A merge commit is in the way: use Interactive rebase (Keep merges)';
+        : 'Merge commit in range: use Interactive rebase';
     }
   }
   return true;
+}
+
+/** The reason shared by every kind of a menu group when they are all blocked for the same one, else null. */
+export function sharedRewriteReason(kinds: readonly RewriteKind[], can: (kind: RewriteKind) => true | string): string | null {
+  const reasons = kinds.map(can);
+  const first = reasons[0];
+  return typeof first === 'string' && reasons.every(r => r === first) ? first : null;
 }
 
 /** Combined message of squashed commits, oldest first (the dialog is prefilled with it). */
@@ -86,7 +93,11 @@ const DONE: Record<RewriteKind, string> = {
 export async function rewriteHistory(repoId: string, kind: RewriteKind, shas: string[], messages: string[] = []): Promise<boolean> {
   let message: string | null = null;
   if (kind === 'reword') {
-    message = await promptText({ title: 'Reword commit', message: `New message for ${shas[0].slice(0, 7)} (Ctrl+Enter to apply)`, initial: messages[0] ?? '', confirmLabel: 'Reword', multiline: true });
+    // Say it before the message is typed, not after: a published commit needs a force push once reworded.
+    const published = await invoke<RewritePlanResult>('cmd_plan_rewrite', { repoId, request: { kind, shas, message: messages[0] ?? '' } })
+      .then(p => p.published, () => null);
+    const warning = published ? `\nThis commit is already on ${published}: you will have to force push afterwards.` : '';
+    message = await promptText({ title: 'Reword commit', message: `New message for ${shas[0].slice(0, 7)} (Ctrl+Enter to apply)${warning}`, initial: messages[0] ?? '', confirmLabel: 'Reword', multiline: true });
     if (message === null) return false;
   } else if (kind === 'squash') {
     message = await promptText({ title: `Squash ${shas.length} commits`, message: 'Message of the combined commit (Ctrl+Enter to apply)', initial: squashMessage(messages), confirmLabel: 'Squash', multiline: true });

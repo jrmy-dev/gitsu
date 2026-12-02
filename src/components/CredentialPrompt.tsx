@@ -4,6 +4,7 @@ import { currentRequest, respond, type CredentialAnswer, type CredentialRequest 
 import { setupDialogFocus } from '../utils/a11y';
 import { showToast } from './Toast';
 import { trustLabel } from '../utils/dialogCopy';
+import { WarningIcon } from './ConfirmDialog';
 
 /**
  * Credential / trust dialogs requested by a running network operation. Rendered in a portal
@@ -78,7 +79,14 @@ function PromptCard(props: { req: CredentialRequest }) {
   let secretInput: HTMLInputElement | undefined;
 
   const cancel = () => void respond(req, null);
+  // Same rule as the other form dialogs: the primary stays disabled, and says why, until the required fields are filled.
+  const missing = (): string | null => {
+    if (req.kind === 'credentials') return !username().trim() ? 'Enter a username' : !secret() ? 'Enter a password or token' : null;
+    if (req.kind === 'passphrase') return !secret() ? 'Enter the passphrase' : null;
+    return null;
+  };
   const submit = () => {
+    if (missing()) return;
     let answer: CredentialAnswer = {};
     if (req.kind === 'credentials') answer = { username: username().trim(), secret: secret(), remember: remember() };
     else if (req.kind === 'passphrase') answer = { secret: secret() };
@@ -128,7 +136,10 @@ function PromptCard(props: { req: CredentialRequest }) {
         aria-modal="true"
         aria-labelledby={ids.title}
       >
-        <h3 class="confirm-title" id={ids.title}>{title()}</h3>
+        <div class="confirm-head">
+          <Show when={req.kind === 'changed_host_key' || req.kind === 'unknown_host_key' || req.kind === 'certificate'}><WarningIcon /></Show>
+          <h3 class="confirm-title" id={ids.title}>{title()}</h3>
+        </div>
         <Switch>
           <Match when={req.kind === 'credentials' && req}>
             {(r) => (
@@ -214,8 +225,9 @@ function PromptCard(props: { req: CredentialRequest }) {
             when={req.kind !== 'changed_host_key'}
             fallback={<button class="btn-secondary cred-cancel" onClick={cancel}>Close</button>}
           >
+            <Show when={missing()}><span class="modal-why">{missing()}</span></Show>
             <button class="btn-secondary cred-cancel" onClick={cancel}>Cancel</button>
-            <button class="btn-primary cred-ok" onClick={submit}>
+            <button class="btn-primary cred-ok" disabled={!!missing()} onClick={submit}>
               {req.kind === 'credentials' ? 'Sign in'
                 : req.kind === 'passphrase' ? 'Unlock'
                 : trustLabel(req.kind === 'certificate' ? 'certificate' : 'host')}

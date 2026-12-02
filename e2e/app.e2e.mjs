@@ -111,7 +111,7 @@ test('merge with conflict, resolve with theirs and commit', async () => {
   await page.locator('.conflict-file-row', { hasText: 'conflict.txt' }).first().waitFor({ timeout: 15_000 });
   assert.ok(fs.existsSync(path.join(fx.demo, '.git', 'MERGE_HEAD')), 'repo should be merging');
 
-  await page.locator('.conflict-chip', { hasText: 'Theirs' }).click();
+  await page.locator('.conflict-chip', { hasText: 'Incoming' }).click();
   await page.getByRole('button', { name: 'Mark resolved', exact: true }).click();
   const commitBtn = page.locator('[role=dialog] button.btn-primary', { hasText: /commit/i }).last();
   await commitBtn.waitFor();
@@ -190,7 +190,7 @@ test('cherry-pick a commit from the graph context menu', async () => {
 
 test('revert a commit with confirmation', async () => {
   await commitMenu('app v3', 'Revert commit…');
-  await dialogButton('Revert').click();
+  await dialogButton('Revert commit').click();
   await waitForGit(() => git(fx.demo, ['log', '-1', '--format=%s']).startsWith('Revert'), 'revert commit created');
 });
 
@@ -199,7 +199,7 @@ test('soft reset then undo restores HEAD', async () => {
   // The graph renders the conventional type as a badge, separate from the subject text.
   const parentSubject = git(fx.demo, ['log', '-1', '--format=%s', 'HEAD~1']).replace(/^\w+(\([^)]*\))?!?: /, '');
   await commitMenu(parentSubject, 'Reset current branch here (soft)…');
-  await dialogButton('Reset (soft)').click();
+  await dialogButton('Soft reset').click();
   await waitForGit(() => git(fx.demo, ['rev-parse', 'HEAD']) !== head, 'HEAD moved back');
   assert.notEqual(git(fx.demo, ['diff', '--cached', '--name-only']), '', 'changes stay staged');
 

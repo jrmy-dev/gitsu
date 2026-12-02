@@ -9,6 +9,7 @@ import {
   startDrag, endDrag,
 } from './stores/dragStore';
 import type { DragSource, DropTarget } from './stores/dragStore';
+import { dropBlockedReason, type DragSubject } from './utils/dropPlan';
 
 // ── Ghost: a compact chip following the pointer ──────────────────────────────
 
@@ -125,6 +126,13 @@ function setHovered(hit: RegisteredTarget | null) {
   const ok = !!hit && !!src && valid(hit, src);
   if (hit) hit.el.classList.add(ok ? 'gitsu-drop-target-hover' : 'gitsu-drop-target-invalid');
   document.body.classList.toggle('dnd-invalid', !!hit && !ok);
+  if (ghostEl) {
+    if (hit && !ok && src) {
+      const s = src.payload as DragSubject | null, t = hit.target.payload as DragSubject | null;
+      ghostEl.dataset.reason = s && t && ('kind' in s) && ('kind' in t) ? dropBlockedReason(s, t) : 'Cannot drop here';
+    }
+    else delete ghostEl.dataset.reason;
+  }
   setDragHover(hit ? hit.target : null);
 }
 

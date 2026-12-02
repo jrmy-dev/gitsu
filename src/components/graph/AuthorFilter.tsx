@@ -37,7 +37,7 @@ export function AuthorFilter(): JSX.Element {
     },
     ({ id, filter }) => invoke<AuthorCount[]>('cmd_graph_authors', { repoId: id, filter }).catch(() => [] as AuthorCount[]),
   );
-  const shown = createMemo(() => filterAuthors(authors() ?? [], query(), authorFilter()).slice(0, MAX_LISTED));
+  const shown = createMemo(() => filterAuthors(authors.latest ?? [], query(), authorFilter()).slice(0, MAX_LISTED));
 
   const onDown = (e: MouseEvent) => { if (!root.contains(e.target as Node)) setOpen(false); };
   const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape' && open()) { e.stopPropagation(); setOpen(false); } };
@@ -67,7 +67,7 @@ export function AuthorFilter(): JSX.Element {
             onInput={e => setQuery(e.currentTarget.value)}
           />
           <div class="author-filter-list" role="listbox" aria-multiselectable="true">
-            <Show when={!authors.loading} fallback={<div class="author-filter-empty">Loading authors…</div>}>
+            <Show when={!authors.loading || authors.latest !== undefined} fallback={<div class="author-filter-empty">Loading authors…</div>}>
               <For each={shown()} fallback={<div class="author-filter-empty">No author</div>}>
                 {(a) => {
                   const key = authorKey(a.name, a.email);

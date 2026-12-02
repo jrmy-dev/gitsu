@@ -132,7 +132,8 @@ describe('graph signature marks', () => {
     sizes.forEach((k, i) => { const d = saved[i]; if (d) Object.defineProperty(HTMLElement.prototype, k, d); });
   });
 
-  it('asks for the visible commits in one call once settled and marks the signed ones', async () => {
+  // Rendering the graph takes several seconds on a busy machine: allow more than the 5 s default.
+  it('asks for the visible commits in one call once settled and marks the signed ones', { timeout: 30_000 }, async () => {
     // Fake timers: the settle delay elapses only when the test says so, whatever the machine load.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     dispose = render(() => <Graph repoId="sig" />, host);

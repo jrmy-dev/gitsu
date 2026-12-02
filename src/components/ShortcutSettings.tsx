@@ -63,9 +63,9 @@ export function ShortcutSettings() {
 
   async function resetAll() {
     const ok = await confirm({
-      title: 'Reset all key bindings?',
-      message: 'Every shortcut goes back to its default.',
-      confirmLabel: 'Reset all',
+      title: 'Reset all shortcuts?',
+      message: 'Every shortcut goes back to its default, so custom bindings are lost.\nOther settings are not changed. This cannot be undone.',
+      confirmLabel: 'Reset shortcuts',
       dangerConfirm: true,
     });
     if (!ok) return;
@@ -84,7 +84,7 @@ export function ShortcutSettings() {
           onInput={e => setFilter(e.currentTarget.value)}
         />
         <button class="btn-secondary" disabled={!Object.keys(overrides()).length}
-          title={Object.keys(overrides()).length ? 'Restore every default shortcut' : 'No shortcut has been customised'} onClick={resetAll}>Reset all</button>
+          title={Object.keys(overrides()).length ? 'Restore every default shortcut' : 'No shortcut has been customised'} onClick={resetAll}>Reset shortcuts…</button>
       </div>
       <p class="settings-hint settings-hint-gap">Click “Change”, then press the new combination (Esc cancels). Changes apply immediately.</p>
       <Show when={conflicts().length > 0}>

@@ -233,7 +233,7 @@ try {
   await dialog().getByRole('button', { name: 'Merge', exact: true }).click();
   await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().waitFor({ timeout: 15_000 });
   await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
-  await page.locator('.conflict-chip', { hasText: 'Ours' }).click();
+  await page.locator('.conflict-chip', { hasText: /^Current$/ }).click();
   await settle(900);
   await capture('conflicts');
   await page.locator('.conflict-chip', { hasText: 'Merge' }).click();

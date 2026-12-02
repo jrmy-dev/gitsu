@@ -104,7 +104,7 @@ pub(crate) fn authorized(provider: &ProviderType, req: reqwest::RequestBuilder, 
             .header("User-Agent", "gitsu/0.1")
             .header("Accept", "application/vnd.github+json"),
         ProviderType::GitLab => req.header("PRIVATE-TOKEN", token),
-        ProviderType::Bitbucket => req.header("Authorization", format!("Bearer {}", token)),
+        ProviderType::Bitbucket => super::api::authorize(provider, req, token),
     }
 }
 
@@ -142,8 +142,9 @@ pub fn validate_repo_name(name: &str) -> Result<(), String> {
     }
 }
 
-/// Creates a repository owned by the account (empty: Gitsu pushes the local history).
-pub async fn create(api: &Api, name: &str, description: Option<&str>, private: bool) -> Result<HostedRepo, String> {
+/// Creates a repository owned by the account (empty: Gitsu pushes the local history). Bitbucket
+/// repositories live in a `workspace`.
+pub async fn create(api: &Api, name: &str, description: Option<&str>, private: bool, workspace: Option<&str>) -> Result<HostedRepo, String> {
     validate_repo_name(name)?;
     let description = description.map(str::trim).filter(|d| !d.is_empty());
     let provider = &api.account.provider;
@@ -158,12 +159,16 @@ pub async fn create(api: &Api, name: &str, description: Option<&str>, private: b
             "/projects",
             serde_json::json!({ "name": name, "path": name, "description": description, "visibility": if private { "private" } else { "public" } }),
         ),
-        ProviderType::Bitbucket => return Err("Creating repositories is available for GitHub and GitLab".into()),
+        ProviderType::Bitbucket => {
+            let workspace = workspace.map(str::trim).filter(|w| !w.is_empty()).ok_or("Choose a Bitbucket workspace")?;
+            super::bitbucket::create_repo_req(workspace, name, description, private)?
+        }
     };
     let data = api.send(&req).await?;
     let parsed = match provider {
         ProviderType::GitHub => parse_github_repo(&data),
-        _ => parse_gitlab_project(&data),
+        ProviderType::GitLab => parse_gitlab_project(&data),
+        ProviderType::Bitbucket => parse_bitbucket_repo(&data),
     };
     parsed.ok_or_else(|| format!("{}: unexpected response", api.account.label()))
 }

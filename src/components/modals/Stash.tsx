@@ -107,7 +107,7 @@ export function Stash() {
         </div>
         <label class="form-checkbox" style="margin-top:12px">
           <input type="checkbox" checked={keepIndex()} onChange={e => setKeepIndex(e.currentTarget.checked)} />
-          Keep staged changes in index
+          Keep staged changes staged
         </label>
         <Show when={!onlySome()}>
           <label class="form-checkbox" style="margin-top:6px">

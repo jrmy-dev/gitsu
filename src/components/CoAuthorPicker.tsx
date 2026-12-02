@@ -106,7 +106,7 @@ export function CoAuthorPicker(props: CoAuthorPickerProps) {
             aria-expanded="true"
             aria-controls={listId}
             aria-activedescendant={!typed() && matches().length ? `${listId}-${active()}` : undefined}
-            placeholder="Search authors or type Name <email>"
+            placeholder="Search or type Name <email>"
             value={query()}
             onInput={e => setQuery(e.currentTarget.value)}
             onKeyDown={onKeyDown}

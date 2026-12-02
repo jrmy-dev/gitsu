@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { recomposeSubtitle } from '../utils/aiCompose';
+import { hunkLabel, recomposeSubtitle } from '../utils/aiCompose';
 import { defaultAgentBranch } from '../utils/agentBranch';
 
 describe('recomposeSubtitle', () => {
@@ -37,5 +37,13 @@ describe('friendlyError', () => {
     expect(friendlyError('OpenAI: rate limited (429)').title).toBe('Rate limit reached');
     expect(friendlyError('HTTP 503').title).toMatch(/problems/);
     expect(friendlyError('weird').title).toBe('Something went wrong');
+  });
+});
+
+describe('hunkLabel', () => {
+  it('turns a diff header into a readable range', () => {
+    expect(hunkLabel('@@ -5,7 +5,7 @@ DEFAULTS')).toBe('DEFAULTS · lines 5–11');
+    expect(hunkLabel('@@ -1 +1 @@')).toBe('line 1');
+    expect(hunkLabel('src/app.ts')).toBe('src/app.ts');
   });
 });

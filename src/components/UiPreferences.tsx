@@ -44,14 +44,17 @@ export function UiPreferences() {
           value={s().date_format_custom}
           onInput={e => updateAppSettings({ date_format_custom: e.currentTarget.value })}
         />
-        <p class="settings-hint">
+        <details class="lc-details">
+          <summary>Pattern help</summary>
+          <p class="settings-hint">
           <code>YYYY</code> <code>YY</code> year, <code>MMMM</code> <code>MMM</code> <code>MM</code> <code>M</code> month,
           {' '}<code>DD</code> <code>D</code> day, <code>dddd</code> <code>ddd</code> weekday, <code>HH</code> <code>H</code> <code>hh</code> <code>h</code> hour,
           {' '}<code>mm</code> minutes, <code>ss</code> seconds, <code>A</code> <code>a</code> AM/PM. These letters are replaced even inside words,
           {' '}so literal text must be wrapped in <code>[brackets]</code>: <code>[Date:] YYYY-MM-DD</code>.
-        </p>
+          </p>
+        </details>
       </Show>
-      <p class="settings-hint">Commit, tag, blame and pull request dates. Example (two hours ago): <code>{example()}</code>.<Show when={s().date_format === 'custom'}> Literal text must be wrapped in [brackets], or its letters are read as date tokens.</Show> Hover a date for the exact time.</p>
+      <p class="settings-hint">Commit, tag, blame and pull request dates; hover a date for the exact time. Two hours ago reads <code>{example()}</code>.</p>
 
       <h3 class="settings-section-title" style="margin-top:20px">Avatars</h3>
       <div class="filter-scope">
@@ -61,9 +64,8 @@ export function UiPreferences() {
           onClick={() => updateAppSettings({ avatar_style: 'blobatar' })}>Blobatar</button>
       </div>
       <p class="settings-hint">
-        Everywhere authors are shown: graph, author filter, commit details, diff. A blobatar is a figure drawn on this computer
-        from the author's e-mail address (or name), the same for one author everywhere; nothing is sent anywhere. Initials: the
-        author's initials on a color.
+        Shown wherever an author appears. A blobatar is a figure drawn on this computer from the author's e-mail address;
+        nothing is sent anywhere.
       </p>
 
       <h3 class="settings-section-title" style="margin-top:20px">Toolbar labels</h3>

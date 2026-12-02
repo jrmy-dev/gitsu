@@ -148,7 +148,8 @@ function pump(): void {
     active++;
     invoke<RepoSummary>('cmd_repo_summary', { path })
       .then(s => setSummaries(prev => ({ ...prev, [pathKey(path)]: s })))
-      .catch(() => {})
+      // A moved or deleted folder is recorded as unavailable, so nothing waits for it forever.
+      .catch(() => setSummaries(prev => ({ ...prev, [pathKey(path)]: { path, available: false, branch: '', dirty: false, changes: 0, ahead: 0, behind: 0, last_fetch: null } })))
       .finally(() => {
         active--;
         queued.delete(pathKey(path));

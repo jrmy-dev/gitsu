@@ -5,7 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { errorMessage } from '../../utils/errorHandler';
 import {
   cloneUsesCli, filterHostedRepos, formatCloneProgress,
-  type CloneOptionsInput, type CloneOptionsPayload, type CloneProgress, type HostedRepo,
+  EXTRA_FLAG_HINT, type CloneOptionsInput, type CloneOptionsPayload, type CloneProgress, type HostedRepo,
 } from '../../utils/cloneOptions';
 import '../../styles/lifecycle.css';
 
@@ -116,7 +116,7 @@ export function AccountRepoBrowser(props: { disabled: boolean; onPick: (url: str
   );
 }
 
-/** Shallow / single-branch / sparse / submodule options. */
+/** Shallow / blobless / single-branch / sparse / submodule options and extra flags. */
 export function CloneOptionsFields(props: {
   value: CloneOptionsInput;
   onChange: (v: CloneOptionsInput) => void;
@@ -128,7 +128,7 @@ export function CloneOptionsFields(props: {
   const set = (patch: Partial<CloneOptionsInput>) => props.onChange({ ...props.value, ...patch });
   return (
     <details class="lc-details">
-      <summary>Options (shallow, single branch, sparse checkout, submodules)</summary>
+      <summary>Options (shallow, blobless, single branch, sparse checkout, submodules, flags)</summary>
       <div class="lc-grid2">
         <div>
           <label class="form-label" for="clone-depth">Depth <span class="lc-dim">(commits; empty = full history)</span></label>
@@ -155,6 +155,13 @@ export function CloneOptionsFields(props: {
         <input type="checkbox" checked={props.value.recurseSubmodules} disabled={props.disabled} onChange={e => set({ recurseSubmodules: e.currentTarget.checked })} />
         Initialize and update submodules (recursive)
       </label>
+      <label class="form-checkbox" style="margin-top:8px">
+        <input type="checkbox" checked={props.value.blobless} disabled={props.disabled} onChange={e => set({ blobless: e.currentTarget.checked })} />
+        Blobless clone <span class="lc-dim">(--filter=blob:none: file contents are downloaded on demand)</span>
+      </label>
+      <label class="form-label" for="clone-flags" style="margin-top:8px">Extra git clone flags <span class="lc-dim">(space separated, optional)</span></label>
+      <input id="clone-flags" class="form-input mono" placeholder="--no-tags --jobs=4" value={props.value.extraFlags} disabled={props.disabled} aria-describedby="clone-flags-hint" onInput={e => set({ extraFlags: e.currentTarget.value })} />
+      <p class="modal-hint" id="clone-flags-hint">{EXTRA_FLAG_HINT}</p>
       <Show when={props.error}><span class="form-error">{props.error}</span></Show>
       <Show when={!props.error && cloneUsesCli(props.payload, props.url)}>
         <p class="modal-hint">

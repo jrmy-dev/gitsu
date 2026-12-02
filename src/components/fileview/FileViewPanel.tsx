@@ -56,7 +56,7 @@ export function FileViewPanel(props: { view: FileViewState }): JSX.Element {
               <span class="fv-rev" title={props.view.rev}>{revLabel(props.view.rev)}</span>
               <Show when={props.view.rev !== WORKTREE}>
                 <button class="fv-rev-reset" title="Show the working-tree version" onClick={() => void showFileViewTab(props.view.tab, WORKTREE)}>
-                  Working tree
+                  Show working tree
                 </button>
               </Show>
             </Show>

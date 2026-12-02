@@ -43,6 +43,9 @@ export interface GraphOption {
   label:     string;
   hint?:     string;
   disabled?: boolean;
+  /** A toggle: shows a check mark when on. */
+  checked?:  boolean;
+  title?:    string;
   run:       () => void;
 }
 
@@ -55,7 +58,7 @@ export function GraphOptionsMenu(props: { groups: GraphOption[][]; x: number; y:
           <>
             <Show when={i() > 0}><MenuSep /></Show>
             <For each={group}>
-              {(o) => <MenuItem label={o.label} hint={o.hint} disabled={o.disabled} onClick={() => { props.onClose(); o.run(); }} />}
+              {(o) => <MenuItem label={o.label} hint={o.hint} disabled={o.disabled} checked={o.checked} title={o.title} onClick={() => { props.onClose(); o.run(); }} />}
             </For>
           </>
         )}

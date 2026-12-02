@@ -126,7 +126,7 @@ describe('commit menu links', () => {
   it('disables the links when no remote is on a hosting service, saying why', async () => {
     mockInvoke.mockImplementation(async (cmd: string) => (cmd === 'cmd_get_remotes' ? UNHOSTED : null));
     dispose = render(() => <CommitContextMenu commit={{ sha: 'abc', message_short: 'x', author: 'A', date: 0 }} repoId="r1" x={0} y={0} onClose={() => {}} />, host);
-    await vi.waitFor(() => expect(item('Copy link to commit').title).toContain('Settings › Accounts'));
+    await vi.waitFor(() => expect(item('Copy link to commit').title).toContain('No GitHub, GitLab or Bitbucket remote'));
     expect(item('Copy link to commit').disabled).toBe(true);
     expect(item('Open commit on the web').disabled).toBe(true);
   });
@@ -136,9 +136,9 @@ describe('ref menu links', () => {
   it('disables the branch links of a remote that is not hosted', async () => {
     mockInvoke.mockImplementation(async (cmd: string) => (cmd === 'cmd_list_branches' ? BRANCHES : cmd === 'cmd_get_remotes' ? UNHOSTED : null));
     openRefMenu({ kind: 'remote', label: 'origin/feature', remotes: ['origin/feature'], isHead: false });
-    await vi.waitFor(() => expect(item('Copy link to branch').title).toContain('Remote origin'));
+    await vi.waitFor(() => expect(item('Copy link to branch').title).toContain('origin is not on'));
     expect(item('Copy link to branch').disabled).toBe(true);
-    expect(item('Open branch on the web').title).toBe('Remote origin is not on GitHub, GitLab or Bitbucket: connect its server, or add it under Web links, in Settings › Accounts');
+    expect(item('Open branch on the web').title).toBe('origin is not on GitHub, GitLab or Bitbucket (other servers: Settings › Accounts)');
   });
 
   it('keeps them for a hosted remote', async () => {
@@ -146,3 +146,14 @@ describe('ref menu links', () => {
     await vi.waitFor(() => expect(item('Copy link to branch').disabled).toBe(false));
   });
 });
+
+describe('menus when their data fails to load', () => {
+  it('keeps the ref menu on screen instead of throwing to the app error boundary', async () => {
+    mockInvoke.mockImplementation(async () => { throw new Error('backend down'); });
+    openRefMenu({ kind: 'branch', label: 'feature', local: 'feature', remotes: [], isHead: false });
+    await flush();
+    await flush();
+    expect(item('Push to…').disabled).toBe(true);
+  });
+});
+

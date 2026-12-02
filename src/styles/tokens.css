@@ -58,6 +58,8 @@
   /* ── Accent — persimmon ───────────────────────────────────────────────── */
   --accent:        oklch(0.72 0.18 30);
   --accent-2:      oklch(0.64 0.18 30);
+  --hx-merged:     oklch(0.74 0.14 305);  /* merged pull requests: never the failure red */
+  --hx-merged-bg:  oklch(0.32 0.08 305 / 0.5);
   --accent-fg:     oklch(0.12 0.02 30);  /* text on accent bg */
   --accent-soft:   oklch(0.72 0.18 30 / 0.12);
   --accent-soft-2: oklch(0.72 0.18 30 / 0.20);
@@ -71,6 +73,10 @@
   --chore-soft: rgba(90, 100, 112, 0.15);
   --added:      #2b7a3d;
   --removed:    #c93e3e;
+  /* Destructive actions only: a crimson distinct from the orange accent. */
+  --danger:        oklch(0.62 0.20 8);
+  --danger-strong: oklch(0.50 0.20 10);
+  --danger-soft:   oklch(0.62 0.20 8 / 0.14);
 
   /* ── Spacing ──────────────────────────────────────────────────────────── */
   --row-h:     32px;   /* overridden by density toggle */
@@ -647,8 +653,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
 }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--fg-2); }
 .btn.ghost:hover { background: var(--bg-2); color: var(--fg); }
-.btn.danger { color: var(--removed); border-color: oklch(0.36 0.05 25); }
-.btn.danger:hover { background: oklch(0.28 0.06 25); }
+.btn.danger { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 40%, transparent); }
+.btn.danger:hover { background: var(--danger-soft); }
 .btn.sm { padding: 3px 8px; font-size: 11px; }
 .btn.xs { padding: 2px 6px; font-size: 10.5px; }
 
@@ -1500,7 +1506,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .provider-card.active {
   border-color: var(--accent);
   background: var(--accent-soft);
-  box-shadow: 0 0 0 3px oklch(0.72 0.18 30 / 0.12);
+  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .provider-card .nm { font-size: 12px; font-weight: 600; color: var(--fg); }
 .provider-card .desc { font-size: 10.5px; color: var(--fg-4); font-family: var(--font-mono); }
@@ -2572,7 +2578,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
   cursor: pointer;
   transition: background 120ms;
 }
-.diff-seg-btn.active { background: var(--bg-2); color: var(--fg); box-shadow: var(--shadow-sm); }
+.diff-seg-btn.active { background: var(--bg); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border-strong); }
 .diff-body {
   flex: 1;
   overflow-y: auto;
@@ -2646,7 +2652,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.6px;
-  color: var(--accent-2);
+  color: var(--fg-2);
   text-transform: uppercase;
   flex: 1;
 }
@@ -2803,7 +2809,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
   border: none; background: transparent; cursor: pointer; font-size: 16px; padding: 0 2px;
 }
 .emoji-picker {
-  position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 100;
+  position: absolute; top: calc(100% + 10px); left: 0; z-index: 100;
   display: grid; grid-template-columns: repeat(5, 32px);
   gap: 4px; padding: 8px; border-radius: var(--radius-md);
   background: var(--bg-2); border: 1px solid var(--border-strong);
@@ -2815,11 +2821,6 @@ input, textarea, select { font-family: inherit; color: inherit; }
   border-radius: var(--radius-sm); transition: background 120ms;
 }
 .emoji-option:hover { background: var(--bg-3); }
-.composer-stream-indicator {
-  width: 3px; height: 100%; right: 0; top: 0; position: absolute;
-  background: var(--accent); border-radius: 0 var(--radius-md) var(--radius-md) 0;
-  animation: gitsu-pulse 1.2s ease-in-out infinite;
-}
 .composer-ruler {
   display: flex;
   align-items: center;
@@ -3022,7 +3023,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-danger {
   padding: 6px 16px; border-radius: var(--radius-md); border: none;
-  background: transparent; color: var(--removed);
+  background: transparent; color: var(--danger);
   font-size: 13px; font-family: 'Geist', sans-serif; cursor: pointer;
 }
 .btn-danger:hover { text-decoration: underline; }
@@ -3134,7 +3135,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
 [data-theme="light"] .terminal-tab { color: var(--fg-3); }
 [data-theme="light"] .terminal-tab.active { color: var(--fg); background: var(--bg); }
 [data-theme="light"] .terminal-new-tab { color: #b0a89e; }
-.terminal-body { flex: 1; overflow: hidden; padding: 4px; }
+.terminal-body { flex: 1; overflow: hidden; padding: 6px 12px; }
+.terminal-sep { width: 1px; height: 14px; margin: 0 4px; background: var(--border-strong); flex: none; }
 .terminal-body .xterm { height: 100%; }
 
 /* == ConflictResolver == */
@@ -3195,7 +3197,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
 /* ══ Working tree area: Staging · Diff · Composer ══════════════════════════════ */
 .staging-panel.is-busy .staging-body { opacity: 0.7; }
 .staging-action-btn:disabled { opacity: 0.45; cursor: default; }
-.staging-action-btn.wt-danger:hover:not(:disabled) { color: var(--removed); }
+.staging-action-btn.wt-danger:hover:not(:disabled) { color: var(--danger); }
 .wt-error {
   padding: 6px 14px; font-size: 11.5px; color: var(--removed);
   background: color-mix(in oklch, var(--removed) 12%, transparent);
@@ -3222,7 +3224,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
   font-size: 13px; line-height: 1; cursor: pointer; padding: 0;
 }
 .wt-icon-btn:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-soft-2); }
-.wt-icon-btn.wt-danger:hover:not(:disabled) { background: color-mix(in oklch, var(--removed) 18%, transparent); color: var(--removed); border-color: color-mix(in oklch, var(--removed) 40%, transparent); }
+.wt-icon-btn.wt-danger:hover:not(:disabled) { background: color-mix(in oklch, var(--danger) 18%, transparent); color: var(--danger); border-color: color-mix(in oklch, var(--danger) 40%, transparent); }
 .wt-icon-btn:disabled { opacity: 0.4; cursor: default; }
 
 /* Status badges (A/M/D/R/C/T/U, X = conflicted, Q = unknown) */
@@ -3250,7 +3252,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
 }
 .wt-menu-item:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
 .wt-menu-item:disabled { color: var(--fg-3); opacity: 0.8; cursor: default; }
-.wt-menu-item.wt-danger { color: var(--removed); }
+.wt-menu-item.wt-danger { color: var(--danger); }
 .wt-menu-sep:first-child, .wt-menu-sep:last-child, .wt-menu-sep + .wt-menu-sep { display: none; }
 .wt-menu-item { white-space: nowrap; }
 .wt-menu-sep { height: 1px; background: var(--border-strong); margin: 4px 2px; flex-shrink: 0; }
@@ -3324,7 +3326,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .dv-side-pill { font-size: 10.5px; padding: 1px 6px; border-radius: 8px; background: var(--bg-3); color: var(--fg-3); flex-shrink: 0; }
 .diff-tool-btn.accent { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-soft-2); }
 .diff-tool-btn.accent:hover:not(:disabled) { background: var(--accent-soft-2); }
-.diff-tool-btn.wt-danger:hover:not(:disabled) { color: var(--removed); border-color: color-mix(in oklch, var(--removed) 40%, transparent); }
+.diff-tool-btn.wt-danger:hover:not(:disabled) { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 40%, transparent); }
 .diff-tool-btn:disabled, .diff-stage-hunk:disabled { opacity: 0.5; cursor: default; }
 .dv-notice, .dv-hint { padding: 4px 12px; font-size: 11.5px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .dv-notice { color: var(--fix); background: color-mix(in oklch, var(--fix) 10%, transparent); }
@@ -3337,6 +3339,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
   color: var(--fg-4); font-size: 12.5px; text-align: center;
 }
 .dv-error { color: var(--removed); }
+.dv-empty:has(> div) { flex-direction: column; }
 
 .dv-lines { font-family: var(--font-mono); font-size: 12px; line-height: 20px; min-width: 100%; width: max-content; }
 .dv-lines.split { width: 100%; }
@@ -3363,6 +3366,11 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .dv-row.del .dv-code { color: var(--fg); }
 .dv-row.del .dv-sym { color: var(--removed); }
 .dv-row.del .dv-ln { background: color-mix(in oklch, var(--removed) 12%, transparent); }
+/* Changed words inside a modified line: a stronger tint of the line's own colour. */
+.dv-row.add .wd-change, .dv-srow .dv-code.add .wd-change { background: color-mix(in oklch, var(--added) 38%, transparent); border-radius: 2px; }
+.dv-row.del .wd-change, .dv-srow .dv-code.del .wd-change { background: color-mix(in oklch, var(--removed) 38%, transparent); border-radius: 2px; }
+.mt-pane-a .mt-conflict .wd-change { background: color-mix(in oklch, var(--added) 38%, transparent); border-radius: 2px; }
+.mt-pane-b .mt-conflict .wd-change { background: color-mix(in oklch, var(--lane-1) 38%, transparent); border-radius: 2px; }
 .dv-row.selectable { cursor: pointer; }
 .dv-row.selectable:hover { box-shadow: inset 3px 0 0 color-mix(in oklch, var(--added) 60%, transparent); }
 .dv-row.selected { background: color-mix(in oklch, var(--accent) 26%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
@@ -3370,10 +3378,15 @@ input, textarea, select { font-family: inherit; color: inherit; }
   padding: 0 8px; color: var(--fg-3); font-size: 10.5px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; border-right: 1px solid var(--border); background: var(--bg-2); user-select: none;
 }
+.dv-blame-name { display: inline-block; max-width: 60%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .dv-blame-date { color: var(--fg-4); }
+.dv-blame.repeat { border-right-color: var(--border); }
+
+/* Only diff content is selectable: chrome of the details panel is not. */
+.dv-toolbar, .dv-files, .dv-head .dv-meta, .diff-seg { user-select: none; }
 
 .dv-srow { display: grid; grid-template-columns: 46px minmax(0, 1fr) 46px minmax(0, 1fr); }
-.dv-srow .dv-code { white-space: pre-wrap; word-break: break-all; }
+.dv-srow .dv-code { white-space: pre-wrap; overflow-wrap: anywhere; }
 .dv-srow > :nth-child(2) { border-right: 1px solid var(--border); }
 .dv-srow .add { background: color-mix(in oklch, var(--added) 16%, transparent); color: var(--fg); }
 .dv-srow .del { background: color-mix(in oklch, var(--removed) 16%, transparent); color: var(--fg); }
@@ -3400,13 +3413,13 @@ input, textarea, select { font-family: inherit; color: inherit; }
   max-height: 160px; overflow: auto;
 }
 .confirm-actions { display: flex; gap: 8px; justify-content: flex-end; }
-.btn-primary.confirm-danger { background: var(--removed); }
-.btn-primary.confirm-danger:hover { background: color-mix(in oklch, var(--removed) 85%, black); }
+.btn-primary.confirm-danger { background: var(--btn-danger-bg, var(--danger-strong)); }
+.btn-primary.confirm-danger:hover { background: var(--btn-danger-bg-hover, color-mix(in oklch, var(--danger-strong) 85%, black)); }
 
 /* Credential / trust prompts: above modals and confirm dialogs (9000), below the crash screen. */
 .cred-backdrop { z-index: 9500; }
 .cred-dialog { width: 480px; }
-.cred-dialog.cred-danger { border-color: var(--removed); }
+.cred-dialog.cred-danger { border-color: var(--danger); }
 .cred-error { color: var(--removed); font-weight: 600; }
 .cred-field { margin: 0 0 12px; }
 .cred-field-label { font-size: 11.5px; color: var(--fg-3); margin-bottom: 4px; }
@@ -3849,6 +3862,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
 }
 .gr-empty-title { font-size: 13px; font-weight: 600; color: var(--fg-2); }
 .gr-empty-sub { font-size: 12px; color: var(--fg-3); max-width: 420px; }
+.gr-empty-path { font-family: var(--font-mono); overflow-wrap: anywhere; }
 
 /* Graph context menus */
 .gmenu-backdrop { position: fixed; inset: 0; z-index: 1200; }
@@ -3856,7 +3870,10 @@ input, textarea, select { font-family: inherit; color: inherit; }
   position: fixed;
   z-index: 1201;
   min-width: 220px;
-  max-width: 340px;
+  /* Content-sized, not shrink-to-fit: the width must not depend on `left`, or repositioning near
+     the right edge changes the width, the wrapping and the height again (resize-observer loop). */
+  width: max-content;
+  max-width: min(340px, calc(100vw - 16px));
   max-height: calc(100vh - 16px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -3888,10 +3905,16 @@ input, textarea, select { font-family: inherit; color: inherit; }
 }
 .gmenu-item:hover:not(:disabled) { background: var(--bg-3); }
 .gmenu-item:disabled { color: var(--fg-3); opacity: 0.8; cursor: not-allowed; }
-.gmenu-item.danger { color: var(--removed); }
+.gmenu-item.danger { color: var(--danger); }
+.gmenu-item.danger:disabled, .wt-menu-item.wt-danger:disabled { color: var(--fg-3); }
 .gmenu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gmenu-hint { font-size: 11px; color: var(--fg-3); flex-shrink: 0; max-width: 48%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gmenu-hint.reason { font-style: italic; }
+/* A disabled item's reason goes on its own line: a squeezed column truncated it. */
+.gmenu-item { flex-wrap: wrap; }
+.gmenu-hint.reason { flex: 1 0 100%; max-width: none; white-space: normal; overflow: visible; line-height: 1.35; }
+.gmenu-item.checkable .gmenu-hint.reason { padding-left: 20px; }
+.gmenu-note { padding: 2px 10px 4px; font-size: 11px; font-style: italic; line-height: 1.35; color: var(--fg-3); }
 .gmenu-sep { height: 1px; margin: 4px 2px; background: var(--border-strong); flex-shrink: 0; }
 .gmenu-ref .ref-pill { --lc: var(--fg-3); }
 
@@ -3943,6 +3966,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
   --fg-disabled: oklch(0.66 0.005 60);
   --accent: oklch(0.56 0.18 30);
   --accent-2: oklch(0.50 0.18 30);
+  --hx-merged: oklch(0.45 0.17 305);
+  --hx-merged-bg: oklch(0.9 0.05 305);
   --accent-fg: #ffffff;
   --accent-soft: oklch(0.56 0.18 30 / 0.12);
   --accent-soft-2: oklch(0.56 0.18 30 / 0.20);
@@ -3954,6 +3979,9 @@ input, textarea, select { font-family: inherit; color: inherit; }
   --chore-soft: oklch(0.46 0.03 250 / 0.12);
   --added: oklch(0.48 0.13 150);
   --removed: oklch(0.52 0.19 25);
+  --danger: oklch(0.52 0.20 8);
+  --danger-strong: oklch(0.48 0.20 10);
+  --danger-soft: oklch(0.52 0.20 8 / 0.10);
   --on-semantic: #ffffff;
   --focus-ring: oklch(0.55 0.17 255);
   --focus-halo: oklch(0.55 0.17 255 / 0.25);
@@ -4001,6 +4029,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .gmenu-item:focus-visible,
 .sb-ctx-item:focus-visible,
 .wt-menu-item:focus-visible { outline: none; background: var(--bg-3); color: var(--fg); box-shadow: inset 0 0 0 1px var(--focus-ring); }
+/* Menu rows can be destructive: their keyboard focus stays neutral so it never reads as an error. */
+.gmenu-item:focus-visible { box-shadow: inset 0 0 0 1px var(--fg-3); }
 
 /* Graph columns: order, visibility and widths come from the column layout (--gr-cols) */
 .gr-header, .gr-scroll { scrollbar-gutter: stable; }
@@ -4075,11 +4105,13 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .toolbar-more-btn svg { width: 12px; height: 12px; }
 .toolbar-more-btn:hover:not(:disabled) { background: var(--bg-2); color: var(--fg); }
 .toolbar-more-btn:disabled { opacity: 0.4; cursor: default; }
+/* Fixed slot so the Cancel button replaces the caret without shifting the toolbar. */
+.toolbar-sync-tail { display: inline-flex; align-items: center; justify-content: center; min-width: 56px; }
 .toolbar-cancel-btn {
   height: 24px; padding: 0 8px; font-size: 11.5px; border-radius: 4px; cursor: pointer;
-  color: var(--removed); background: transparent; border: 1px solid color-mix(in oklch, var(--removed) 45%, transparent);
+  color: var(--danger); background: transparent; border: 1px solid color-mix(in oklch, var(--danger) 45%, transparent);
 }
-.toolbar-cancel-btn:hover { background: color-mix(in oklch, var(--removed) 12%, transparent); }
+.toolbar-cancel-btn:hover { background: var(--danger-soft); }
 
 .dv-truncated { border-bottom: 1px solid var(--border); }
 .conflict-details-error, .ai-load-error {
@@ -4256,7 +4288,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
 }
 .sidebar-lfs-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
 .sidebar-lfs-btn:disabled { opacity: .55; cursor: default; }
-.sidebar-lfs-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.sidebar-lfs-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 
 /* Reduce motion: the setting, or the operating system's preference. */
 :root[data-reduce-motion] *,
@@ -4289,6 +4321,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .md p, .md li { font-size: 12.5px; line-height: 1.55; color: var(--fg-2); }
 .md ul { margin: 4px 0 8px; padding-left: 18px; }
 .md code { font-family: var(--font-mono); font-size: 11.5px; }
+.md .md-pre { margin: 6px 0 10px; padding: 8px 10px; overflow-x: auto; background: var(--bg-3); border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.md .md-pre code { white-space: pre; color: var(--fg-2); }
 .md a { color: var(--accent-2); }
 .whats-new { max-height: min(60vh, 560px); overflow: auto; padding-right: 4px; }
 .whats-new .md + .md { border-top: 1px solid var(--border); margin-top: 12px; }
@@ -4305,9 +4339,10 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .update-banner-error { color: var(--removed); }
 
 /* Graph header tools, paging footer, pinned marker */
-.gr-h-refs { display: flex; align-items: center; gap: 4px; padding-right: 4px !important; }
+/* The right padding keeps the tools clear of the column resize handle (6px). */
+.gr-h-refs { display: flex; align-items: center; gap: 4px; padding-right: 8px !important; }
 .gr-h-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.gr-h-tools { display: inline-flex; align-items: center; gap: 2px; text-transform: none; letter-spacing: 0; }
+.gr-h-tools { display: inline-flex; align-items: center; gap: 2px; min-width: 0; text-transform: none; letter-spacing: 0; }
 .gr-h-btn {
   display: inline-flex; align-items: center; gap: 3px;
   height: 18px; padding: 0 4px;
@@ -4315,6 +4350,12 @@ input, textarea, select { font-family: inherit; color: inherit; }
   background: none; color: var(--fg-3); font-size: 10.5px; cursor: pointer;
 }
 .gr-h-btn:hover { background: var(--bg-3); color: var(--fg); }
+/* In a narrow refs column the chip label shortens so the options button stays reachable. */
+.gr-smart-chip { background: color-mix(in oklch, var(--accent) 18%, transparent); color: var(--fg); padding: 0 6px; white-space: nowrap; flex-shrink: 1; min-width: 0; overflow: hidden; }
+.gr-smart-chip > span:not([aria-hidden]) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gr-smart-chip:hover { background: color-mix(in oklch, var(--accent) 30%, transparent); }
+.gr-smart-chip.pending { opacity: 0.7; }
+.gr-h-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .gr-more {
   display: flex; align-items: center; justify-content: center; gap: 10px;
   padding: 10px 12px 14px; color: var(--fg-3); font-size: 11.5px;

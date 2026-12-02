@@ -1,6 +1,7 @@
 // Preview of a patch file (files touched, commits of an mbox), then apply it to the working
 // tree (`git apply --3way`) or as commits (`git am --3way`). Conflicts open the resolver; a
 // paused `git am` is continued, skipped or aborted from the banner.
+import { groupPatchFiles } from '../../utils/patchFiles';
 import { createResource, createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
@@ -86,9 +87,9 @@ export function ApplyPatchModal() {
                 <label class="form-label">{p().commits.length} commit{p().commits.length === 1 ? '' : 's'}</label>
                 <ul class="patch-commits"><For each={p().commits}>{(c) => <li>{c}</li>}</For></ul>
               </Show>
-              <label class="form-label">{p().files.length} file{p().files.length === 1 ? '' : 's'} touched</label>
+              <label class="form-label">{groupPatchFiles(p().files).length} file{groupPatchFiles(p().files).length === 1 ? '' : 's'} touched</label>
               <div class="patch-files">
-                <For each={p().files}>{(f) => (
+                <For each={groupPatchFiles(p().files)}>{(f) => (
                   <div class="patch-file">
                     <span class="patch-path mono" title={f.path}>{f.path}</span>
                     <span class="patch-stat">{f.added === null ? 'binary' : <><span class="added">{stat(f.added, '+')}</span> <span class="removed">{stat(f.removed, '−')}</span></>}</span>

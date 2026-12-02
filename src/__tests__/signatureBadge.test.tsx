@@ -24,6 +24,7 @@ describe('SignatureBadge', () => {
         <SignatureBadge repoId="r1" sha={SHA_A} />
         <SignatureBadge repoId="r1" sha={SHA_B} />
         <SignatureBadge repoId="r1" sha={SHA_B} showUnsigned />
+        <SignatureBadge repoId="r1" sha={SHA_B} showUnsigned plainUnsigned />
       </>
     ), host);
     await flush();
@@ -33,6 +34,7 @@ describe('SignatureBadge', () => {
     const badges = [...host.querySelectorAll<HTMLButtonElement>('.sig-badge')];
     expect(badges.map(b => b.textContent)).toEqual(['✓Verified', '–Not signed']);
     expect(badges[0].title).toContain('Signer: jane@example.com');
+    expect(host.querySelector('.sig-plain')?.textContent).toBe('Not signed');
     badges[0].click();
     expect(host.querySelector('.sig-panel')?.textContent).toContain('SHA256:abc');
   });

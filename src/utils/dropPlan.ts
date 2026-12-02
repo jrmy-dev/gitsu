@@ -1,6 +1,8 @@
 // What dropping a dragged commit or branch onto another commit or branch offers. Pure: the
 // caller supplies the repository state (current branch, clean tree, ancestry of the two tips).
 
+import { replayCountLabel } from './rebaseOnto';
+
 export interface DragRef {
   kind: 'ref';
   /** `feature` for a local branch, `origin/feature` for a remote one. */
@@ -104,6 +106,19 @@ export function canDropOn(source: DragSubject, target: DragSubject): boolean {
   return target.name !== source.name;
 }
 
+/** Why the pointer is over a target that cannot take the dragged item; mirrors the cases `canDropOn` refuses. */
+export function dropBlockedReason(source: DragSubject, target: DragSubject): string {
+  if (source.kind === 'commit') {
+    if (target.kind === 'commit') return target.sha === source.sha ? 'Cannot drop a commit on itself' : 'Drop a commit on the HEAD row or a local branch';
+    return 'Commits can only go on a local branch';
+  }
+  if (target.kind === 'commit') {
+    if (target.sha === source.sha) return 'The branch is already at this commit';
+    return source.local ? 'Only the checked-out branch can be rebased onto a commit' : 'Only a local branch can be rebased onto a commit';
+  }
+  return 'Cannot drop a branch on itself';
+}
+
 export function planDrop(source: DragSubject, target: DragSubject, state: DropState): DropPlan {
   const empty = (title: string): DropPlan => ({ title, groups: [] });
 
@@ -121,15 +136,24 @@ export function planDrop(source: DragSubject, target: DragSubject, state: DropSt
     }
     const already = state.sourceOnly === 0 ? `Already in ${onto}` : undefined;
     const item: DropItem = checkout
-      ? { label: `Checkout ${checkout} and cherry-pick ${subject}`, action: { kind: 'cherry-pick', sha: source.sha, checkout },
+      ? { label: `Checkout ${checkout} and cherry-pick ${shortSha(source.sha)}`, action: { kind: 'cherry-pick', sha: source.sha, checkout },
           disabled: already ?? (state.clean ? undefined : 'Commit or stash your changes first') }
-      : { label: `Cherry-pick ${subject}`, hint: `onto ${onto}`, action: { kind: 'cherry-pick', sha: source.sha, checkout: null }, disabled: already };
+      : { label: `Cherry-pick ${shortSha(source.sha)}`, hint: `onto ${onto}`, action: { kind: 'cherry-pick', sha: source.sha, checkout: null }, disabled: already };
     return { title: subject, sub: `onto ${onto}`, groups: [[item]] };
   }
 
   if (target.kind === 'commit') {
     if (!canDropOn(source, target)) return empty(source.name);
-    return { title: source.name, sub: `onto ${shortSha(target.sha)}`, groups: [resetItems(source.name, target.sha, shortSha(target.sha))] };
+    const short = shortSha(target.sha);
+    const rebase: DropItem = {
+      label: `Rebase ${source.name} onto ${short}`,
+      hint: state.sourceOnly > 0 ? `${replayCountLabel(state.sourceOnly)} replayed` : undefined,
+      action: { kind: 'rebase', branch: source.name, onto: target.sha },
+      disabled: state.sourceOnly === 0
+        ? `${source.name} has no commits of its own to replay`
+        : state.targetOnly === 0 ? `${source.name} already contains ${short}` : undefined,
+    };
+    return { title: source.name, sub: `onto ${short}`, groups: [[rebase], resetItems(source.name, target.sha, short)] };
   }
 
   const a = source;
@@ -146,7 +170,7 @@ export function planDrop(source: DragSubject, target: DragSubject, state: DropSt
     const remoteBranch = branchPart(b);
     const setUpstream = !a.upstream && remoteBranch === a.name;
     primary.push(diverged
-      ? { label: `Force push ${a.name} to ${b.name} (with lease)…`, danger: true, hint: `${bOnly} commit${bOnly === 1 ? '' : 's'} replaced`,
+      ? { label: `Force push ${a.name} to ${b.name} (with lease)…`, danger: true, hint: `${replayCountLabel(bOnly)} replaced`,
           action: { kind: 'push', branch: a.name, remote, remoteBranch, force: true, setUpstream } }
       : { label: `Push ${a.name} to ${b.name}`, action: { kind: 'push', branch: a.name, remote, remoteBranch, force: false, setUpstream } });
   }

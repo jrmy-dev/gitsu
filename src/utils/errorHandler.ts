@@ -13,12 +13,50 @@ export function errorMessage(e: unknown, fallback = 'Operation failed'): string 
   return e == null ? fallback : String(e);
 }
 
+/** Plain-language form of the git/transport failures users hit most; null when the text is already readable. */
+export function plainGitError(raw: string): string | null {
+  // Hook output is the user's own text: never relabel it as a network or auth problem.
+  if (/\bhooks?\b/i.test(raw)) return null;
+  const lines = raw.split('\n');
+  const transport = [lines[0], ...lines.filter(l => /^\s*(fatal|error|remote):|^\s*!\s*\[/i.test(l))].join('\n');
+  return classifyTransport(transport);
+}
+
+/** Hides `user:token@` in remote URLs before text is shown. */
+export function redactUserinfo(text: string): string {
+  return text.replace(/(https?:\/\/)[^@/\s]*@/gi, '$1***@');
+}
+
+function classifyTransport(raw: string): string | null {
+  const host = /https?:\/\/(?:[^@/\s]*@)?([^/'\s:]+)/i.exec(raw)?.[1];
+  if (/could not resolve host|name or service not known|temporary failure in name resolution/i.test(raw)) {
+    return `Cannot reach ${host ?? 'the remote'}. Check your connection.`;
+  }
+  if (/connection (timed out|refused|reset)|operation timed out|failed to connect/i.test(raw)) {
+    return `Cannot reach ${host ?? 'the remote'}. Check your connection or try again later.`;
+  }
+  if (/\[rejected\].*\((fetch first|non-fast-forward)\)|updates were rejected because/i.test(raw)) {
+    return 'The remote has new commits. Pull first, then push again.';
+  }
+  if (/authentication failed|could not read username|invalid username or password|permission denied \(publickey\)/i.test(raw)) {
+    return `Authentication failed${host ? ` for ${host}` : ''}. Check your account or SSH key.`;
+  }
+  return null;
+}
+
 /**
  * Shows an error toast with the real backend message. Lines after the first (e.g. a failed
  * hook's output) go in the toast's expandable details.
  */
 export function toastError(e: unknown, title?: string) {
   const msg = errorMessage(e);
+  const plain = plainGitError(msg);
+  if (plain) {
+    // The raw git output stays available behind "Show output".
+    const safe = redactUserinfo(msg);
+    if (title) showToast(title, 'error', plain, safe); else showToast(plain, 'error', undefined, safe);
+    return;
+  }
   const nl = msg.indexOf('\n');
   const head = nl < 0 ? msg : msg.slice(0, nl).trim();
   const detail = nl < 0 ? undefined : msg.slice(nl + 1).trim() || undefined;

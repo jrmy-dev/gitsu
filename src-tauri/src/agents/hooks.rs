@@ -27,6 +27,17 @@ pub const EVENTS: &[(&str, Option<&str>)] = &[
     ("SessionEnd", None),
 ];
 
+/// Codex runs hooks with the same schema; its permission prompt is an event of its own.
+pub const CODEX_EVENTS: &[(&str, Option<&str>)] = &[
+    ("SessionStart", None),
+    ("UserPromptSubmit", None),
+    ("PreToolUse", Some("*")),
+    ("PostToolUse", Some("*")),
+    ("PermissionRequest", Some("*")),
+    ("Stop", None),
+    ("SessionEnd", None),
+];
+
 const HOOK_TIMEOUT_SECS: u64 = 10;
 
 fn is_gitsu_hook(hook: &Value) -> bool {
@@ -75,15 +86,20 @@ fn gitsu_hook(command: &str) -> Value {
 /// `settings` with Gitsu's hooks running `command` for every event in `EVENTS`, keeping every
 /// other setting and hook. A Gitsu hook already there is updated where it is (reinstalling
 /// moves nothing); duplicates and hooks of events no longer used are removed.
+#[cfg(test)]
 pub fn add_hooks(settings: &mut Value, command: &str) -> Result<(), String> {
-    let root = settings.as_object_mut().ok_or("The Claude Code settings file is not a JSON object")?;
+    add_hooks_for(settings, command, EVENTS)
+}
+
+pub fn add_hooks_for(settings: &mut Value, command: &str, events: &[(&str, Option<&str>)]) -> Result<(), String> {
+    let root = settings.as_object_mut().ok_or("The agent settings file is not a JSON object")?;
     let hooks = root.entry("hooks").or_insert_with(|| Value::Object(Map::new()));
-    let hooks = hooks.as_object_mut().ok_or("\"hooks\" in the Claude Code settings is not an object")?;
+    let hooks = hooks.as_object_mut().ok_or("\"hooks\" in the agent settings file is not an object")?;
     let hook = gitsu_hook(command);
     let mut emptied = Vec::new();
     for (event, groups) in hooks.iter_mut() {
         let Some(groups) = groups.as_array_mut() else { continue };
-        let wanted = EVENTS.iter().any(|(e, _)| e == event);
+        let wanted = events.iter().any(|(e, _)| e == event);
         let mut placed = false;
         let mut removed = false;
         groups.retain_mut(|group| {
@@ -110,9 +126,9 @@ pub fn add_hooks(settings: &mut Value, command: &str) -> Result<(), String> {
     for event in emptied {
         hooks.shift_remove(&event);
     }
-    for (event, matcher) in EVENTS {
+    for (event, matcher) in events {
         let groups = hooks.entry(event.to_string()).or_insert_with(|| Value::Array(Vec::new()));
-        let groups = groups.as_array_mut().ok_or_else(|| format!("\"hooks.{event}\" in the Claude Code settings is not a list"))?;
+        let groups = groups.as_array_mut().ok_or_else(|| format!("\"hooks.{event}\" in the agent settings file is not a list"))?;
         if groups.iter().any(|g| g.get("hooks").and_then(Value::as_array).is_some_and(|l| l.iter().any(is_gitsu_hook))) {
             continue;
         }
@@ -228,9 +244,13 @@ pub fn state_at(path: &Path) -> HooksState {
 
 /// Adds Gitsu's hooks (idempotent: an up-to-date file is not touched).
 pub fn install_at(path: &Path, command: &str) -> Result<HooksState, String> {
+    install_events_at(path, command, EVENTS)
+}
+
+pub fn install_events_at(path: &Path, command: &str, events: &[(&str, Option<&str>)]) -> Result<HooksState, String> {
     let current = read_settings(path)?;
     let mut next = current.clone();
-    add_hooks(&mut next, command)?;
+    add_hooks_for(&mut next, command, events)?;
     if next != current {
         write_settings(path, &next)?;
     }
@@ -283,7 +303,7 @@ event=$(field hook_event_name)
 json="\"hook_event_name\":$event"
 keys="session_id cwd"
 case "$event" in
-  '"PreToolUse"'|'"PostToolUse"') keys="$keys tool_name" ;;
+  '"PreToolUse"'|'"PostToolUse"'|'"PermissionRequest"') keys="$keys tool_name" ;;
   '"Notification"') keys="$keys notification_type message" ;;
 esac
 for key in $keys; do
@@ -324,7 +344,7 @@ try {
     $event = Field 'hook_event_name'
     if ($event) {
       $keys = @('session_id', 'cwd')
-      if ($event -eq '"PreToolUse"' -or $event -eq '"PostToolUse"') { $keys += 'tool_name' }
+      if ($event -eq '"PreToolUse"' -or $event -eq '"PostToolUse"' -or $event -eq '"PermissionRequest"') { $keys += 'tool_name' }
       if ($event -eq '"Notification"') { $keys += 'notification_type', 'message' }
       $fields = @('"hook_event_name":' + $event)
       foreach ($key in $keys) {
@@ -361,6 +381,52 @@ pub fn script_text(events: &Path, windows: bool) -> String {
     }
 }
 
+/// Windows reporter for agents that read the hook's stdout as JSON (Codex): same script, then
+/// an empty JSON object so the answer is never mistaken for plain text.
+pub fn script_text_json(events: &Path, windows: bool) -> String {
+    let text = script_text(events, windows);
+    if windows {
+        let trimmed = text.trim_end();
+        if let Some(head) = trimmed.strip_suffix("exit 0") {
+            return format!("{head}Write-Output '{{}}'\nexit 0\n");
+        }
+    }
+    text
+}
+
+/// The PowerShell code of a Windows hook command: runs `script` only when the session runs in
+/// a Gitsu terminal and the script still exists; otherwise it does nothing, answering `{}` when
+/// the agent reads the hook's stdout as JSON. No `$` anywhere, so the command survives being
+/// parsed by cmd, PowerShell or sh before it reaches powershell.exe.
+pub fn ps_guarded_script(script: &Path, json_answer: bool) -> Result<String, String> {
+    let path = script.to_string_lossy().replace('\\', "/");
+    if path.contains(['"', '$', '`', '%', '!', '\n', '\r']) {
+        return Err(format!("The Gitsu config folder path cannot be used in a hook command: {path}"));
+    }
+    let quoted = ps_single_quote(&path);
+    let otherwise = if json_answer { " else { Write-Output '{}' }" } else { "" };
+    Ok(format!(
+        "& {{ if ([Environment]::GetEnvironmentVariable('GITSU_TERMINAL') -and (Test-Path -LiteralPath {quoted})) {{ & {quoted} }}{otherwise} }}"
+    ))
+}
+
+/// Windows hook command for agents whose hooks run in an unknown shell (Codex) or in
+/// PowerShell (Copilot): the guarded script of `ps_guarded_script` run by powershell.exe.
+pub fn windows_guarded_command(script: &Path, json_answer: bool) -> Result<String, String> {
+    let code = ps_guarded_script(script, json_answer)?;
+    Ok(format!("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"{code}\""))
+}
+
+/// The command Codex runs. Unix: the Claude form plus an empty JSON answer. Windows: the
+/// shell-agnostic guarded command (it answers `{}` itself).
+pub fn codex_hook_command(script: &Path, windows: bool) -> Result<String, String> {
+    if !windows {
+        let base = hook_command(script, false)?;
+        return Ok(base.strip_suffix("; true").map(|b| format!("{b}; echo '{{}}'")).unwrap_or(base));
+    }
+    windows_guarded_command(script, true)
+}
+
 /// The hook command running `script`. Hooks are global (every Claude Code session on the
 /// machine runs them), so the command first checks, in the shell Claude Code runs hooks with
 /// (sh / bash, Git Bash on Windows), that the session runs in a Gitsu terminal and that the
@@ -379,15 +445,26 @@ pub fn hook_command(script: &Path, windows: bool) -> Result<String, String> {
     Ok(format!("[ -n \"$GITSU_TERMINAL\" ] && [ -f \"{path}\" ] && {run}; true"))
 }
 
-/// Writes the script (and the events folder) and returns the hook command.
-pub fn prepare_reporter() -> Result<String, String> {
+/// Writes the script (and the events folder) and returns its path. `json_stdout` selects the
+/// Windows variant that answers with an empty JSON object (own file: Claude's must stay silent).
+pub fn write_reporter(json_stdout: bool) -> Result<PathBuf, String> {
     let windows = cfg!(windows);
     let dir = status_dir()?;
     let events = events_dir()?;
     std::fs::create_dir_all(&events).map_err(|e| format!("Cannot create {}: {e}", events.display()))?;
-    let script = dir.join(if windows { format!("{MARKER}.ps1") } else { format!("{MARKER}.sh") });
-    crate::settings_manager::write_atomic(&script, &script_text(&events, windows))?;
-    hook_command(&script, windows)
+    let (name, text) = match (windows, json_stdout) {
+        (true, true) => (format!("{MARKER}-json.ps1"), script_text_json(&events, true)),
+        (true, false) => (format!("{MARKER}.ps1"), script_text(&events, true)),
+        (false, _) => (format!("{MARKER}.sh"), script_text(&events, false)),
+    };
+    let script = dir.join(name);
+    crate::settings_manager::write_atomic(&script, &text)?;
+    Ok(script)
+}
+
+/// Writes the script (and the events folder) and returns the hook command.
+pub fn prepare_reporter() -> Result<String, String> {
+    hook_command(&write_reporter(false)?, cfg!(windows))
 }
 
 #[cfg(test)]
@@ -586,6 +663,59 @@ mod tests {
         assert!(sh.contains(MARKER) && sh.trim_end().ends_with("exit 0"));
         let ps = script_text(Path::new(r"C:\Users\o'brien\gitsu\events"), true);
         assert!(ps.contains(r"$dir = 'C:\Users\o''brien\gitsu\events'"));
+    }
+
+    #[test]
+    fn codex_gets_its_own_events_and_a_json_answer() {
+        let mut v = json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "mine.sh" }] }] } });
+        add_hooks_for(&mut v, CMD, CODEX_EVENTS).unwrap();
+        assert!(v["hooks"]["PermissionRequest"].is_array() && v["hooks"].get("Notification").is_none());
+        assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        assert_eq!(remove_hooks(&mut v), CODEX_EVENTS.len());
+        assert_eq!(v, json!({ "hooks": { "Stop": [{ "hooks": [{ "type": "command", "command": "mine.sh" }] }] } }));
+
+        let unix = codex_hook_command(Path::new("/home/me/gitsu-agent-status.sh"), false).unwrap();
+        assert!(unix.ends_with("; echo '{}'") && unix.contains(MARKER), "{unix}");
+        let win = codex_hook_command(Path::new(r"C:\Users\Jo\gitsu-agent-status-json.ps1"), true).unwrap();
+        assert!(win.starts_with("powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"& { if ("), "{win}");
+        assert!(win.contains("GetEnvironmentVariable('GITSU_TERMINAL')") && win.contains("Test-Path -LiteralPath 'C:/Users/Jo/gitsu-agent-status-json.ps1'"));
+        assert!(win.contains("else { Write-Output '{}' }") && !win.contains('$') && win.contains(MARKER));
+        assert!(!windows_guarded_command(Path::new("C:/x/gitsu-agent-status.ps1"), false).unwrap().contains("Write-Output"));
+        assert!(codex_hook_command(Path::new("/a/$b"), true).is_err());
+        let ps = script_text_json(Path::new(r"C:\e"), true);
+        assert!(ps.trim_end().ends_with("Write-Output '{}'\nexit 0"), "{ps}");
+        assert!(!script_text(Path::new(r"C:\e"), true).contains("Write-Output '{}'"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_guarded_windows_command_is_silent_outside_gitsu_and_without_the_script() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("events");
+        std::fs::create_dir_all(&events).unwrap();
+        let script = dir.path().join(format!("{MARKER}-json.ps1"));
+        std::fs::write(&script, script_text_json(&events, true)).unwrap();
+        let input = br#"{"hook_event_name":"Stop","session_id":"s"}"#;
+        let run_code = |script: &Path, json: bool, terminal: Option<&str>| {
+            let code = ps_guarded_script(script, json).unwrap();
+            let mut c = std::process::Command::new("powershell.exe");
+            c.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]).arg(code);
+            c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+            match terminal { Some(t) => c.env("GITSU_TERMINAL", t), None => c.env_remove("GITSU_TERMINAL") };
+            let mut child = c.spawn().unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            let writer = std::thread::spawn(move || { use std::io::Write; let _ = stdin.write_all(input); });
+            let out = child.wait_with_output().unwrap();
+            let _ = writer.join();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        assert_eq!(run_code(&script, true, None), "{}");
+        assert_eq!(run_code(&script, false, None), "");
+        assert!(drain(&events).is_empty());
+        assert_eq!(run_code(&dir.path().join("gone.ps1"), true, Some(TERMINAL)), "{}");
+        assert_eq!(run_code(&script, true, Some(TERMINAL)), "{}");
+        assert_eq!(drain(&events).len(), 1, "the script ran and reported");
     }
 
     const TERMINAL: &str = "1b4e28ba-2fa1-11d2-883f-0016d3cca427";

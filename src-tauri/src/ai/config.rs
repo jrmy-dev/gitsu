@@ -12,6 +12,10 @@ pub enum AIProvider {
     OpenAI,
     #[serde(rename = "ollama")]
     Ollama,
+    #[serde(rename = "gemini")]
+    Gemini,
+    #[serde(rename = "azure")]
+    Azure,
 }
 
 impl AIProvider {
@@ -21,6 +25,8 @@ impl AIProvider {
             "anthropic" => Ok(Self::Anthropic),
             "openai" => Ok(Self::OpenAI),
             "ollama" => Ok(Self::Ollama),
+            "gemini" => Ok(Self::Gemini),
+            "azure" => Ok(Self::Azure),
             _ => Err(format!("Unknown AI provider: {s}")),
         }
     }
@@ -31,6 +37,8 @@ impl AIProvider {
             Self::Anthropic => "anthropic",
             Self::OpenAI => "openai",
             Self::Ollama => "ollama",
+            Self::Gemini => "gemini",
+            Self::Azure => "azure",
         }
     }
 
@@ -50,7 +58,16 @@ impl AIProvider {
             Self::Anthropic => "https://api.anthropic.com/v1",
             Self::OpenAI => "https://api.openai.com/v1",
             Self::Ollama => "http://localhost:11434",
+            // Google's OpenAI-compatible surface: same chat and model-list shapes, Bearer auth.
+            Self::Gemini => "https://generativelanguage.googleapis.com/v1beta/openai",
+            // Every Azure resource has its own host.
+            Self::Azure => "",
         }
+    }
+
+    /// Providers with no public endpoint: the user must enter one.
+    pub fn endpoint_required(&self) -> bool {
+        matches!(self, Self::Azure)
     }
 
     pub fn display_name(&self) -> &'static str {
@@ -59,8 +76,44 @@ impl AIProvider {
             Self::Anthropic => "Anthropic",
             Self::OpenAI => "OpenAI",
             Self::Ollama => "Ollama",
+            Self::Gemini => "Google Gemini",
+            Self::Azure => "Azure OpenAI",
         }
     }
+}
+
+/// Where a request goes, for the data-sent preview (never contains the key).
+pub fn display_endpoint(cfg: &AIConfigFile) -> String {
+    let base = cfg.base_url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+    if cfg.provider == AIProvider::Azure {
+        return match base {
+            Some(b) => azure_chat_url(b, &cfg.model, cfg.api_version.as_deref()).unwrap_or_else(|_| b.to_string()),
+            None => "Azure resource endpoint not set".to_string(),
+        };
+    }
+    base.unwrap_or(cfg.provider.default_base_url()).to_string()
+}
+
+/// Azure OpenAI data-plane version used when none is configured (latest generally available).
+pub const DEFAULT_AZURE_API_VERSION: &str = "2024-10-21";
+
+/// Chat-completions URL of an Azure OpenAI deployment (`model` holds the deployment name).
+pub fn azure_chat_url(endpoint: &str, deployment: &str, api_version: Option<&str>) -> Result<String, String> {
+    let deployment = deployment.trim();
+    if deployment.is_empty() {
+        return Err("Enter the Azure deployment name".to_string());
+    }
+    if !deployment.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+        return Err("The Azure deployment name may only contain letters, digits, '-', '_' and '.'".to_string());
+    }
+    let version = api_version.map(str::trim).filter(|v| !v.is_empty()).unwrap_or(DEFAULT_AZURE_API_VERSION);
+    if !version.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(format!("Invalid Azure API version: {version}"));
+    }
+    Ok(format!(
+        "{}/openai/deployments/{deployment}/chat/completions?api-version={version}",
+        endpoint.trim().trim_end_matches('/')
+    ))
 }
 
 /// Model of a new configuration: OpenRouter's router picks a suitable model per request.
@@ -72,6 +125,9 @@ pub struct AIConfigFile {
     pub model: String,
     pub base_url: Option<String>,
     pub template: String,
+    /// Azure OpenAI only.
+    #[serde(default)]
+    pub api_version: Option<String>,
 }
 
 fn config_path() -> GitResult<PathBuf> {
@@ -144,8 +200,12 @@ pub fn connection_test_target(
         .filter(|u| !u.trim().is_empty());
     let override_url = base_url.filter(|u| !u.trim().is_empty());
     let effective = override_url.clone().or(saved_url.clone());
-    if let Some(url) = &effective {
-        validate_base_url(url)?;
+    match &effective {
+        Some(url) => validate_base_url(url)?,
+        None if provider.endpoint_required() => {
+            return Err(format!("Enter the {} resource endpoint (e.g. https://my-resource.openai.azure.com)", provider.display_name()));
+        }
+        None => {}
     }
     if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
         return Ok((effective, key));
@@ -181,6 +241,7 @@ mod tests {
             model: "m".to_string(),
             base_url: base_url.map(str::to_string),
             template: "conventional".to_string(),
+            api_version: None,
         }
     }
 
@@ -219,6 +280,37 @@ mod tests {
         let (url, key) = connection_test_target(&AIProvider::OpenRouter, None, None, Some(&custom), stored).unwrap();
         assert_eq!((url.as_deref(), key.as_str()), (Some("https://gw.example/v1"), "STORED"));
         assert!(connection_test_target(&AIProvider::OpenRouter, Some("https://other.example".into()), None, Some(&custom), stored).is_err());
+    }
+
+    #[test]
+    fn azure_needs_an_endpoint_and_gemini_does_not() {
+        let err = connection_test_target(&AIProvider::Azure, None, Some("k".into()), None, stored).unwrap_err();
+        assert!(err.contains("endpoint"), "{err}");
+        let (url, _) = connection_test_target(&AIProvider::Azure, Some("https://r.openai.azure.com".into()), Some("k".into()), None, stored).unwrap();
+        assert_eq!(url.as_deref(), Some("https://r.openai.azure.com"));
+        assert!(connection_test_target(&AIProvider::Gemini, None, None, None, stored).is_ok());
+        assert!(AIProvider::from_str("azure").is_ok() && AIProvider::from_str("gemini").is_ok());
+    }
+
+    #[test]
+    fn preview_endpoint_shows_the_real_target() {
+        let mut cfg = saved(AIProvider::Azure, Some("https://r.openai.azure.com"));
+        cfg.model = "dep".into();
+        assert_eq!(display_endpoint(&cfg), "https://r.openai.azure.com/openai/deployments/dep/chat/completions?api-version=2024-10-21");
+        assert_eq!(display_endpoint(&saved(AIProvider::Gemini, None)), "https://generativelanguage.googleapis.com/v1beta/openai");
+        assert_eq!(display_endpoint(&saved(AIProvider::Azure, None)), "Azure resource endpoint not set");
+    }
+
+    #[test]
+    fn azure_chat_url_is_built_from_deployment_and_version() {
+        assert_eq!(
+            azure_chat_url("https://r.openai.azure.com/", " gpt-4o ", Some("2025-01-01-preview")).unwrap(),
+            "https://r.openai.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2025-01-01-preview"
+        );
+        assert!(azure_chat_url("https://r.openai.azure.com", "d", None).unwrap().ends_with("api-version=2024-10-21"));
+        assert!(azure_chat_url("https://r.openai.azure.com", "", None).is_err());
+        assert!(azure_chat_url("https://r.openai.azure.com", "a/b", None).is_err());
+        assert!(azure_chat_url("https://r.openai.azure.com", "d", Some("x&y=1")).is_err());
     }
 
     #[test]

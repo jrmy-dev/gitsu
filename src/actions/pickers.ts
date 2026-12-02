@@ -15,12 +15,18 @@ import { revealCommitInGraph } from '../components/graph/graphStore';
 import { showToast } from '../components/Toast';
 import { loadWorkspaces, workspaces, type Workspace } from '../stores/repoLibrary';
 import { lfsPatterns, untrackLfsPattern } from '../lfsActions';
+import { formatDate } from '../utils/dateFormat';
 
 /** Commits listed by the "Go to commit" picker (the graph search covers older ones). */
 export const COMMIT_PICKER_LIMIT = 10_000;
 
+/** Windows paths show with backslashes everywhere; recent entries are stored with forward slashes. */
+export function displayPath(path: string): string {
+  return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\') ? path.replace(/\//g, '\\') : path;
+}
+
 export function commitItem(c: CommitInfo): PickerItem {
-  const date = c.date ? new Date(c.date * 1000).toISOString().slice(0, 10) : '';
+  const date = formatDate(c.date, 'short');
   return {
     id: c.sha,
     label: c.message_short || '(no message)',
@@ -180,18 +186,21 @@ export function registerPickers(): void {
       const open = openRepos();
       const openKeys = new Set(open.map(r => pathKey(r.path)));
       const active = getActiveRepo()?.id;
-      return [
+      const items = [
         ...open.map(r => ({
           id: r.path,
           label: tabLabel(r),
-          detail: r.path,
-          hint: r.id === active ? 'current' : 'open',
-          disabledReason: r.id === active ? 'Already the active tab' : undefined,
+          detail: displayPath(r.path),
+          hint: r.missing ? 'missing' : r.id === active ? 'current' : 'open',
+          disabledReason: !r.missing && r.id === active ? 'Already the active tab' : undefined,
+          missing: !!r.missing,
         })),
         ...loadRecentRepos()
           .filter(r => !openKeys.has(pathKey(r.path)))
-          .map(r => ({ id: r.path, label: r.name, detail: r.path, hint: 'recent' })),
+          .map(r => ({ id: r.path, label: r.name, detail: displayPath(r.path), hint: 'recent', missing: false })),
       ];
+      // A repository whose folder is gone must not be the default row: Enter on it only leads to an error.
+      return [...items.filter(i => !i.missing), ...items.filter(i => i.missing)].map(({ missing: _missing, ...item }) => item);
     },
     async pick(item) {
       const existing = openRepos().find(r => pathKey(r.path) === pathKey(item.id));

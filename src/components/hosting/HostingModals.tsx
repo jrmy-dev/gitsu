@@ -6,6 +6,7 @@ import type { PrViewProps } from '../../hosting/pullRequests';
 import { IssuesView } from './IssuesView';
 import type { IssuesViewProps } from '../../hosting/issues';
 import { Launchpad } from './Launchpad';
+import { AgentFromIssue, type AgentFromIssueProps } from './AgentFromIssue';
 import '../../hosting/workspaceHostingColumns';
 
 export function HostingModals() {
@@ -14,7 +15,8 @@ export function HostingModals() {
     <>
       <Show when={props<PrViewProps>('pr-view')} keyed>{(p) => <PullRequestView {...p} />}</Show>
       <Show when={props<IssuesViewProps>('issues')} keyed>{(p) => <IssuesView {...p} />}</Show>
-      <Show when={activeModal()?.name === 'launchpad'}><Launchpad /></Show>
+      <Show when={activeModal()?.name === 'launchpad'}><Launchpad tab={(activeModal()?.props as { tab?: 'wip' } | undefined)?.tab} /></Show>
+      <Show when={props<AgentFromIssueProps>('agent-from-issue')} keyed>{(p) => <AgentFromIssue {...p} />}</Show>
     </>
   );
 }

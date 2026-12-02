@@ -28,7 +28,21 @@ export function prRef(provider: HostedProvider, n: number): string {
 
 export interface PrReviewer { login: string; state: 'approved' | 'changes_requested' | 'commented' | 'pending' | 'dismissed' | string }
 export interface PrComment { id: string; author: string; body: string; created_at: number }
-export interface PrThread { id: string; path: string | null; line: number | null; resolved: boolean; comments: PrComment[] }
+export interface PrThread {
+  id: string;
+  path: string | null;
+  line: number | null;
+  /** First line of a multi-line comment. */
+  start_line?: number | null;
+  /** The commented code changed since (line positions no longer apply). */
+  outdated?: boolean;
+  /** Head commit the comment was made on (GitLab): `line` refers to that version. */
+  commit?: string | null;
+  /** The comment is on a removed line (`line` numbers the old file). */
+  old_side?: boolean;
+  resolved: boolean;
+  comments: PrComment[];
+}
 export interface PrCheck { name: string; state: StatusState; description: string | null; url: string | null }
 
 export interface PrDetail {
@@ -38,6 +52,10 @@ export interface PrDetail {
   head_owner: string | null;
   is_fork: boolean;
   mergeable: boolean | null;
+  /** A real merge conflict. */
+  has_conflicts?: boolean;
+  /** Why it is not mergeable when that is not a conflict. */
+  merge_blocker?: string | null;
   merge_methods: string[];
   milestone: string | null;
   reviewers: PrReviewer[];
@@ -117,6 +135,43 @@ export function statusLabel(state: StatusState | null | undefined): string {
     case 'Pending': return 'Checks running';
     default: return 'No checks';
   }
+}
+
+/** Verb phrase of the pull request header: the sentence follows the state, not always "wants to merge". */
+export function prActionPhrase(state: PR['state']): string {
+  switch (state) {
+    case 'Merged': return 'merged';
+    case 'Closed': return 'proposed merging';
+    default: return 'wants to merge';
+  }
+}
+
+type MergeFacts = { mergeable: boolean | null; has_conflicts?: boolean; merge_blocker?: string | null };
+
+/** Why Merge is unavailable (null when it can be attempted): drafts and real conflicts only. */
+export function mergeBlockReason(pr: { state: PR['state'] }, detail: MergeFacts): string | null {
+  if (pr.state === 'Draft') return 'Mark it ready for review before merging.';
+  if (detail.has_conflicts) return 'It has merge conflicts: resolve them first.';
+  return null;
+}
+
+/** Warning for a pull request the service does not consider mergeable yet, without a conflict; Merge stays enabled. */
+export function mergeBlockerNotice(detail: MergeFacts): string | null {
+  if (detail.has_conflicts || detail.mergeable !== false) return null;
+  return `Not mergeable yet. ${detail.merge_blocker ?? 'The rules of the repository do not allow it yet.'} You can still try.`;
+}
+
+const withoutRemote = (name: string) => name.replace(/^[^/]+\//, '');
+
+/** Local and remote branch names (remote prefix removed) offered by the pull request form. */
+export function prBranchChoices(branches: Pick<BranchInfo, 'name' | 'is_local'>[]): string[] {
+  return [...new Set(branches.filter(b => !b.name.endsWith('/HEAD')).map(b => (b.is_local ? b.name : withoutRemote(b.name))))];
+}
+
+/** Whether a branch with this name exists on a remote. */
+export function isBranchPushed(branches: Pick<BranchInfo, 'name' | 'is_local'>[], head: string): boolean {
+  const name = head.trim();
+  return !!name && branches.some(b => !b.is_local && withoutRemote(b.name) === name);
 }
 
 /** Warning shown next to the Merge button; merging stays possible. */
@@ -378,4 +433,11 @@ export function friendlyError(raw: string): FriendlyError {
     return { title: 'Could not reach the server', hint: 'Check your connection, then try again.', detail, reauth: false };
   }
   return { title: 'Something went wrong', hint: '', detail, reauth: false };
+}
+
+/** What a token form shows when the server refuses or cannot be reached: a sentence, not the raw response. */
+export function tokenErrorMessage(label: string, raw: string): string {
+  const f = friendlyError(raw);
+  if (f.reauth) return `${label} rejected this token. Check that it has the required scopes and has not expired.`;
+  return f.hint ? `${f.title}. ${f.hint}` : raw;
 }

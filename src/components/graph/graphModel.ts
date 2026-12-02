@@ -3,6 +3,7 @@
 // Tauri so it can be unit-tested.
 import type { CommitInfo, RefLabel, StashInfo } from '../../types';
 import type { DragRef } from '../../utils/dropPlan';
+import type { WorkdirStatus } from '../../utils/fileStatus';
 
 export type RowKind = 'commit' | 'wip' | 'stash' | 'worktree';
 
@@ -38,13 +39,24 @@ export function worktreeLabel(w: WorktreeWip): string {
   return w.branch ? `${folder} (${w.branch})` : `${folder} (detached)`;
 }
 
-export function worktreeSummary(w: WorktreeWip): string {
+/** The one wording of working-tree counts (WIP row, WIP details, status bar); '' when nothing changed. */
+export function changeSummary(c: { staged?: number; unstaged?: number; untracked?: number; conflicted?: number }): string {
   const parts: string[] = [];
-  if (w.staged) parts.push(`${w.staged} staged`);
-  if (w.unstaged) parts.push(`${w.unstaged} changed`);
-  if (w.untracked) parts.push(`${w.untracked} untracked`);
-  if (w.conflicted) parts.push(`${w.conflicted} conflicted`);
-  return parts.join(' · ') || 'No changes';
+  if (c.staged) parts.push(`${c.staged} staged`);
+  if (c.unstaged) parts.push(`${c.unstaged} modified`);
+  if (c.untracked) parts.push(`${c.untracked} untracked`);
+  if (c.conflicted) parts.push(`${c.conflicted} conflicted`);
+  return parts.join(' · ');
+}
+
+/** Counts of a working-tree snapshot: conflicted files are listed apart, untracked files ride in `unstaged`. */
+export function snapshotSummary(w: { staged: unknown[]; unstaged: { status: WorkdirStatus }[]; conflicted: unknown[] }): string {
+  const untracked = w.unstaged.filter(e => e.status === 'Untracked').length;
+  return changeSummary({ staged: w.staged.length, unstaged: w.unstaged.length - untracked, untracked, conflicted: w.conflicted.length });
+}
+
+export function worktreeSummary(w: WorktreeWip): string {
+  return changeSummary(w) || 'No changes';
 }
 
 const stashLabel = (index: number) => `stash@{${index}}`;

@@ -620,7 +620,11 @@ impl AuthSession {
         }
         cmd.args(["credential", action]);
         match crate::util::command_output(cmd, Some(input.as_bytes().to_vec())) {
-            Ok(out) if out.status.success() => {}
+            Ok(out) if out.status.success() => {
+                if action == "approve" {
+                    super::credentials::record(&cred.url, &cred.username, self.cwd.as_deref());
+                }
+            }
             Ok(out) => tracing::warn!(action, status = %out.status, "git credential failed"),
             Err(e) => tracing::warn!(action, error = %e, "git credential failed"),
         }
@@ -833,14 +837,34 @@ fn provider_for_url(url: &str) -> Option<(String, &'static str)> {
 /// with the username each host expects for token authentication.
 fn provider_token(url: &str, username: Option<&str>) -> Option<(String, String)> {
     let (service, default_user) = provider_for_url(url)?;
-    let token = crate::providers::get_token_for(&service).ok()??;
+    let secret = crate::providers::get_token_for(&service).ok()??;
+    Some(token_credentials(&service, &secret, username, default_user))
+}
+
+/// User name and password offered for a stored secret: Bitbucket secrets may carry an e-mail
+/// (API token), which Git never sees.
+fn token_credentials(service: &str, secret: &str, username: Option<&str>, default_user: &str) -> (String, String) {
+    let (default_user, token) = if service == "gitsu-bitbucket" {
+        (crate::providers::bitbucket_git_user(secret), crate::providers::split_bitbucket_secret(secret).1)
+    } else {
+        (default_user, secret)
+    };
     let user = username.filter(|u| !u.is_empty()).unwrap_or(default_user);
-    Some((user.to_string(), token))
+    (user.to_string(), token.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bitbucket_git_credentials_depend_on_the_token_kind() {
+        let api = crate::providers::bitbucket_secret(Some("me@example.com"), "ATATT:x");
+        assert_eq!(token_credentials("gitsu-bitbucket", &api, None, "x-token-auth"), ("x-bitbucket-api-token-auth".into(), "ATATT:x".into()));
+        assert_eq!(token_credentials("gitsu-bitbucket", "access", None, "x-token-auth"), ("x-token-auth".into(), "access".into()));
+        assert_eq!(token_credentials("gitsu-bitbucket", &api, Some("jane"), "x-token-auth").0, "jane");
+        assert_eq!(token_credentials("gitsu-github", "ghp", None, "x-access-token"), ("x-access-token".into(), "ghp".into()));
+    }
     use std::collections::VecDeque;
 
     #[test]

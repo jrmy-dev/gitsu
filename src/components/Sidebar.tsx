@@ -5,13 +5,14 @@ import { invoke } from '@tauri-apps/api/core';
 import { exportChanges } from '../patches';
 import { prepareStashApply, renameStash } from '../stashActions';
 import {
-  getActiveRepo, sidebarSections, toggleSidebarSection, repoVersion, notifyRepoChanged,
+  getActiveRepo, sidebarSections, toggleSidebarSection, hiddenSections, maximizedSection, toggleMaximizeSection, toggleSectionVisibility, repoVersion, notifyRepoChanged,
   openRepo, setSelectedCommitSha, selectedCommitSha,
 } from '../stores/repoStore';
 import { openModal, setPrPanelOpen, appSettings } from '../stores/appStore';
-import { predictionNote, type ConflictPrediction } from '../utils/conflictPrediction';
+import { predictionHint, type ConflictPrediction } from '../utils/conflictPrediction';
 import type { BranchInfo, TagInfo, StashInfo, WorktreeInfo, MergeResult, RebaseResult, LfsInfo } from '../types';
 import { LFS_ACTIONS } from '../utils/lfs';
+import { SIDEBAR_SECTION_KEYS, SIDEBAR_SECTION_LABELS, type SidebarSectionKey } from '../utils/sidebarSections';
 import type { SidebarSections } from '../stores/repoStore';
 import { dragSubject, registerSubjectTarget } from './DropMenu';
 import type { DragRef } from '../utils/dropPlan';
@@ -19,8 +20,7 @@ import { confirm, promptText } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { withBackgroundNotice } from '../utils/notifications';
-import { validateRefName } from '../utils/refNames';
-import { locateMissingRepo, removeMissingRepo } from './MissingRepo';
+import { branchLabel, validateRefName } from '../utils/refNames';
 import { joinPath, matchesFilter, parseRemoteUrl, splitRemoteBranch } from '../utils/shellUtils';
 import { loadPullRequests } from './PRPanel';
 import { openPullRequest } from '../hosting/pullRequests';
@@ -32,25 +32,19 @@ import { focusFirstMenuItem, handleMenuKey, isContextMenuKey, menuPointFor, next
 import { fitMenu } from '../utils/menuPlacement';
 import { linkUnavailableReason, type RemoteInfo } from '../utils/remotes';
 import { tagsHidden, setTagsHidden } from '../utils/hiddenTags';
-import { deleteTagPrompt, dropStashPrompt } from '../utils/dialogCopy';
-import { copyHostingLink, deleteTagOnRemotes, openHostingLink, openTagMessage, pushTagToRemotes, type LinkTarget } from '../utils/refActions';
+import { deleteBranchPrompt, deleteTagPrompt, dropStashPrompt, mergePrompt, rebasePrompt, removeRemotePrompt } from '../utils/dialogCopy';
+import { copyHostingLink, deleteTagOnRemotes, forkService, openHostingLink, openMoveTag, openTagMessage, pushTagToRemotes, type LinkTarget } from '../utils/refActions';
 import { canFastForward, checkoutRemoteBranch, deleteBranches, fastForwardBranch, openPushDialog, openUpstreamDialog, pushToAllRemotes } from '../utils/refActions';
 import { explainBranch, explainStash } from '../actions/aiActions';
 import { createWorktreeFrom, lockWorktree, requestRemoveWorktree, unlockWorktree } from '../repoTools/worktrees';
-import { openSubmoduleSettings, removeSubmodule, requestAddSubmodule, requestEditSubmodule } from '../repoTools/submodules';
+import {
+  commitPointerBlocker, commitSubmodulePointers, confirmUpdateSubmodules, discardChangesBlocker, discardSubmoduleChanges,
+  openSubmoduleSettings, removeSubmodule, requestAddSubmodule, requestEditSubmodule, type SubmoduleInfo,
+} from '../repoTools/submodules';
 import { GitFlowSection } from './repoTools/GitFlowSection';
 import {
   ALL_TAGS, graphPrefsFor, hiddenCount, isHiddenBy, showAllRefs, updateGraphPrefs, withHidden, withSolo, type GraphRefPrefs,
 } from './graph/graphPrefs';
-
-interface SubmoduleInfo {
-  path: string;
-  url: string;
-  branch: string;
-  sha: string;
-  is_initialized: boolean;
-  has_changes: boolean;
-}
 
 interface SidebarData {
   repoId?: string;
@@ -172,26 +166,48 @@ interface SidebarSectionProps {
   children: JSX.Element;
 }
 
+/** Header menu: show / hide each section, maximize this one, and the "Sections…" dialog. */
+function sectionMenuItems(key: SidebarSectionKey): MenuItem[] {
+  const maximized = maximizedSection() === key;
+  return [
+    { label: maximized ? 'Restore sections' : 'Maximize this section', onClick: () => toggleMaximizeSection(key) },
+    'sep',
+    ...SIDEBAR_SECTION_KEYS.map((k): MenuItem => ({
+      label: `${hiddenSections().includes(k) ? '  ' : '✓ '}${SIDEBAR_SECTION_LABELS[k]}`,
+      onClick: () => toggleSectionVisibility(k),
+    })),
+    'sep',
+    { label: 'Sections…', onClick: () => openModal('sidebar-sections') },
+  ];
+}
+
 export function SidebarSection(props: SidebarSectionProps) {
   const open = () => props.forceOpen || sidebarSections()[props.sectionKey];
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSidebarSection(props.sectionKey); }
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); openMenuAt(e.currentTarget as Element, sectionMenuItems(props.sectionKey)); }
+    else if (e.shiftKey && e.key === 'Enter') { e.preventDefault(); toggleMaximizeSection(props.sectionKey); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSidebarSection(props.sectionKey); }
     else if (e.key === 'ArrowRight' && !open()) { e.preventDefault(); toggleSidebarSection(props.sectionKey); }
     else if (e.key === 'ArrowLeft' && open() && !props.forceOpen) { e.preventDefault(); toggleSidebarSection(props.sectionKey); }
   };
 
   return (
-    <div class="sidebar-section" data-section={props.sectionKey} role="none">
+    <Show when={!hiddenSections().includes(props.sectionKey)}>
+    <div class="sidebar-section" data-section={props.sectionKey} classList={{ maximized: maximizedSection() === props.sectionKey }} role="none">
       <div
         class="sidebar-section-header"
         role="treeitem"
         aria-level={1}
         aria-expanded={open()}
+        aria-keyshortcuts="Shift+Enter ContextMenu"
         tabIndex={-1}
         data-nav=""
+        title="Double-click to maximize, right-click to choose the sections"
         onClick={() => toggleSidebarSection(props.sectionKey)}
+        onDblClick={() => toggleMaximizeSection(props.sectionKey)}
+        onContextMenu={(e) => openMenu(e, sectionMenuItems(props.sectionKey))}
         onKeyDown={onKeyDown}
       >
         <svg
@@ -205,6 +221,18 @@ export function SidebarSection(props: SidebarSectionProps) {
         <Show when={props.count !== undefined}>
           <span class="sidebar-section-count">{props.count}</span>
         </Show>
+        <Show when={maximizedSection() === props.sectionKey}>
+          <button
+            class="sidebar-restore-btn"
+            title="Restore the other sections"
+            aria-label={`Restore the sidebar sections (${props.label} is maximized)`}
+            onMouseDown={e => e.stopPropagation()}
+            onDblClick={e => e.stopPropagation()}
+            onClick={(e) => { e.stopPropagation(); toggleMaximizeSection(props.sectionKey); }}
+          >
+            {Icon.collapse(12)}
+          </button>
+        </Show>
         <Show when={props.action}>
           <div class="sidebar-section-action" onClick={e => e.stopPropagation()}>
             {props.action}
@@ -217,6 +245,7 @@ export function SidebarSection(props: SidebarSectionProps) {
         </div>
       </div>
     </div>
+    </Show>
   );
 }
 
@@ -370,7 +399,7 @@ export function Sidebar() {
     const id = repoId();
     if (id !== shownRepo) { shownRepo = id; setSnapshot(EMPTY); }
     if (!id) return;
-    const d = data();
+    const d = data.error ? undefined : data();
     if (d && !data.loading && d.repoId === id) setSnapshot(d);
   });
 
@@ -453,17 +482,17 @@ export function Sidebar() {
   };
 
   /** Conflict prediction for the confirmation (bounded by the backend's time budget). */
-  const predictNote = async (target: string, op: 'merge' | 'rebase') => {
+  const predictHint = async (target: string) => {
     const id = repoId();
-    if (!id || !appSettings().conflict_prediction) return null;
+    if (!id || !appSettings().conflict_prediction) return predictionHint(null);
     const p = await invoke<ConflictPrediction>('cmd_predict_conflicts', { repoId: id, target }).catch(() => null);
-    return predictionNote(p, op);
+    return predictionHint(p);
   };
 
   const mergeIntoCurrent = (from: string) => guarded(`merge:${from}`, async () => {
     const cur = head()?.name ?? 'HEAD';
-    const note = await predictNote(from, 'merge');
-    const ok = await confirm({ title: 'Merge branch', message: `Merge ${from} into ${cur}?${note ? ` ${note}` : ''}`, confirmLabel: 'Merge' });
+    const hint = await predictHint(from);
+    const ok = await confirm(mergePrompt(from, cur, hint));
     if (!ok) return;
     await runOp('Merge failed', async () => {
       const res = await invoke<MergeResult>('cmd_merge', { repoId: repoId(), fromBranch: from, commitMessage: null });
@@ -473,8 +502,8 @@ export function Sidebar() {
 
   const rebaseCurrentOnto = (onto: string) => guarded(`rebase:${onto}`, async () => {
     const cur = head()?.name ?? 'HEAD';
-    const note = await predictNote(onto, 'rebase');
-    const ok = await confirm({ title: 'Rebase branch', message: `Rebase ${cur} onto ${onto}? Commits of ${cur} will be rewritten.${note ? ` ${note}` : ''}`, confirmLabel: 'Rebase' });
+    const hint = await predictHint(onto);
+    const ok = await confirm(rebasePrompt(cur, onto, 'The commits', hint));
     if (!ok) return;
     await runOp('Rebase failed', async () => {
       const res = await withBackgroundNotice('Rebase', repo()?.name, () => invoke<RebaseResult>('cmd_rebase', { repoId: repoId(), ontoBranch: onto }));
@@ -498,7 +527,7 @@ export function Sidebar() {
   };
 
   const deleteBranch = async (name: string) => {
-    const ok = await confirmDestructive({ title: 'Delete branch', message: `Delete local branch ${name}?`, confirmLabel: 'Delete' });
+    const ok = await confirmDestructive(deleteBranchPrompt(name, false));
     if (!ok) return;
     await guarded(`delete:${name}`, async () => {
       try {
@@ -555,11 +584,7 @@ export function Sidebar() {
 
   const removeRemote = async (remote: string) => {
     const count = remoteGroups().find(g => g.remote === remote)?.list.length ?? 0;
-    const ok = await confirmDestructive({
-      title: 'Remove remote',
-      message: `Remove remote ${remote}? Its ${count} remote branch${count === 1 ? '' : 'es'} disappear from this repository and local branches tracking it lose their upstream. Nothing is deleted on the server.`,
-      confirmLabel: 'Remove remote',
-    });
+    const ok = await confirmDestructive(removeRemotePrompt(remote, count));
     if (!ok) return;
     await guarded(`remote:${remote}`, () => runOp('Remove remote failed', async () => {
       await invoke('cmd_remove_remote', { repoId: repoId(), name: remote });
@@ -570,9 +595,8 @@ export function Sidebar() {
   const addRemote = () => openModal('remote', { existing: remoteNames() });
 
   const forkItem = (info: RemoteInfo | undefined): MenuItem[] => {
-    const hosted = info ? parseRemoteUrl(info.url) : null;
-    if (!info || !hosted || hosted.provider === 'bitbucket') return [];
-    const service = hosted.provider === 'github' ? 'GitHub' : 'GitLab';
+    const service = forkService(info);
+    if (!info || !service) return [];
     return [{ label: `Fork on ${service}…`, onClick: () => openModal('fork', { remoteUrl: info.url, existing: remoteNames() }) }];
   };
 
@@ -726,6 +750,7 @@ export function Sidebar() {
     return [
       { label: 'Show commit', onClick: () => setSelectedCommitSha(t.sha) },
       { label: 'Message…', onClick: () => openTagMessage(t.name) },
+      { label: 'Move tag…', onClick: () => openMoveTag({ name: t.name }) },
       { label: `Checkout ${t.name} (detached)`, onClick: () => checkout(t.name) },
       { label: 'Create branch from tag…', onClick: () => openModal('new-branch', { from: t.name, sha: t.sha }) },
       'sep',
@@ -779,11 +804,14 @@ export function Sidebar() {
   });
 
 
-  const updateSubmodules = (path: string | null) => guarded(`sub:${path ?? '*'}`, () =>
-    runOp('Submodule update failed', async () => {
+  const updateSubmodules = (path: string | null) => guarded(`sub:${path ?? '*'}`, async () => {
+    const id = repoId();
+    if (id && !(await confirmUpdateSubmodules(id, path))) return;
+    await runOp('Submodule update failed', async () => {
       await invoke('cmd_update_submodules', { repoId: repoId(), path, recursive: path === null, init: true });
       return path ? `Updated ${path}` : 'Submodules updated';
-    }));
+    });
+  });
 
   const syncSubmodules = () => guarded('sync-submodules:*', () =>
     runOp('Submodule sync failed', async () => {
@@ -919,7 +947,7 @@ export function Sidebar() {
         <div class="sidebar-repo" title={repo()?.path ?? ''}>
           <span class="sidebar-repo-name">{repo()?.name ?? 'No repository'}</span>
           <Show when={repo()}>
-            {(r) => <span class="sidebar-repo-branch">{r().branch || '(detached HEAD)'}</span>}
+            {(r) => <span class="sidebar-repo-branch">{branchLabel(r().branch)}</span>}
           </Show>
         </div>
         <Show when={repo()}>
@@ -938,7 +966,7 @@ export function Sidebar() {
         <div class="sidebar-filter">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
           <input
-            placeholder="Filter branches, tags…"
+            placeholder="Filter branches, tags, origin/…"
             aria-label="Filter sidebar"
             value={filter()}
             onInput={e => setFilter(e.currentTarget.value)}
@@ -952,7 +980,11 @@ export function Sidebar() {
 
       <div
         class="sidebar-scroll"
-        ref={treeEl}
+        ref={(el) => {
+          treeEl = el;
+          // A menu on a row outside the branch multi-selection is for that row alone (capture: before the row builds its menu).
+          el.addEventListener('contextmenu', (e) => { if (multi().length && !(e.target as HTMLElement).closest('.multi-selected')) setMulti([]); }, true);
+        }}
         role="tree"
         aria-label="Branches, remotes, tags and stashes"
         onKeyDown={onTreeKeyDown}
@@ -966,12 +998,7 @@ export function Sidebar() {
           }>
             {(r) => (
               <div class="sidebar-no-repo sidebar-missing">
-                <strong>Folder not found</strong>
-                <span>This repository was moved, deleted, or is on a disconnected drive.</span>
-                <div class="sidebar-missing-actions">
-                  <button class="sidebar-add-btn-text" onClick={() => { void locateMissingRepo(r()); }}>Locate…</button>
-                  <button class="sidebar-add-btn-text" onClick={() => { void removeMissingRepo(r()); }}>Remove from list</button>
-                </div>
+                <span title="The folder was moved or deleted. Locate or remove the repository from the main panel.">{r().name} — folder not found. See the main panel.</span>
               </div>
             )}
           </Show>
@@ -1028,7 +1055,12 @@ export function Sidebar() {
                     onMouseDown={dnd.onMouseDown}
                     onSelect={(e) => selectBranch(branch, e)}
                     onActivate={() => { if (!branch.is_head) void checkout(branch.name); else setSelectedCommitSha(branch.target_sha); }}
-                    menu={() => (multi().length > 1 && multi().includes(branch.name) ? multiMenu(multi()) : localMenu(branch))}
+                    menu={() => {
+                      if (multi().length > 1 && multi().includes(branch.name)) return multiMenu(multi());
+                      // The menu is for this row alone: drop a stale multi-selection so it does not contradict it.
+                      if (multi().length) setMulti([]);
+                      return localMenu(branch);
+                    }}
                   />
                 );
               }}
@@ -1122,7 +1154,7 @@ export function Sidebar() {
                 )}
               </For>
             </Show>
-            <Show when={prs()?.kind === 'no-remote'}><EmptyRow text="No GitHub/GitLab/Bitbucket remote" /></Show>
+            <Show when={prs()?.kind === 'no-remote'}><EmptyRow text="No hosted remote" /></Show>
             <Show when={prs()?.kind === 'unauth'}>
               <div class="sidebar-footer-action">
                 <button class="sidebar-add-btn-text" onClick={() => openModal('settings', 'accounts')}>Connect account…</button>
@@ -1226,7 +1258,8 @@ export function Sidebar() {
               {(wt) => (
                 <TreeRow
                   class="sidebar-worktree-row"
-                  title={`${wt.path} — double-click or Enter to open in a new tab`}
+                  title={`${wt.is_detached ? '(detached)' : wt.branch.replace('refs/heads/', '')}${wt.is_locked ? ` (locked${wt.lock_reason ? `: ${wt.lock_reason}` : ''})` : ''} — ${wt.path}
+Double-click or Enter to open in a new tab`}
                   icon={Icon.worktree(13)}
                   name={wt.is_detached ? '(detached)' : wt.branch.replace('refs/heads/', '')}
                   mono
@@ -1246,7 +1279,7 @@ export function Sidebar() {
                       : { label: 'Lock…', onClick: () => { const id = repoId(); if (id) void lockWorktree(id, wt); } },
                     { label: 'Manage worktrees…', onClick: () => openModal('add-worktree') },
                     'sep',
-                    { label: wt.is_locked ? 'Remove… (unlock it first)' : 'Remove…', onClick: () => { const id = repoId(); if (id) requestRemoveWorktree(id, wt); }, danger: true, disabled: wt.is_locked },
+                    { label: 'Remove…', onClick: () => { const id = repoId(); if (id) requestRemoveWorktree(id, wt); }, danger: true, disabled: wt.is_locked, reason: 'Unlock it first' },
                   ]}
                 />
               )}
@@ -1280,6 +1313,7 @@ export function Sidebar() {
                     meta={
                       <>
                         <Show when={!sub.is_initialized}><span class="sidebar-badge warn">uninit</span></Show>
+                        <Show when={sub.pointer_staged}><span class="sidebar-badge">staged</span></Show>
                         <Show when={sub.has_changes}><span class="sidebar-badge">modified</span></Show>
                         <span class="sb-meta-mono">{sub.sha.slice(0, 7)}</span>
                       </>
@@ -1288,6 +1322,9 @@ export function Sidebar() {
                     menu={() => [
                       { label: sub.is_initialized ? 'Update' : 'Initialize & update', onClick: () => updateSubmodules(sub.path) },
                       { label: 'Open in new tab', onClick: () => openAsTab(fullPath()), disabled: !sub.is_initialized, reason: 'Not initialized: update it first' },
+                      { label: 'Commit pointer change', onClick: () => { const id = repoId(); if (id) void commitSubmodulePointers(id, sub.path); }, disabled: commitPointerBlocker(sub) !== null, reason: commitPointerBlocker(sub) ?? undefined },
+                      { label: 'Discard submodule changes…', onClick: () => { const id = repoId(); if (id) void discardSubmoduleChanges(id, sub); }, disabled: discardChangesBlocker(sub) !== null, reason: discardChangesBlocker(sub) ?? undefined, danger: true },
+                      'sep',
                       { label: 'Edit URL or branch…', onClick: () => requestEditSubmodule(sub) },
                       { label: 'Sync URLs from .gitmodules', onClick: syncSubmodules },
                       { label: 'Copy URL', onClick: () => copyText(sub.url) },
@@ -1349,6 +1386,7 @@ export function Sidebar() {
                       />
                     )}
                   </For>
+                  <Show when={lfs().patterns.length > 0 || lfs().missing.length > 0 || lfsNetworkBusy()}>
                   <div class="sidebar-lfs-actions" role="group" aria-label="Git LFS actions">
                     <For each={LFS_ACTIONS}>
                       {(a) => (
@@ -1367,6 +1405,7 @@ export function Sidebar() {
                       <button class="sidebar-lfs-btn" onClick={cancelLfs}>Cancel</button>
                     </Show>
                   </div>
+                  </Show>
                 </Show>
               </SidebarSection>
             )}

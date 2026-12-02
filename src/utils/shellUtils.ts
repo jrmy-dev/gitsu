@@ -33,6 +33,7 @@ const HOSTS: Record<string, HostedProvider> = {
   'ssh.github.com': 'github',
   'gitlab.com': 'gitlab',
   'bitbucket.org': 'bitbucket',
+  'ssh.bitbucket.org': 'bitbucket',
 };
 
 /**

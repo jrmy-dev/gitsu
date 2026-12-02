@@ -290,14 +290,14 @@ export default function MergeTool(props: {
         <div class="dv-notice">This file mixes CRLF and LF line endings: saving writes {eolOf(result()) === '\r\n' ? 'CRLF' : 'LF'} everywhere.</div>
       </Show>
       <div class="mt-panes" classList={{ 'with-base': showBase() }}>
-        <MergePane side="a" title={<><span class="mt-side-a">A</span> · {props.labels.a || 'ours'}</>} lines={result().a} segs={segsA()}
+        <MergePane side="a" title={<><span class="mt-side-a">A</span> · {props.labels.a || 'ours'}</>} lines={result().a} otherLines={result().b} segs={segsA()}
           regions={result().regions} resolutions={state().resolutions} current={current()}
           onToggleLine={(c, l) => dispatch({ type: 'toggleLine', index: c, side: 'a', line: l })} onScroll={syncScroll} ref={paneRef} />
         <Show when={showBase()}>
           <MergePane side="base" title={<>Base · common ancestor</>} lines={result().base} segs={segsBase()}
             regions={result().regions} resolutions={state().resolutions} current={current()} onScroll={syncScroll} ref={paneRef} />
         </Show>
-        <MergePane side="b" title={<><span class="mt-side-b">B</span> · {props.labels.b || 'theirs'}</>} lines={result().b} segs={segsB()}
+        <MergePane side="b" title={<><span class="mt-side-b">B</span> · {props.labels.b || 'theirs'}</>} lines={result().b} otherLines={result().a} segs={segsB()}
           regions={result().regions} resolutions={state().resolutions} current={current()}
           onToggleLine={(c, l) => dispatch({ type: 'toggleLine', index: c, side: 'b', line: l })} onScroll={syncScroll} ref={paneRef} />
       </div>

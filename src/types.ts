@@ -197,9 +197,13 @@ export interface RedoPlan {
 export interface UndoPlan {
   can_undo: boolean;
   action: string;
+  /** "head" (a HEAD reflog entry), "discard", "delete-branch" or "remove-remote". */
+  kind?: string;
   description: string;
   operation: string;
   target_sha: string | null;
+  /** The undo would overwrite local changes: it runs after stashing them. */
+  requires_stash?: boolean;
 }
 
 export interface GitProfile {
@@ -350,7 +354,7 @@ export interface RebasePreview {
   removed_commits: string[];
 }
 
-export type AIProviderKind = 'openrouter' | 'anthropic' | 'openai' | 'ollama';
+export type AIProviderKind = 'openrouter' | 'anthropic' | 'openai' | 'ollama' | 'gemini' | 'azure';
 
 export interface AISettingsInfo {
   provider: AIProviderKind;
@@ -358,6 +362,7 @@ export interface AISettingsInfo {
   base_url: string | null;
   template: string;
   has_key: boolean;
+  api_version?: string | null;
 }
 
 // ── Handoff DTOs — match data.jsx shapes for IPC return values ────────────────

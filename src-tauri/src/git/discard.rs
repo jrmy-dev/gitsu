@@ -43,6 +43,10 @@ pub fn discard_lines(repo_path: &str, path: &str, selection: &LineSelection, sid
 type Select<'a> = dyn Fn(usize, &git2::DiffLine<'_>) -> bool + 'a;
 
 fn discard_selected(repo_path: &str, path: &str, side: DiscardSide, select: &Select<'_>) -> GitResult<()> {
+    super::undo_ops::track_discard(repo_path, &[path.to_string()], || discard_selected_untracked(repo_path, path, side, select))
+}
+
+fn discard_selected_untracked(repo_path: &str, path: &str, side: DiscardSide, select: &Select<'_>) -> GitResult<()> {
     let repo = Repository::open(repo_path)?;
     let workdir = repo
         .workdir()

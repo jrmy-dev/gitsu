@@ -5,6 +5,7 @@ import { externalHref, renderMarkdown } from '../../utils/markdown';
 import { openExternal } from '../../utils/external';
 import { friendlyError, statusClass, statusLabel } from '../../utils/hosting';
 import { exactDate, formatDate } from '../../utils/dateFormat';
+import { hasSuggestion, splitSuggestions, type Suggestion } from '../../utils/suggestions';
 import type { StatusState } from '../../types';
 import '../../styles/fileviews.css';
 import '../../styles/hosting.css';
@@ -27,7 +28,7 @@ export function MarkdownBody(props: { source: string | null | undefined; empty?:
 }
 
 export function StatusDot(props: { state: StatusState | null | undefined; title?: string }): JSX.Element {
-  return <span class={`hx-status hx-status-${statusClass(props.state)}`} title={props.title ?? statusLabel(props.state)} aria-label={props.title ?? statusLabel(props.state)} />;
+  return <span class={`hx-status hx-status-${statusClass(props.state)}`} role="img" title={props.title ?? statusLabel(props.state)} aria-label={props.title ?? statusLabel(props.state)} />;
 }
 
 export function Chips(props: { items: string[]; kind?: string }): JSX.Element {
@@ -38,14 +39,19 @@ export function Chips(props: { items: string[]; kind?: string }): JSX.Element {
   );
 }
 
-export function CommentItem(props: { author: string; body: string; createdAt: number }): JSX.Element {
+/** `suggestion` renders a ```suggestion block of the comment (review threads only). */
+export function CommentItem(props: { author: string; body: string; createdAt: number; suggestion?: (s: Suggestion) => JSX.Element }): JSX.Element {
   return (
     <div class="hx-comment">
       <div class="hx-comment-head">
         <span class="hx-comment-author">{props.author || 'unknown'}</span>
         <Show when={props.createdAt}><span class="hx-dim" title={exactDate(props.createdAt)}>· {formatDate(props.createdAt)}</span></Show>
       </div>
-      <MarkdownBody source={props.body} empty="(empty)" />
+      <Show when={props.suggestion && hasSuggestion(props.body)} fallback={<MarkdownBody source={props.body} empty="(empty)" />}>
+        <For each={splitSuggestions(props.body)}>
+          {(part) => part.kind === 'text' ? <MarkdownBody source={part.text} /> : props.suggestion!(part.suggestion)}
+        </For>
+      </Show>
     </div>
   );
 }

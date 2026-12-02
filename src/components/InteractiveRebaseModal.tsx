@@ -478,7 +478,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                 </div>
                 <div>
                   <div style={{ 'font-size': '10px', color: 'var(--fg-4)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em', 'margin-bottom': '2px' }}>Squashed</div>
-                  <div style={{ 'font-size': '20px', 'font-weight': 700, color: 'var(--lane-4)', 'font-family': 'var(--font-mono)' }}>{Object.values(prev().squashed_into).reduce((n, arr) => n + arr.length, 0)}</div>
+                  <div style={{ 'font-size': '20px', 'font-weight': 700, color: Object.keys(prev().squashed_into).length > 0 ? 'var(--lane-4)' : 'var(--fg-3)', 'font-family': 'var(--font-mono)' }}>{Object.values(prev().squashed_into).reduce((n, arr) => n + arr.length, 0)}</div>
                 </div>
               </div>
               <Show when={prev().removed_commits.length > 0}>

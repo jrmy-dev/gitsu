@@ -25,6 +25,8 @@ interface ModalFrameProps {
   onSubmit?: () => void;
   /** While true, Escape / backdrop / × don't close the modal (an operation is running). */
   busy?: boolean;
+  /** Pins the frame near the top instead of centring it, for dialogs whose height changes with their content. */
+  anchorTop?: boolean;
   children: JSX.Element;
 }
 
@@ -68,7 +70,7 @@ export function ModalFrame(props: ModalFrameProps) {
   const w = modalWidth(props.width);
 
   return (
-    <div class="modal-backdrop" onClick={handleBackdropClick}>
+    <div class="modal-backdrop" classList={{ 'modal-backdrop-top': !!props.anchorTop }} onClick={handleBackdropClick}>
       <div
         ref={frameRef}
         class="modal-frame gitsu-fadein"

@@ -1,5 +1,6 @@
 // Launchpad data: items of every connected account, the repositories the user works on
 // (open tabs and workspaces), and the local pin / snooze state.
+import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { openRepos } from '../stores/repoStore';
 import { ensureProviderHosts, findHostedRemote } from '../stores/hostingStore';
@@ -84,4 +85,26 @@ export function loadLaunchState(): LaunchState {
 
 export function saveLaunchState(state: LaunchState): void {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch { /* storage unavailable: pins last for the session */ }
+}
+
+// Shared by the Launchpad dialog and the status bar chip.
+export const [launchState, setLaunchState] = createSignal<LaunchState>(loadLaunchState());
+export const [launchItems, setLaunchItems] = createSignal<AccountItem[] | null>(null);
+
+export function updateLaunchState(fn: (s: LaunchState) => LaunchState): void {
+  const next = fn(launchState());
+  setLaunchState(next);
+  saveLaunchState(next);
+}
+
+const SUMMARY_REFRESH_MS = 10 * 60_000;
+let summaryStarted = false;
+
+/** Loads the items once shortly after startup, then every ten minutes (status bar summary). */
+export function startLaunchSummary(): void {
+  if (summaryStarted) return;
+  summaryStarted = true;
+  const refresh = () => { loadLaunchpad().then(d => setLaunchItems(d.items)).catch(() => {}); };
+  setTimeout(refresh, 4000);
+  setInterval(refresh, SUMMARY_REFRESH_MS);
 }

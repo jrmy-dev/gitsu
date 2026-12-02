@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createMemo, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { setupDialogFocus } from '../utils/a11y';
 import { invoke } from '@tauri-apps/api/core';
 import { prDraft, setPrDraft, setPrPanelOpen, openModal } from '../stores/appStore';
@@ -15,6 +15,11 @@ import { openPullRequest } from '../hosting/pullRequests';
 import { openIssues } from '../hosting/issues';
 import { PullRequestCreateForm } from './hosting/PullRequestCreateForm';
 import { ErrorNotice, StateNotice } from './hosting/shared';
+import { promptText } from './ConfirmDialog';
+import { showToast } from './Toast';
+import {
+  MAX_FILTERS, filtersFull, loadSavedFilters, matchingFilter, removeFilter, storeSavedFilters, upsertFilter, type SavedPrFilter,
+} from '../utils/savedPrFilters';
 
 interface PRPanelProps { repoId: string | null }
 
@@ -66,6 +71,26 @@ export function PRPanel(props: PRPanelProps) {
   const [stateFilter, setStateFilter] = createSignal<PrStateFilter>('open');
   const [scope, setScope] = createSignal<PrScope>('all');
   const [query, setQuery] = createSignal('');
+  const [saved, setSaved] = createSignal<SavedPrFilter[]>(loadSavedFilters());
+  const commitSaved = (next: SavedPrFilter[]) => { setSaved(next); storeSavedFilters(next); };
+  const currentSaved = createMemo(() => matchingFilter(saved(), { state: stateFilter(), scope: scope(), query: query() }));
+  const applyFilter = (name: string) => {
+    const f = saved().find(x => x.name === name);
+    if (!f) return;
+    setStateFilter(f.state);
+    setScope(f.scope);
+    setQuery(f.query);
+  };
+  async function saveCurrent() {
+    const name = (await promptText({
+      title: 'Save filter', message: 'The current state, scope and search text are saved under this name.', label: 'Filter name',
+      placeholder: 'Needs my review', confirmLabel: 'Save filter',
+      validate: v => (v.trim().length > 60 ? 'Use at most 60 characters' : null),
+    }))?.trim();
+    if (!name) return;
+    if (filtersFull(saved(), name)) { showToast(`At most ${MAX_FILTERS} saved filters`, 'warn', 'Delete one to save another.'); return; }
+    commitSaved(upsertFilter(saved(), { name, state: stateFilter(), scope: scope(), query: query() }));
+  }
   const [result, { refetch }] = createResource(
     () => (props.repoId ? { repoId: props.repoId, state: stateFilter() } : undefined),
     ({ repoId, state }) => loadPullRequests(repoId, state),
@@ -102,7 +127,7 @@ export function PRPanel(props: PRPanelProps) {
           <span class="pr-header-icon" aria-hidden="true">{Icon.pullRequest(14)}</span>
           <span class="pr-header-title">
             Pull requests
-            <Show when={remote()}>{(r) => <span class="pr-header-repo">{r().owner}/{r().name}</span>}</Show>
+            <span class="pr-header-repo">{remote() ? `${remote()!.owner}/${remote()!.name}` : ' '}</span>
           </span>
           <Show when={result()?.kind === 'ok' && !creating()}>
             <button class="btn-secondary pr-header-btn" onClick={() => setCreating(true)}>New</button>
@@ -133,6 +158,17 @@ export function PRPanel(props: PRPanelProps) {
                 </For>
               </div>
             </div>
+            <div class="hx-filters pr-saved-filters">
+              <select class="form-input" value={currentSaved()?.name ?? ''} aria-label="Saved filters"
+                onChange={e => { const v = e.currentTarget.value; if (v) applyFilter(v); }}>
+                <option value="">{saved().length ? 'Saved filters…' : 'No saved filters'}</option>
+                <For each={saved()}>{(f) => <option value={f.name}>{f.name}</option>}</For>
+              </select>
+              <button class="btn-secondary pr-header-btn" disabled={!!currentSaved()} title={currentSaved() ? `Already saved as “${currentSaved()!.name}”` : 'Save the current filters under a name'} onClick={() => void saveCurrent()}>Save filter…</button>
+              <Show when={currentSaved()}>
+                {(f) => <button class="btn-secondary pr-header-btn" onClick={() => commitSaved(removeFilter(saved(), f().name))} title={`Delete the saved filter “${f().name}”`}>Delete filter</button>}
+              </Show>
+            </div>
           </Show>
           <Show when={creating() && remote()}>
             {(r) => (
@@ -159,7 +195,7 @@ export function PRPanel(props: PRPanelProps) {
                   onClick={() => openPr(pr.number)}
                   onKeyDown={e => { if (e.key === 'Enter') openPr(pr.number); }}
                 >
-                  <span class={`pr-state-dot pr-state-${pr.state.toLowerCase()}`} />
+                  <span class={`pr-state-dot pr-state-${pr.state.toLowerCase()}`} role="img" title={pr.state} aria-label={pr.state} />
                   <div class="pr-row-body">
                     <div class="pr-row-meta">
                       <code class="pr-num">#{pr.number}</code>

@@ -47,6 +47,8 @@ pub struct InitDefaults {
     pub default_branch: String,
     pub author: String,
     pub year: i32,
+    /// `git lfs version`; None when git-lfs is not installed.
+    pub lfs_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -64,6 +66,9 @@ pub struct InitOptions {
     pub description: Option<String>,
     #[serde(default)]
     pub initial_commit: bool,
+    /// Run `git lfs install --local` in the new repository.
+    #[serde(default)]
+    pub lfs: bool,
 }
 
 fn normalize_newlines(s: &str) -> String {
@@ -87,6 +92,7 @@ pub fn defaults(setting_branch: &str, setting_author: &str) -> InitDefaults {
         default_branch,
         author,
         year: chrono::Datelike::year(&chrono::Local::now()),
+        lfs_version: super::lfs::lfs_version(),
     }
 }
 
@@ -191,6 +197,9 @@ pub fn init_repository(opts: &InitOptions, sign: bool) -> Result<String, String>
         return Err(format!("Destination already exists and is not empty: {}", dest.display()));
     }
 
+    if opts.lfs && super::lfs::lfs_version().is_none() {
+        return Err("Git LFS is not installed: install git-lfs or untick \"Set up Git LFS\"".into());
+    }
     let mut files: Vec<(&str, String)> = Vec::new();
     if !opts.gitignore.is_empty() {
         files.push((".gitignore", gitignore_content(&opts.gitignore)?));
@@ -207,6 +216,9 @@ pub fn init_repository(opts: &InitOptions, sign: bool) -> Result<String, String>
         let mut init = RepositoryInitOptions::new();
         init.initial_head(branch).mkdir(true).no_reinit(true);
         let repo = Repository::init_opts(&dest, &init).map_err(crate::error::user_error)?;
+        if opts.lfs {
+            super::lfs::install(&dest.to_string_lossy()).map_err(|e| format!("Git LFS setup failed: {}", e))?;
+        }
         write_files(&dest, &files)?;
         if opts.initial_commit && !files.is_empty() {
             let names: Vec<&str> = files.iter().map(|(n, _)| *n).collect();
@@ -244,6 +256,7 @@ mod tests {
             readme: true,
             description: Some("Analytical engine".into()),
             initial_commit: true,
+            lfs: false,
         }
     }
 
@@ -264,6 +277,25 @@ mod tests {
         let readme = std::fs::read_to_string(Path::new(&path).join("README.md")).unwrap();
         assert_eq!(readme, "# engine\n\nAnalytical engine\n");
         assert!(repo.head().is_err(), "no commit was requested");
+    }
+
+    #[test]
+    fn lfs_option_installs_the_filters_or_refuses_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut o = opts(dir.path(), "lfs");
+        o.initial_commit = false;
+        o.lfs = true;
+        match super::super::lfs::lfs_version() {
+            None => {
+                assert!(init_repository(&o, false).unwrap_err().contains("not installed"));
+                assert!(!dir.path().join("lfs").exists());
+            }
+            Some(_) => {
+                let path = init_repository(&o, false).unwrap();
+                let cfg = Repository::open(&path).unwrap().config().unwrap();
+                assert_eq!(cfg.get_string("filter.lfs.required").ok().as_deref(), Some("true"));
+            }
+        }
     }
 
     #[test]

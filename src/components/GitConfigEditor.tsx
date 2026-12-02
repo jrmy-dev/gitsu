@@ -6,6 +6,8 @@ import { busyOp, isRepoBusy } from '../gitActions';
 import { cancelMaintenance, runMaintenance } from '../repoMaintenance';
 import { showToast } from './Toast';
 import { errorMessage } from '../utils/errorHandler';
+import { settled } from '../utils/resource';
+import { LoadError } from './LoadError';
 import { CONFIG_FIELDS, configValueError, scopeLabel, type ConfigField, type ConfigScope, type ConfigValue } from '../utils/gitConfig';
 import '../styles/lifecycle.css';
 
@@ -128,8 +130,8 @@ export function GitConfigEditor(): JSX.Element {
   return (
     <div class="settings-section modal-form" style="padding-top:8px">
       <ConfigScopeSwitch scope={scope()} onChange={setScope} />
-      <Show when={!values.error} fallback={<div class="repo-picker-error" role="alert"><span>{errorMessage(values.error, 'Could not read the Git config')}</span></div>}>
-        <For each={CONFIG_FIELDS}>{(f) => <ConfigRow field={f} scope={scope()} values={values()} onSaved={() => void refetch()} />}</For>
+      <Show when={!values.error} fallback={<LoadError error={values.error} fallback="Could not read the Git config" onRetry={() => void refetch()} />}>
+        <For each={CONFIG_FIELDS}>{(f) => <ConfigRow field={f} scope={scope()} values={settled(values)} onSaved={() => void refetch()} />}</For>
       </Show>
 
       <Show when={activeRepoId()}>

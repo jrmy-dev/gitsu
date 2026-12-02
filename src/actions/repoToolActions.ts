@@ -6,7 +6,7 @@ import { activeRepoId, bisect, getActiveRepo, selectedCommitSha } from '../store
 import { isRepoBusy, runRepoAction } from '../gitActions';
 import { asCommitSha } from '../components/graph/graphStore';
 import { createWorktreeFrom, repairWorktrees } from '../repoTools/worktrees';
-import { openSubmoduleSettings, requestAddSubmodule } from '../repoTools/submodules';
+import { commitSubmodulePointers, confirmUpdateSubmodules, openSubmoduleSettings, requestAddSubmodule } from '../repoTools/submodules';
 import {
   abortFlow, continueFlow, gitflowStatus, requestGitflowFinish, requestGitflowInit, requestGitflowStart,
 } from '../repoTools/gitflow';
@@ -38,7 +38,12 @@ export const REPO_TOOL_ACTIONS: AppAction[] = [
   // Submodules
   { id: 'submodule.add', title: 'Add submodule…', category: 'Repository', keywords: ['submodule', 'gitmodules'], ...R, enabled: ready, run: requestAddSubmodule },
   { id: 'submodule.updateAll', title: 'Update all submodules', category: 'Repository', keywords: ['submodule', 'init', 'recursive'], ...R, enabled: ready,
-    run: withRepo(id => runRepoAction(id, () => invoke('cmd_update_submodules', { repoId: id, path: null, recursive: true, init: true }), 'Submodules updated', 'Submodule update failed')) },
+    run: withRepo(async id => {
+      if (!(await confirmUpdateSubmodules(id, null))) return;
+      await runRepoAction(id, () => invoke('cmd_update_submodules', { repoId: id, path: null, recursive: true, init: true }), 'Submodules updated', 'Submodule update failed');
+    }) },
+  { id: 'submodule.commitPointers', title: 'Commit submodule pointer changes', category: 'Repository', keywords: ['submodule', 'gitlink', 'pointer', 'stage', 'bump'], ...R, enabled: ready,
+    run: withRepo(id => commitSubmodulePointers(id)) },
   { id: 'submodule.settings', title: 'Submodule settings…', category: 'Repository', keywords: ['submodule', 'auto update', 'fetch recursive'], ...R, enabled: ready, run: openSubmoduleSettings },
 
   // Sparse checkout

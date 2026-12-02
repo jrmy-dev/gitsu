@@ -8,6 +8,7 @@ pub mod repo;
 pub mod repo_settings;
 pub mod notifications;
 pub mod signing;
+pub mod support;
 pub mod updates;
 pub mod repo_tools;
 
@@ -301,6 +302,7 @@ pub async fn cmd_sync_submodules(
 pub use agents::*;
 pub use hosting::*;
 pub use library::*;
+pub use support::*;
 pub use ai::*;
 pub use lifecycle::*;
 pub use refs::*;
@@ -341,6 +343,8 @@ pub struct AISettingsInfo {
     pub base_url: Option<String>,
     pub template: String,
     pub has_key: bool,
+    #[serde(default)]
+    pub api_version: Option<String>,
 }
 
 const DEFAULT_MAX_COMMITS: usize = 10_000;
@@ -452,12 +456,21 @@ pub async fn cmd_discard_changes(
     repo_id: String,
     path: String,
     include_staged: Option<bool>,
-) -> Result<(), String> {
+) -> Result<crate::git::undo_ops::UndoCoverage, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking_write(write_lock(&repo_path), move || {
-        lfs_sync(&repo_path, GitEngine::discard_changes(&repo_path, &path, include_staged.unwrap_or(false)).map_err(user_error))
+        lfs_sync(&repo_path, GitEngine::discard_changes(&repo_path, &path, include_staged.unwrap_or(false)).map_err(user_error))?;
+        Ok(crate::git::undo_ops::take_coverage(&repo_path))
     })
     .await
+}
+
+/// The paths of a planned discard that Undo will not bring back (with the reason): the discard
+/// dialogs say "This cannot be undone" for them.
+#[tauri::command]
+pub async fn cmd_discard_coverage(state: tauri::State<'_, crate::AppState>, repo_id: String, paths: Vec<String>) -> Result<Vec<String>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || Ok(crate::git::undo_ops::discard_coverage(&repo_path, &paths))).await
 }
 
 /// Stages several files (a folder of the tree view) in one index write.
@@ -479,10 +492,11 @@ pub async fn cmd_discard_files(
     repo_id: String,
     paths: Vec<String>,
     include_staged: Option<bool>,
-) -> Result<(), String> {
+) -> Result<crate::git::undo_ops::UndoCoverage, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking_write(write_lock(&repo_path), move || {
-        lfs_sync(&repo_path, GitEngine::discard_files(&repo_path, &paths, include_staged.unwrap_or(false)).map_err(user_error))
+        lfs_sync(&repo_path, GitEngine::discard_files(&repo_path, &paths, include_staged.unwrap_or(false)).map_err(user_error))?;
+        Ok(crate::git::undo_ops::take_coverage(&repo_path))
     })
     .await
 }
@@ -775,7 +789,7 @@ pub async fn cmd_merge(state: tauri::State<'_, crate::AppState>, repo_id: String
 #[tauri::command]
 pub async fn cmd_rebase(state: tauri::State<'_, crate::AppState>, repo_id: String, onto_branch: String) -> Result<RebaseResult, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::rebase(&repo_path, &onto_branch).map_err(user_error))).await
+    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::rebase_with(&repo_path, &onto_branch, skip_hooks_by_default(&repo_path)).map_err(user_error))).await
 }
 
 #[tauri::command]
@@ -911,9 +925,12 @@ pub async fn cmd_redo(state: tauri::State<'_, crate::AppState>, repo_id: String)
 }
 
 #[tauri::command]
-pub async fn cmd_undo_last_operation(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<(), String> {
+pub async fn cmd_undo_last_operation(state: tauri::State<'_, crate::AppState>, repo_id: String, stash_first: Option<bool>) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || lfs_sync(&repo_path, GitEngine::undo_last_operation(&repo_path).map_err(user_error))).await
+    blocking_write(write_lock(&repo_path), move || {
+        lfs_sync(&repo_path, GitEngine::undo_last_operation_with(&repo_path, stash_first.unwrap_or(false)).map_err(user_error))
+    })
+    .await
 }
 
 // ── Pilier 3 — Conflicts ──────────────────────────────────
@@ -937,6 +954,17 @@ pub async fn cmd_predict_conflicts(
             .map_err(user_error)
     })
     .await
+}
+
+/// Refs kept by the graph's "smart branch visibility": current branch, upstream and targets.
+#[tauri::command]
+pub async fn cmd_smart_branch_refs(
+    state: tauri::State<'_, crate::AppState>,
+    repo_id: String,
+    targets: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || crate::git::conflict_prediction::smart_visible_refs(&repo_path, &targets).map_err(user_error)).await
 }
 
 /// Predictions for the current branch against its upstream and the configured targets (none:
@@ -1069,7 +1097,7 @@ async fn fetch_user(api: &Api) -> Result<ProviderUser, String> {
 /// Verifies the token, then stores it. With `host` (an `https://` server address), connects a
 /// GitHub Enterprise Server or GitLab self-managed instance and remembers that host.
 #[tauri::command]
-pub async fn cmd_set_provider_token(provider: String, token: String, host: Option<String>) -> Result<ProviderUser, String> {
+pub async fn cmd_set_provider_token(provider: String, token: String, host: Option<String>, email: Option<String>) -> Result<ProviderUser, String> {
     let p = <ProviderType as std::str::FromStr>::from_str(&provider)?;
     let host = match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
         None => None,
@@ -1077,8 +1105,20 @@ pub async fn cmd_set_provider_token(provider: String, token: String, host: Optio
         Some(h) => Some(hosts::normalize_host_url(h)?),
     };
     let account = Account { provider: p.clone(), host: host.clone() };
-    let token = token.trim().to_string();
-    let user = fetch_user(&Api::new(account.clone(), token.clone())).await?;
+    let mut token = token.trim().to_string();
+    let user = if p == ProviderType::Bitbucket {
+        token = providers::bitbucket_secret(email.as_deref(), &token);
+        match providers::bitbucket::verify(&token).await? {
+            providers::bitbucket::Verified::User(u) => u,
+            // A repository or workspace access token cannot read the profile: the refusal is not a bad token.
+            providers::bitbucket::Verified::NoProfilePermission if providers::split_bitbucket_secret(&token).0.is_none() => providers::bitbucket::access_token_user(),
+            providers::bitbucket::Verified::NoProfilePermission => {
+                return Err("Bitbucket accepted the API token but it cannot read your profile: tick read:user:bitbucket (and the repository, pull request and issue scopes listed below), then connect again.".into());
+            }
+        }
+    } else {
+        fetch_user(&Api::new(account.clone(), token.clone())).await?
+    };
     providers::store_token_for(&account.keyring_service(), &token)?;
     if let Some(h) = host {
         hosts::add_host(HostConfig { provider: p, host: h })?;
@@ -1091,6 +1131,13 @@ pub async fn cmd_get_provider_user(provider: String, host: Option<String>) -> Re
     let account = Account::resolve(&provider, host.as_deref())?;
     match account.token()? {
         None => Ok(None),
+        Some(token) if account.provider == ProviderType::Bitbucket => Ok(Some(match providers::bitbucket::verify(&token).await? {
+            providers::bitbucket::Verified::User(u) => u,
+            providers::bitbucket::Verified::NoProfilePermission if providers::split_bitbucket_secret(&token).0.is_none() => providers::bitbucket::access_token_user(),
+            providers::bitbucket::Verified::NoProfilePermission => {
+                return Err("Bitbucket accepted the API token but it cannot read your profile: create a new token with read:user:bitbucket and connect again.".into());
+            }
+        })),
         Some(token) => Ok(Some(fetch_user(&Api::new(account, token)).await?)),
     }
 }
@@ -1112,14 +1159,42 @@ pub async fn cmd_provider_logout(provider: String, host: Option<String>) -> Resu
     Ok(())
 }
 
+/// Settings > SSH & authentication > "Forget saved credentials": rejects the HTTPS logins Gitsu
+/// stored in the credential helper and removes the provider tokens from the keychain.
+#[tauri::command]
+pub async fn cmd_forget_credentials() -> Result<crate::git::credentials::ForgetReport, String> {
+    blocking(|| Ok(crate::git::credentials::forget_all())).await
+}
+
+/// How many logins `cmd_forget_credentials` would drop: hosts Gitsu stored, and connected accounts.
+#[tauri::command]
+pub async fn cmd_count_saved_credentials() -> Result<(usize, usize), String> {
+    blocking(|| {
+        let hosts = crate::git::credentials::list().len();
+        let mut accounts = 0;
+        let mut services: Vec<String> = ["gitsu-github", "gitsu-gitlab", "gitsu-bitbucket"].iter().map(|s| s.to_string()).collect();
+        services.extend(hosts::load_hosts().iter().map(|h| hosts::keyring_service(&h.provider, Some(&h.host))));
+        for s in services {
+            if matches!(providers::get_token_for(&s), Ok(Some(_))) {
+                accounts += 1;
+            }
+        }
+        Ok((hosts, accounts))
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn cmd_list_provider_hosts() -> Result<Vec<HostConfig>, String> {
     blocking(|| Ok(hosts::load_hosts())).await
 }
 
 #[tauri::command]
-pub async fn cmd_get_provider_settings_url(provider: String, host: Option<String>) -> Result<String, String> {
+pub async fn cmd_get_provider_settings_url(provider: String, host: Option<String>, kind: Option<String>) -> Result<String, String> {
     let p = <ProviderType as std::str::FromStr>::from_str(&provider)?;
+    if p == ProviderType::Bitbucket && kind.as_deref() == Some("access_token") {
+        return Ok(providers::BITBUCKET_ACCESS_TOKEN_PAGE.to_string());
+    }
     match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
         Some(h) if p != ProviderType::Bitbucket => Ok(hosts::token_page(&p, &hosts::normalize_host_url(h)?)),
         _ => Ok(p.settings_page_url().to_string()),
@@ -1211,14 +1286,19 @@ pub async fn cmd_save_ai_settings(
     api_key: Option<String>,
     base_url: Option<String>,
     template: String,
+    api_version: Option<String>,
 ) -> Result<(), String> {
     let p = AIProvider::from_str(&provider)?;
+    if p.endpoint_required() && base_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        return Err(format!("Enter the {} resource endpoint", p.display_name()));
+    }
     if let Some(key) = api_key {
         if !key.is_empty() {
             store_key(&p, &key)?;
         }
     }
-    let cfg = AIConfigFile { provider: p, model, base_url, template };
+    let api_version = api_version.filter(|v| !v.trim().is_empty());
+    let cfg = AIConfigFile { provider: p, model, base_url, template, api_version };
     save_config(&cfg).map_err(user_error)
 }
 
@@ -1229,6 +1309,7 @@ pub async fn cmd_get_ai_settings() -> Result<AISettingsInfo, String> {
         model: crate::ai::config::DEFAULT_MODEL.to_string(),
         base_url: None,
         template: "conventional".to_string(),
+        api_version: None,
     });
     let has_key = !cfg.provider.requires_key() || get_key(&cfg.provider).ok().flatten().is_some();
     Ok(AISettingsInfo {
@@ -1237,6 +1318,7 @@ pub async fn cmd_get_ai_settings() -> Result<AISettingsInfo, String> {
         base_url: cfg.base_url,
         template: cfg.template,
         has_key,
+        api_version: cfg.api_version,
     })
 }
 
@@ -1424,12 +1506,15 @@ pub async fn cmd_commits_between(
 ) -> Result<Vec<CommitInfo>, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking(move || {
-        let mut commits = GitEngine::walk_commits_range(&repo_path, &base, &head).map_err(user_error)?;
-        if oldest_first.unwrap_or(false) {
-            commits.reverse();
-        }
-        commits.truncate(limit.unwrap_or(500));
-        Ok(commits)
+        let limit = limit.unwrap_or(500);
+        // Oldest-first needs the whole range to know which commits are the oldest.
+        let oldest_first = oldest_first.unwrap_or(false);
+        let commits = if oldest_first {
+            GitEngine::walk_commits_range_oldest_first(&repo_path, &base, &head, limit)
+        } else {
+            GitEngine::walk_commits_range_limited(&repo_path, &base, &head, Some(limit))
+        };
+        commits.map_err(user_error)
     })
     .await
 }
@@ -1569,6 +1654,7 @@ pub async fn cmd_test_ai_connection(
     model: String,
     base_url: Option<String>,
     api_key: Option<String>,
+    api_version: Option<String>,
 ) -> Result<String, String> {
     let p = AIProvider::from_str(&provider)?;
     let saved = load_config();
@@ -1584,6 +1670,7 @@ pub async fn cmd_test_ai_connection(
         model: model.clone(),
         base_url,
         template: "conventional".to_string(),
+        api_version: api_version.filter(|v| !v.trim().is_empty()),
     };
     let client = AIClient::new(&cfg, api_key);
     client.ping().await?;

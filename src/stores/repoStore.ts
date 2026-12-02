@@ -1,10 +1,11 @@
-import { createSignal } from 'solid-js';
+import { createEffect, createSignal, onCleanup, untrack } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { errorMessage } from '../utils/errorHandler';
 import { dedupeByPath, pathKey } from '../utils/shellUtils';
 import type { AuthorInfo } from '../types';
 import { confirm } from '../components/ConfirmDialog';
+import { maximizedState, parseHiddenSections, toggleHiddenSection, type SidebarSectionKey } from '../utils/sidebarSections';
 
 export interface ManagedRepo {
   id:               string;
@@ -76,6 +77,7 @@ export interface SidebarSections {
 
 const RECENT_KEY   = 'gitsu_recent_repos';
 const SECTIONS_KEY = 'gitsu_sidebar_sections';
+const HIDDEN_SECTIONS_KEY = 'gitsu_sidebar_hidden_sections';
 const MAX_RECENT   = 10;
 
 export const [openRepos,         setOpenRepos]         = createSignal<ManagedRepo[]>([]);
@@ -98,6 +100,21 @@ export const [commitDraft,       setCommitDraft]       = createSignal<CommitDraf
 export const [bisect,            setBisect]            = createSignal<BisectState>({
   active: false, good: '', bad: '', current: '', total: 0, remaining: 0,
 });
+
+/** Id of the repository whose history failed to load, so other panels can say why they are inert. */
+export const [unreadableRepoId, setUnreadableRepoId] = createSignal<string | null>(null);
+
+/** Publishes `failed` as the unreadable state of `repoId` while the calling component lives. */
+export function trackUnreadableRepo(repoId: () => string | null, failed: () => boolean): void {
+  createEffect(() => {
+    const id = repoId();
+    setUnreadableRepoId(id && failed() ? id : null);
+  });
+  onCleanup(() => {
+    // Another graph may have taken over the signal for a different repository.
+    if (unreadableRepoId() === untrack(repoId)) setUnreadableRepoId(null);
+  });
+}
 
 // Bumped after any operation that mutates the repo (commit, checkout, stash...)
 // or when the window regains focus — every view that shows repo data tracks it.
@@ -148,10 +165,49 @@ export const getActiveRepo = (): ManagedRepo | null => {
   return openRepos().find(r => r.id === id) ?? null;
 };
 
+function saveSections(next: SidebarSections) {
+  try { localStorage.setItem(SECTIONS_KEY, JSON.stringify(next)); } catch {}
+}
+
 export function toggleSidebarSection(key: keyof SidebarSections) {
+  const maximized = maximizedSection();
   const next = { ...sidebarSections(), [key]: !sidebarSections()[key] };
   setSidebarSections(next);
-  try { localStorage.setItem(SECTIONS_KEY, JSON.stringify(next)); } catch {}
+  if (maximized === null) {
+    saveSections(next);
+  } else if (key !== maximized) {
+    // Another section was opened by hand: the maximize is over and this layout is the user's.
+    sectionsBeforeMaximize = null;
+    setMaximizedSection(null);
+    saveSections(next);
+  }
+  // The maximized header itself is clicked twice by a double-click: nothing to keep, nothing saved.
+}
+
+export const [hiddenSections, setHiddenSections] = createSignal<SidebarSectionKey[]>([]);
+/** The section shown alone after a double-click on its header; null when none. Not persisted. */
+export const [maximizedSection, setMaximizedSection] = createSignal<SidebarSectionKey | null>(null);
+// A double-click is two clicks first: those toggle the section twice, so the saved layout stays valid.
+let sectionsBeforeMaximize: SidebarSections | null = null;
+
+export function toggleSectionVisibility(key: SidebarSectionKey) {
+  const next = toggleHiddenSection(hiddenSections(), key);
+  setHiddenSections(next);
+  try { localStorage.setItem(HIDDEN_SECTIONS_KEY, JSON.stringify(next)); } catch {}
+}
+
+/** Double-click on a section header: that section alone is open; again, the previous layout is back. */
+export function toggleMaximizeSection(key: SidebarSectionKey) {
+  if (maximizedSection() === key && sectionsBeforeMaximize) {
+    setSidebarSections(sectionsBeforeMaximize);
+    saveSections(sectionsBeforeMaximize);
+    sectionsBeforeMaximize = null;
+    setMaximizedSection(null);
+    return;
+  }
+  sectionsBeforeMaximize ??= sidebarSections();
+  setSidebarSections(maximizedState(sidebarSections(), key) as SidebarSections);
+  setMaximizedSection(key);
 }
 
 export function loadRecentRepos(): Array<{ path: string; name: string }> {
@@ -191,6 +247,7 @@ export async function initRepos(): Promise<void> {
     const saved = JSON.parse(localStorage.getItem(SECTIONS_KEY) ?? '{}');
     setSidebarSections(prev => ({ ...prev, ...saved }));
   } catch {}
+  try { setHiddenSections(parseHiddenSections(JSON.parse(localStorage.getItem(HIDDEN_SECTIONS_KEY) ?? '[]'))); } catch {}
 
   // Restored tabs start unchecked (no branch, no common git dir for worktree grouping); the
   // backend checks them in the background and emits each result. Listen before listing so
@@ -241,8 +298,9 @@ async function trustAndRetry(path: string, message: string): Promise<ManagedRepo
   const ok = await confirm({
     title: 'Trust this repository?',
     message: `${wsl ? 'This repository is inside a WSL distribution and belongs to its Linux user' : 'This folder belongs to another user'}, so Git refuses to open it until you trust it. Trusting adds it to safe.directory in your global Git config (for this folder only). Only trust repositories whose content you trust: their configuration can run commands.`,
-    detail: `${path}\n${message}`,
+    detail: path,
     confirmLabel: 'Trust and open',
+    warn: true,
   });
   if (!ok) return null;
   await invoke('cmd_trust_repo_path', { path });

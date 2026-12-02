@@ -13,6 +13,7 @@ import { notifyRepoChanged, openRepos } from './repoStore';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { droppedPathsText, nextSessionTitle, type ShellKind } from '../utils/terminalText';
 import { emptyLine, feedLine, type TypedLine } from '../utils/gitComplete';
+import { closeAllPlan, cycleId, moveId, nthId, reorderIds } from '../utils/terminalTabs';
 
 export interface TermSessionInfo {
   id: string;
@@ -121,7 +122,7 @@ function themeFromTokens(): ITheme {
   return {
     background: bg,
     foreground: fg,
-    cursor: light ? fg : tok('--accent', fg),
+    cursor: fg,
     cursorAccent: bg,
     selectionBackground: light ? 'rgba(0,0,0,0.18)' : 'rgba(255,255,255,0.18)',
     black: light ? '#1a1714' : tok('--bg-2', '#231f1a'),
@@ -314,6 +315,60 @@ export async function closeSession(id: string): Promise<void> {
   rt.alive = false;
   rt.host.remove();
   rt.term.dispose();
+}
+
+/** Applies a new tab order of `repoId` (the sessions of other repositories keep their places). */
+function applyOrder(repoId: string, order: string[]): void {
+  setSessions(list => {
+    const byId = new Map(list.map(s => [s.id, s]));
+    const queue = order.map(id => byId.get(id)).filter((s): s is TermSessionInfo => !!s);
+    return list.map(s => (s.repoId === repoId ? queue.shift() ?? s : s));
+  });
+}
+
+const orderOf = (repoId: string) => sessionsOf(repoId).map(s => s.id);
+
+/** Moves the tab `id` next to `targetId` (drag and drop). */
+export function reorderSession(id: string, targetId: string, after: boolean): void {
+  const info = sessions().find(s => s.id === id);
+  if (info) applyOrder(info.repoId, reorderIds(orderOf(info.repoId), id, targetId, after));
+}
+
+/** Moves the tab `id` one place left or right (keyboard and menu alternative to dragging). */
+export function moveSession(id: string, delta: -1 | 1): void {
+  const info = sessions().find(s => s.id === id);
+  if (info) applyOrder(info.repoId, moveId(orderOf(info.repoId), id, delta));
+}
+
+export function canMoveSession(id: string, delta: -1 | 1): boolean {
+  const info = sessions().find(s => s.id === id);
+  if (!info) return false;
+  const order = orderOf(info.repoId);
+  const j = order.indexOf(id) + delta;
+  return j >= 0 && j < order.length;
+}
+
+/** Activates the next / previous tab of `repoId`, wrapping around. */
+export function cycleSession(repoId: string, delta: -1 | 1): void {
+  const next = cycleId(orderOf(repoId), activeSessionOf(repoId)?.id ?? null, delta);
+  if (next) setActiveSession(repoId, next);
+}
+
+/** Activates tab `n` (1-based, 9 = last); false when there is none. */
+export function gotoSession(repoId: string, n: number): boolean {
+  const id = nthId(orderOf(repoId), n);
+  if (id) setActiveSession(repoId, id);
+  return !!id;
+}
+
+/** What "close all" would close in `repoId` right now, and whether it needs a confirmation. */
+export function closeAllOf(repoId: string | null) {
+  return closeAllPlan(sessionsOf(repoId));
+}
+
+/** Closes exactly the sessions `ids` (a session opened after the confirmation stays). */
+export async function closeSessions(ids: readonly string[]): Promise<void> {
+  await Promise.all(ids.map(id => closeSession(id)));
 }
 
 export function renameSession(id: string, title: string): void {

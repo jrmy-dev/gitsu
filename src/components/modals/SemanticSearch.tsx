@@ -68,6 +68,7 @@ export function SemanticSearch() {
       title="Search history"
       subtitle="Ranks the last 300 commit messages by matching keywords"
       width={640}
+      anchorTop
       onSubmit={() => void doSearch()}
     >
       <div class="search-modal">

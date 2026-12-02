@@ -10,12 +10,13 @@ import { errorMessage } from '../../utils/errorHandler';
 import { confirm } from '../ConfirmDialog';
 import { showToast } from '../Toast';
 import {
-  PROVIDER_LABEL, applyTemplate, defaultBaseBranch, prNoun, repoTarget, templateLabel, toggleIn,
+  PROVIDER_LABEL, applyTemplate, defaultBaseBranch, isBranchPushed, prBranchChoices, prNoun, repoTarget, templateLabel, toggleIn,
   type PrTemplate, type RepoMetadata, type UserRef,
 } from '../../utils/hosting';
 import '../../styles/hosting.css';
 import { invalidateBranchPrs } from '../../stores/branchPrStore';
 import { ensureAiConsent } from '../../actions/aiActions';
+import { stackCandidates, stackParentFor, stackedOnHint } from '../../utils/prStack';
 
 /** Chosen items as removable chips, plus a select listing the others. */
 function MultiPick<T>(props: {
@@ -75,15 +76,42 @@ export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated:
   const [busy, setBusy] = createSignal(false);
   const [generating, setGenerating] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  // The same-branch message waits for the user to touch a field: the defaults often start equal.
+  const [branchesEdited, setBranchesEdited] = createSignal(false);
 
   const [branches] = createResource(
     () => repo?.id,
     (repoId) => invoke<BranchInfo[]>('cmd_list_branches', { repoId }).catch(() => [] as BranchInfo[]),
   );
+
+  // A branch built on another branch that has an open pull request defaults to that branch.
+  const [openPrs] = createResource(
+    () => ({ ...accountArgs(props.remote), repoOwner: props.remote.owner, repoName: props.remote.name, state: 'open' }),
+    (args) => invoke<PR[]>('cmd_list_prs', args).catch(() => [] as PR[]),
+  );
+  const [stackedOn] = createResource(
+    () => {
+      const h = head().trim();
+      const prs = openPrs();
+      return repo && h && prs ? { repoId: repo.id, head: h, prs, candidates: stackCandidates(prs, h) } : undefined;
+    },
+    async (a) => {
+      if (!a.candidates.length) return null;
+      const ancestors = await invoke<string[]>('cmd_stack_ancestors', { repoId: a.repoId, head: a.head, candidates: a.candidates }).catch(() => [] as string[]);
+      return stackParentFor(a.prs, a.head, ancestors);
+    },
+  );
   createEffect(() => {
     const list = branches();
-    if (list && !baseTouched()) setBase(defaultBaseBranch(list, appSettings().default_branch));
+    const parent = stackedOn();
+    if (baseTouched()) return;
+    if (parent) setBase(parent.head_branch);
+    else if (list) setBase(defaultBaseBranch(list, appSettings().default_branch));
   });
+  const stackHint = () => {
+    const parent = stackedOn();
+    return parent && base().trim() === parent.head_branch ? stackedOnHint(parent, defaultBaseBranch(branches() ?? [], appSettings().default_branch)) : null;
+  };
 
   const [templates] = createResource(
     () => repo?.id,
@@ -143,8 +171,10 @@ export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated:
   };
 
   const sameBranch = () => !!head().trim() && head().trim() === base().trim();
+  const branchChoices = () => prBranchChoices(branches() ?? []);
+  const pushed = () => isBranchPushed(branches() ?? [], head());
   const ready = () => !!title().trim() && !!head().trim() && !!base().trim() && !sameBranch() && !busy();
-  const whyNot = () => (!title().trim() ? `Enter a title` : !head().trim() || !base().trim() ? 'Choose both branches' : sameBranch() ? 'Head and base are the same branch' : null);
+  const whyNot = () => (!title().trim() ? `Enter a title` : !head().trim() || !base().trim() ? 'Choose both branches' : sameBranch() && !branchesEdited() ? 'Head and base are the same branch' : null);
 
   const submit = async () => {
     if (!ready()) return;
@@ -181,16 +211,18 @@ export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated:
       <input class="form-input" autofocus value={title()} onInput={e => setTitle(e.currentTarget.value)} placeholder="Short summary of the change" />
       <div class="pr-create-branches">
         <div style="flex:1">
-          <label class="form-label">From (head)</label>
-          <input class="form-input mono" classList={{ invalid: sameBranch() }} aria-invalid={sameBranch()} value={head()} onInput={e => setHead(e.currentTarget.value)} />
+          <label class="form-label" for="pr-head">From (head)</label>
+          <input id="pr-head" list="pr-branch-choices" class="form-input mono" classList={{ invalid: sameBranch() && branchesEdited() }} aria-invalid={sameBranch() && branchesEdited()} value={head()} onInput={e => { setBranchesEdited(true); setHead(e.currentTarget.value); }} />
         </div>
         <span class="pr-create-arrow">→</span>
         <div style="flex:1">
-          <label class="form-label">Into (base)</label>
-          <input class="form-input mono" classList={{ invalid: sameBranch() }} aria-invalid={sameBranch()} value={base()} onInput={e => { setBaseTouched(true); setBase(e.currentTarget.value); }} />
+          <label class="form-label" for="pr-base">Into (base)</label>
+          <input id="pr-base" list="pr-branch-choices" class="form-input mono" classList={{ invalid: sameBranch() && branchesEdited() }} aria-invalid={sameBranch() && branchesEdited()} value={base()} onInput={e => { setBranchesEdited(true); setBaseTouched(true); setBase(e.currentTarget.value); }} />
         </div>
+        <datalist id="pr-branch-choices"><For each={branchChoices()}>{(b) => <option value={b} />}</For></datalist>
       </div>
-      <Show when={sameBranch()}><span class="form-error" role="alert">Head and base are the same branch: there is nothing to compare.</span></Show>
+      <Show when={sameBranch() && branchesEdited()}><span class="form-error" role="alert">Head and base are the same branch: there is nothing to compare.</span></Show>
+      <Show when={stackHint()}>{(h) => <p class="hx-hint" role="status">{h()}</p>}</Show>
       <div class="pr-create-desc-label">
         <label class="form-label">Description</label>
         <Show when={(templates() ?? []).length > 0}>
@@ -234,7 +266,9 @@ export function PullRequestCreateForm(props: { remote: RemoteRepoRef; onCreated:
           {busy() ? 'Creating…' : draft() ? 'Create draft' : `Create ${noun}`}
         </button>
       </div>
-      <div class="repo-picker-hint">Push {head() || 'the branch'} first so {PROVIDER_LABEL[props.remote.provider]} can find it.</div>
+      <Show when={!!head().trim() && !pushed() && !!branches()}>
+        <div class="repo-picker-hint">{head()} is not on the remote yet: push it first so {PROVIDER_LABEL[props.remote.provider]} can find it.</div>
+      </Show>
     </div>
   );
 }

@@ -29,7 +29,20 @@ pub struct PrThread {
     /// What `reply` takes: the root comment (GitHub, Bitbucket) or the discussion (GitLab).
     pub id: String,
     pub path: Option<String>,
+    /// Last line of the commented range (new side of the diff).
     pub line: Option<u32>,
+    /// First line of a multi-line comment.
+    #[serde(default)]
+    pub start_line: Option<u32>,
+    /// The commented code changed since: `line` is where it used to be.
+    #[serde(default)]
+    pub outdated: bool,
+    /// Head commit the comment was made on (GitLab positions); `line` refers to that version.
+    #[serde(default)]
+    pub commit: Option<String>,
+    /// The comment is on a removed line: `line` numbers the old file.
+    #[serde(default)]
+    pub old_side: bool,
     pub resolved: bool,
     pub comments: Vec<PrComment>,
 }
@@ -53,6 +66,12 @@ pub struct PrDetail {
     pub is_fork: bool,
     /// None while the service is still computing it.
     pub mergeable: Option<bool>,
+    /// A real merge conflict (the only state that makes merging pointless).
+    #[serde(default)]
+    pub has_conflicts: bool,
+    /// Why `mergeable` is false when it is not a conflict (approvals, discussions, pipeline, rebase…).
+    #[serde(default)]
+    pub merge_blocker: Option<String>,
     /// Allowed methods among `merge`, `squash`, `rebase`.
     pub merge_methods: Vec<String>,
     pub milestone: Option<String>,
@@ -172,6 +191,11 @@ pub fn gh_threads(review_comments: &Value) -> Vec<PrThread> {
                 id: root,
                 path: text(&c["path"]),
                 line: c["line"].as_u64().or(c["original_line"].as_u64()).map(|n| n as u32),
+                // Both ends must come from the same version of the diff.
+                start_line: (if c["line"].is_null() { c["original_start_line"].as_u64() } else { c["start_line"].as_u64() }).map(|n| n as u32),
+                outdated: c["line"].is_null() && !c["original_line"].is_null(),
+                commit: None,
+                old_side: c["side"].as_str() == Some("LEFT"),
                 resolved: false,
                 comments: vec![comment],
             }),
@@ -250,6 +274,8 @@ async fn gh_detail(api: &Api, owner: &str, repo: &str, number: u32) -> Result<Pr
         head_owner: text(&head_repo["owner"]["login"]),
         is_fork,
         mergeable: pr["mergeable"].as_bool(),
+        has_conflicts: pr["mergeable_state"].as_str() == Some("dirty"),
+        merge_blocker: gh_merge_blocker(&pr),
         merge_methods: gh_merge_methods(&repo_info),
         milestone: text(&pr["milestone"]["title"]),
         reviewers: gh_reviewers(&pr, &reviews),
@@ -294,6 +320,10 @@ pub fn gl_discussions(body: &Value) -> (Vec<PrComment>, Vec<PrThread>) {
             id: id_of(&d["id"]),
             path: text(&position["new_path"]).or_else(|| text(&position["old_path"])),
             line: position["new_line"].as_u64().or(position["old_line"].as_u64()).map(|n| n as u32),
+            start_line: None,
+            outdated: false,
+            commit: text(&position["head_sha"]),
+            old_side: position["new_line"].is_null() && !position["old_line"].is_null(),
             resolved: notes.iter().all(|n| !n["resolvable"].as_bool().unwrap_or(false) || n["resolved"].as_bool().unwrap_or(false))
                 && notes.iter().any(|n| n["resolvable"].as_bool().unwrap_or(false)),
             comments: notes.iter().map(|n| gl_note(n)).collect(),
@@ -329,6 +359,44 @@ pub fn gl_mergeable(mr: &Value) -> Option<bool> {
         Some("mergeable" | "can_be_merged") => Some(true),
         Some("checking" | "unchecked" | "preparing" | "approvals_syncing" | "cannot_be_merged_recheck") | None => None,
         Some(_) => Some(false),
+    }
+}
+
+pub fn gl_has_conflicts(mr: &Value) -> bool {
+    mr["has_conflicts"].as_bool().unwrap_or(false)
+        || matches!(mr["detailed_merge_status"].as_str(), Some("broken_status" | "conflict"))
+}
+
+/// Readable reason of a not-mergeable GitLab status other than a conflict.
+pub fn gl_merge_blocker(mr: &Value) -> Option<String> {
+    if gl_mergeable(mr) != Some(false) || gl_has_conflicts(mr) {
+        return None;
+    }
+    let text = match mr["detailed_merge_status"].as_str()? {
+        "not_approved" => "It needs approval before it can be merged.",
+        "discussions_not_resolved" => "Some discussions are not resolved yet.",
+        "ci_must_pass" => "The pipeline must pass first.",
+        "ci_still_running" => "The pipeline is still running.",
+        "need_rebase" => "The source branch needs a rebase.",
+        "draft_status" => "It is still a draft.",
+        "blocked_status" => "Another merge request blocks it.",
+        "external_status_checks" => "External status checks must pass first.",
+        "requested_changes" => "Changes were requested.",
+        _ => "The merge request rules do not allow merging yet.",
+    };
+    Some(text.to_string())
+}
+
+/// Readable reason of a not-mergeable GitHub state other than a conflict.
+pub fn gh_merge_blocker(pr: &Value) -> Option<String> {
+    if pr["mergeable"].as_bool() != Some(false) {
+        return None;
+    }
+    match pr["mergeable_state"].as_str()? {
+        "dirty" => None,
+        "behind" => Some("The branch is behind its base.".to_string()),
+        "blocked" => Some("Branch rules block the merge (reviews or checks).".to_string()),
+        _ => Some("The branch rules do not allow merging yet.".to_string()),
     }
 }
 
@@ -373,6 +441,8 @@ async fn gl_detail(api: &Api, owner: &str, repo: &str, number: u32) -> Result<Pr
         head_owner,
         is_fork,
         mergeable: gl_mergeable(&mr),
+        has_conflicts: gl_has_conflicts(&mr),
+        merge_blocker: gl_merge_blocker(&mr),
         merge_methods,
         milestone: text(&mr["milestone"]["title"]),
         reviewers: gl_reviewers(&mr, &approvals),
@@ -438,6 +508,10 @@ pub fn bb_comments(body: &Value) -> (Vec<PrComment>, Vec<PrThread>) {
                 id: root,
                 path: text(&inline["path"]),
                 line: inline["to"].as_u64().or(inline["from"].as_u64()).map(|n| n as u32),
+                start_line: None,
+                outdated: false,
+                commit: None,
+                old_side: false,
                 resolved: false,
                 comments: vec![bb_comment(c)],
             }),
@@ -495,6 +569,8 @@ async fn bb_detail(api: &Api, owner: &str, repo: &str, number: u32) -> Result<Pr
         head_owner,
         is_fork,
         mergeable: None,
+        has_conflicts: false,
+        merge_blocker: None,
         merge_methods: vec!["merge".into(), "squash".into(), "rebase".into()],
         milestone: None,
         reviewers: bb_reviewers(&pr),
@@ -931,12 +1007,18 @@ mod tests {
         let comments = json!([
             {"id": 10, "user": {"login": "ann"}, "body": "nit", "path": "src/a.rs", "line": 4, "created_at": "2026-10-01T00:00:00Z"},
             {"id": 11, "in_reply_to_id": 10, "user": {"login": "bob"}, "body": "fixed", "path": "src/a.rs"},
-            {"id": 12, "user": {"login": "ann"}, "body": "other", "path": "b.rs", "original_line": 9}
+            {"id": 12, "user": {"login": "ann"}, "body": "other", "path": "b.rs", "line": null, "original_line": 9},
+            {"id": 13, "user": {"login": "ann"}, "body": "```suggestion\nx\n```", "path": "c.rs", "line": 12, "start_line": 10, "side": "RIGHT"},
+            {"id": 14, "user": {"login": "ann"}, "body": "gone", "path": "d.rs", "line": 3, "side": "LEFT"}
         ]);
         let t = gh_threads(&comments);
-        assert_eq!(t.len(), 2);
+        assert_eq!(t.len(), 4);
+        assert!(t[3].old_side && !t[2].old_side);
         assert_eq!((t[0].id.as_str(), t[0].comments.len(), t[0].line), ("10", 2, Some(4)));
+        assert!(!t[0].outdated);
         assert_eq!(t[1].line, Some(9));
+        assert!(t[1].outdated, "no current line: the code changed");
+        assert_eq!((t[2].start_line, t[2].line, t[2].outdated), (Some(10), Some(12), false));
         let runs = json!({"check_runs": [
             {"name": "build", "status": "completed", "conclusion": "success", "html_url": "https://x/1"},
             {"name": "lint", "status": "completed", "conclusion": "failure"},
@@ -957,7 +1039,7 @@ mod tests {
             {"id": "d1", "individual_note": true, "notes": [{"id": 1, "body": "LGTM", "author": {"username": "ann"}, "system": false}]},
             {"id": "d2", "individual_note": true, "notes": [{"id": 2, "body": "added 1 commit", "system": true}]},
             {"id": "d3", "individual_note": false, "notes": [
-                {"id": 3, "body": "why?", "author": {"username": "bob"}, "position": {"new_path": "a.c", "new_line": 7}, "resolvable": true, "resolved": true},
+                {"id": 3, "body": "why?", "author": {"username": "bob"}, "position": {"new_path": "a.c", "new_line": 7, "head_sha": "abc123"}, "resolvable": true, "resolved": true},
                 {"id": 4, "body": "because", "author": {"username": "ann"}, "resolvable": true, "resolved": true}
             ]}
         ]);
@@ -966,6 +1048,7 @@ mod tests {
         assert_eq!(general[0].body, "LGTM");
         assert_eq!(threads.len(), 1);
         assert_eq!((threads[0].id.as_str(), threads[0].path.as_deref(), threads[0].line, threads[0].resolved), ("d3", Some("a.c"), Some(7), true));
+        assert_eq!(threads[0].commit.as_deref(), Some("abc123"));
         let mr = json!({"reviewers": [{"username": "ann"}, {"username": "bob"}]});
         let approvals = json!({"approved_by": [{"user": {"username": "bob"}}, {"user": {"username": "cid"}}]});
         let r: Vec<(String, String)> = gl_reviewers(&mr, &approvals).into_iter().map(|r| (r.login, r.state)).collect();
@@ -973,6 +1056,12 @@ mod tests {
         assert_eq!(gl_mergeable(&json!({"detailed_merge_status": "mergeable"})), Some(true));
         assert_eq!(gl_mergeable(&json!({"detailed_merge_status": "broken_status"})), Some(false));
         assert_eq!(gl_mergeable(&json!({"merge_status": "checking"})), None);
+        assert!(gl_has_conflicts(&json!({"detailed_merge_status": "broken_status"})));
+        assert!(!gl_has_conflicts(&json!({"detailed_merge_status": "not_approved"})));
+        assert_eq!(gl_merge_blocker(&json!({"detailed_merge_status": "not_approved"})).as_deref(), Some("It needs approval before it can be merged."));
+        assert_eq!(gl_merge_blocker(&json!({"detailed_merge_status": "broken_status"})), None);
+        assert_eq!(gh_merge_blocker(&json!({"mergeable": false, "mergeable_state": "dirty"})), None);
+        assert!(gh_merge_blocker(&json!({"mergeable": false, "mergeable_state": "blocked"})).is_some());
     }
 
     #[test]

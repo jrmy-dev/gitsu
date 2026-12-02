@@ -19,6 +19,8 @@ const PROVIDERS = [
   { id: 'anthropic',  nm: 'Anthropic',   desc: 'Claude models',                color: '#d97757' },
   { id: 'openai',     nm: 'OpenAI',      desc: 'GPT models',                   color: '#1a7f64' },
   { id: 'ollama',     nm: 'Ollama',      desc: 'local models · no key',        color: '#3b82f6' },
+  { id: 'gemini',     nm: 'Google Gemini', desc: 'Gemini models',              color: '#4285f4' },
+  { id: 'azure',      nm: 'Azure OpenAI', desc: 'your own deployment',         color: '#0078d4' },
 ] as const;
 
 type ProviderId = typeof PROVIDERS[number]['id'];
@@ -28,6 +30,8 @@ const TOKEN_URLS: Record<ProviderId, string> = {
   anthropic:  'https://console.anthropic.com/settings/keys',
   openai:     'https://platform.openai.com/api-keys',
   ollama:     'https://ollama.ai',
+  gemini:     'https://aistudio.google.com/apikey',
+  azure:      'https://portal.azure.com/#view/Microsoft_Azure_ProjectOxford/CognitiveServicesHub/~/OpenAI',
 };
 
 const TEMPLATES = [
@@ -42,6 +46,7 @@ interface AISettingsData {
   base_url: string | null;
   template: string;
   has_key: boolean;
+  api_version?: string | null;
 }
 
 export function AISettings(props: { onClose?: () => void }) {
@@ -69,6 +74,7 @@ export function AISettings(props: { onClose?: () => void }) {
   const [testOk, setTestOk] = createSignal<boolean | null>(null);
   const [testing, setTesting] = createSignal(false);
   const [baseUrl, setBaseUrl] = createSignal('');
+  const [apiVersion, setApiVersion] = createSignal('');
   // The base URL the model list was read from: follows the field once it is committed (blur / Enter).
   const [listBaseUrl, setListBaseUrl] = createSignal('');
   const [listRefresh, setListRefresh] = createSignal(0);
@@ -84,6 +90,7 @@ export function AISettings(props: { onClose?: () => void }) {
     setTemplate(data.template);
     setBaseUrl(data.base_url ?? '');
     setListBaseUrl(data.base_url ?? '');
+    setApiVersion(data.api_version ?? '');
     setModel(data.model);
   });
 
@@ -94,6 +101,7 @@ export function AISettings(props: { onClose?: () => void }) {
   // The saved key belongs to the saved provider only.
   const keySaved = () => !!saved()?.has_key && saved()?.provider === provider();
   const needsKey = () => provider() !== 'ollama';
+  const isAzure = () => provider() === 'azure';
   const savedModel = () => (saved()?.provider === provider() ? saved()?.model : undefined);
 
   // Live list of the selected provider's models. A refresh re-reads it and also tries an
@@ -131,7 +139,8 @@ export function AISettings(props: { onClose?: () => void }) {
 
   // Tests what is typed in the form (unsaved key / model / URL), not only the stored config.
   const testConnection = async () => {
-    if (!model().trim()) { setTestOk(false); setTestMsg('Model name required'); return; }
+    if (isAzure() && !baseUrl().trim()) { setTestOk(false); setTestMsg('Resource endpoint required'); return; }
+    if (!model().trim()) { setTestOk(false); setTestMsg(isAzure() ? 'Deployment name required' : 'Model name required'); return; }
     setTesting(true);
     setTestOk(null);
     setTestMsg('Testing…');
@@ -142,6 +151,7 @@ export function AISettings(props: { onClose?: () => void }) {
         model: model().trim(),
         baseUrl: effectiveBaseUrl(),
         apiKey: needsKey() ? (apiKey().trim() || null) : null,
+        apiVersion: isAzure() ? (apiVersion().trim() || null) : null,
       });
       setTestOk(true);
       setTestMsg(`✓ ${currentProvider().nm} reachable · ${Date.now() - start}ms`);
@@ -156,6 +166,7 @@ export function AISettings(props: { onClose?: () => void }) {
   const saveBlock = () => {
     if (saving()) return 'Saving…';
     if (loadError()) return 'Settings could not be loaded — reopen this dialog to retry';
+    if (isAzure() && !baseUrl().trim()) return 'Enter your Azure resource endpoint to save';
     if (needsKey() && !keySaved() && !apiKey().trim()) return `Enter your ${currentProvider().nm} API key to save`;
     return null;
   };
@@ -172,6 +183,7 @@ export function AISettings(props: { onClose?: () => void }) {
         apiKey: needsKey() ? (apiKey().trim() || null) : null,
         baseUrl: effectiveBaseUrl(),
         template: template(),
+        apiVersion: isAzure() ? (apiVersion().trim() || null) : null,
       });
       showToast('AI settings saved', 'success');
       setApiKey('');
@@ -229,6 +241,7 @@ export function AISettings(props: { onClose?: () => void }) {
                   setModel(own ? saved()!.model : defaultModel(p.id));
                   setBaseUrl(own ? saved()?.base_url ?? '' : '');
                   setListBaseUrl(own ? saved()?.base_url ?? '' : '');
+                  setApiVersion(own ? saved()?.api_version ?? '' : '');
                   setTestMsg(''); setTestOk(null);
                 }}
               >
@@ -279,10 +292,14 @@ export function AISettings(props: { onClose?: () => void }) {
 
         {/* Base URL (self-hosted / proxies) */}
         <div class="modal-form">
-          <label class="form-label">Base URL {provider() === 'ollama' ? '' : '(optional)'}</label>
+          <label class="form-label">
+            {isAzure() ? 'Resource endpoint' : `Base URL ${provider() === 'ollama' ? '' : '(optional)'}`}
+          </label>
           <input
             class="form-input mono"
-            placeholder={DEFAULT_BASE_URL[provider()] ?? 'Empty for the default endpoint, or e.g. https://proxy.example.com/v1'}
+            placeholder={isAzure()
+              ? 'https://my-resource.openai.azure.com'
+              : DEFAULT_BASE_URL[provider()] ?? 'Empty for the default endpoint, or e.g. https://proxy.example.com/v1'}
             value={baseUrl()}
             onInput={e => setBaseUrl(e.currentTarget.value)}
             onChange={e => setListBaseUrl(e.currentTarget.value)}
@@ -292,10 +309,24 @@ export function AISettings(props: { onClose?: () => void }) {
           </Show>
         </div>
 
+        <Show when={isAzure()}>
+          <div class="modal-form">
+            <label class="form-label" for="ai-azure-api-version">API version (optional)</label>
+            <input
+              id="ai-azure-api-version"
+              class="form-input mono"
+              placeholder="2024-10-21"
+              value={apiVersion()}
+              onInput={e => setApiVersion(e.currentTarget.value)}
+            />
+            <div class="ai-note">Requests go to <code>{'{endpoint}'}/openai/deployments/{'{deployment}'}/chat/completions</code> with the key in an <code>api-key</code> header.</div>
+          </div>
+        </Show>
+
         {/* Model */}
         <div class="modal-form">
           <div class="model-label-row">
-            <label class="form-label">Model</label>
+            <label class="form-label">{isAzure() ? 'Deployment name' : 'Model'}</label>
             <span class="model-list-status" aria-live="polite">
               {models.loading
                 ? 'Loading models…'

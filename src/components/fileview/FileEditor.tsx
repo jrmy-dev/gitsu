@@ -8,6 +8,7 @@ import { Compartment, EditorState } from '@codemirror/state';
 import { drawSelection, EditorView, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { indentUnit, syntaxHighlighting } from '@codemirror/language';
+import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
 import { classHighlighter } from '@lezer/highlight';
 import { appSettings } from '../../stores/appStore';
 import { notifyRepoChanged } from '../../stores/repoStore';
@@ -20,8 +21,13 @@ import type { FileContentDTO, FileStamp } from '../../types';
 import { confirm } from '../ConfirmDialog';
 import { showToast } from '../Toast';
 import { formatShortcut } from '../../keys';
+import { registerFinder } from '../../stores/findStore';
 
 const CHANGED_ON_DISK = 'File changed on disk';
+const SEARCH_PHRASES: Record<string, string> = {
+  next: 'Next', previous: 'Previous', all: 'Select all', 'match case': 'Match case', regexp: 'Regex',
+  'by word': 'Whole word', replace: 'Replace', 'replace all': 'Replace all', close: 'Close',
+};
 const isWindows = typeof navigator !== 'undefined' && /windows/i.test(navigator.userAgent);
 
 export default function FileEditor(props: {
@@ -129,7 +135,12 @@ export default function FileEditor(props: {
             indentWithTab,
             ...defaultKeymap,
             ...historyKeymap,
+            ...searchKeymap,
           ]),
+          search({ top: true }),
+          EditorState.phrases.of(SEARCH_PHRASES),
+          // Keep a revealed match clear of the sticky line-number gutter.
+          EditorView.scrollMargins.of(v => ({ left: (v.dom.querySelector<HTMLElement>('.cm-gutters')?.offsetWidth ?? 0) + 24 })),
           EditorState.tabSize.of(tab),
           indentUnit.of(initial.includes('\n\t') ? '\t' : ' '.repeat(tab)),
           s.editor_word_wrap ? EditorView.lineWrapping : [],
@@ -146,6 +157,8 @@ export default function FileEditor(props: {
       });
     }
     setLeaveGuard(() => (dirty() ? discardOk() : true));
+    const off = registerFinder({ root: () => host, open: () => { if (view) { openSearchPanel(view); view.focus(); } } });
+    onCleanup(off);
   });
 
   onCleanup(() => {
@@ -162,7 +175,7 @@ export default function FileEditor(props: {
         <div class="diff-toolbar-right">
           <button class="diff-tool-btn" disabled={saving()} onClick={() => void close()}>Close editor</button>
           <button class="diff-tool-btn" disabled={saving()} onClick={() => void save(true)}>{dirty() ? 'Save and stage' : 'Stage file'}</button>
-          <button class="diff-tool-btn accent" disabled={saving() || !dirty()} title={`Save (${formatShortcut('Mod+S')})`}
+          <button class="diff-tool-btn accent" disabled={saving() || !dirty()} title={dirty() ? `Save (${formatShortcut('Mod+S')})` : 'No changes to save'}
             onClick={() => void save(false)}>Save</button>
         </div>
       </div>

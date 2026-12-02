@@ -73,6 +73,10 @@
 .upstream-current { margin: 0 0 2px; color: var(--fg-2); }
 .upstream-help { margin: 0 0 10px; }
 .confirm-detail { word-break: normal; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--fg); }
+.confirm-detail-label { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 600; color: var(--fg); }
+.confirm-detail-label + .confirm-detail { margin-top: 0; }
+.confirm-warning { margin: 0 0 10px; font-size: 12.5px; line-height: 1.5; font-weight: 600; color: var(--fix); }
+.confirm-note { margin: 0 0 4px; font-size: var(--fs-sm); line-height: 1.5; color: var(--fg-3); }
 .form-checkbox-note { color: var(--fg-3); margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 /* ── Credential / trust prompts ────────────────────────────────────────── */

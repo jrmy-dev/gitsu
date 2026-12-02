@@ -26,3 +26,8 @@ export function normalizeBlame(raw: unknown): Map<number, BlameLineDTO> {
   }
   return map;
 }
+
+/** Whether `cur` starts a run of lines from one commit (the annotation is shown once per run). */
+export function startsBlameRun(prev: BlameLineDTO | undefined, cur: BlameLineDTO | undefined): boolean {
+  return !!cur && (!prev || prev.sha !== cur.sha);
+}

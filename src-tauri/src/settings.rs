@@ -129,6 +129,8 @@ pub struct Settings {
     pub submodule_auto_update: bool,
     /// Fetch initialized submodules after fetching the repository (a repository can override it).
     pub submodule_fetch_recursive: bool,
+    /// Delete the `.orig` backup an external merge tool leaves next to a file once it is resolved.
+    pub delete_orig_after_merge: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -223,6 +225,7 @@ impl Default for Settings {
             agent_custom_args: String::new(),
             submodule_auto_update: false,
             submodule_fetch_recursive: false,
+            delete_orig_after_merge: true,
         }
     }
 }

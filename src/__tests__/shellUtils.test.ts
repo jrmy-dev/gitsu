@@ -19,6 +19,7 @@ describe('parseRemoteUrl', () => {
 
   it('detects bitbucket and rejects unknown hosts / local paths', () => {
     expect(parseRemoteUrl('git@bitbucket.org:team/app.git')?.provider).toBe('bitbucket');
+    expect(parseRemoteUrl('git@ssh.bitbucket.org:team/app.git')).toEqual({ provider: 'bitbucket', owner: 'team', name: 'app' });
     expect(parseRemoteUrl('https://example.com/a/b.git')).toBeNull();
     expect(parseRemoteUrl('https://evilgithub.com/a/b.git')).toBeNull();
     expect(parseRemoteUrl('https://github.com.evil.io/a/b.git')).toBeNull();

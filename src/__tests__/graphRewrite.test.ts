@@ -25,10 +25,10 @@ describe('history rewriting from the graph', () => {
     expect(rewriteAvailability('move-up', ['c3'], rows, 'c4')).toBe(true);
     expect(rewriteAvailability('move-up', ['c4'], rows, 'c4')).toMatch(/newest/);
     // Moving c3 down would move it below the merge.
-    expect(rewriteAvailability('move-down', ['c3'], rows, 'c4')).toMatch(/merge commit is in the way/);
+    expect(rewriteAvailability('move-down', ['c3'], rows, 'c4')).toMatch(/Merge commit in range/);
     expect(rewriteAvailability('fixup', ['c4'], rows, 'c4')).toBe(true);
     expect(rewriteAvailability('reword', ['m'], rows, 'c4')).toMatch(/Merge commits/);
-    expect(rewriteAvailability('drop', ['c2'], rows, 'c4')).toMatch(/merge commit is in the way/);
+    expect(rewriteAvailability('drop', ['c2'], rows, 'c4')).toMatch(/Merge commit in range/);
     expect(rewriteAvailability('drop', ['o2'], rows, 'c4')).toMatch(/checked-out branch/);
     expect(rewriteAvailability('squash', ['c4'], rows, 'c4')).toMatch(/at least two/);
     expect(rewriteAvailability('squash', ['c3', 'c4'], rows, 'c4')).toBe(true);
@@ -54,5 +54,15 @@ describe('history rewriting from the graph', () => {
     expect(await rewriteHistory('r', 'move-up', ['c3'])).toBe(true);
     expect(mockInvoke).toHaveBeenCalledWith('cmd_plan_rewrite', { repoId: 'r', request: { kind: 'move-up', shas: ['c3'], message: null } });
     expect(mockInvoke).toHaveBeenCalledWith('cmd_apply_rebase', { repoId: 'r', plan, options: { autostash: true, rebase_merges: false } });
+  });
+});
+
+describe('sharedRewriteReason', () => {
+  it('returns the reason only when every kind is blocked for the same one', async () => {
+    const { sharedRewriteReason } = await import('../components/graph/rewrite');
+    const kinds = ['reword', 'edit'] as const;
+    expect(sharedRewriteReason(kinds, () => 'Only commits of the checked-out branch can be rewritten')).toBe('Only commits of the checked-out branch can be rewritten');
+    expect(sharedRewriteReason(kinds, k => (k === 'edit' ? 'Select one commit' : 'other'))).toBeNull();
+    expect(sharedRewriteReason(kinds, () => true)).toBeNull();
   });
 });

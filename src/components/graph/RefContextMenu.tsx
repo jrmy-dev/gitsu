@@ -2,7 +2,7 @@ import { createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { confirm, promptText } from '../ConfirmDialog';
 import { showToast } from '../Toast';
-import { toastError } from '../../utils/errorHandler';
+import { errorMessage, toastError } from '../../utils/errorHandler';
 import { runRepoAction } from '../../gitActions';
 import { prepareStashApply } from '../../stashActions';
 import { getActiveRepo } from '../../stores/repoStore';
@@ -14,13 +14,13 @@ import { explainBranch, explainStash } from '../../actions/aiActions';
 import { createWorktreeFrom } from '../../repoTools/worktrees';
 import {
   branchLink, canFastForward, checkoutRemoteBranch, copyHostingLink, deleteBranches, deleteRemoteBranch, deleteTagOnRemotes,
-  fastForwardBranch, loadRefContext, openHostingLink, openMergeDialog, openPushDialog, openTagMessage, openUpstreamDialog,
+  fastForwardBranch, loadRefContext, type RefContext, openHostingLink, openMergeDialog, openMoveTag, openPushDialog, openTagMessage, openUpstreamDialog,
   pushTagToRemotes, pushToAllRemotes, rebaseCurrentOnto, remoteBranchLink, remoteChoices, type LinkTarget,
 } from '../../utils/refActions';
 import { splitRemoteBranch } from '../../utils/shellUtils';
 import type { BranchInfo } from '../../types';
 import { linkUnavailableReason } from '../../utils/remotes';
-import { deleteTagPrompt } from '../../utils/dialogCopy';
+import { deleteBranchPrompt, deleteTagPrompt, dropStashPrompt } from '../../utils/dialogCopy';
 
 /** Graph view actions on refs (hide, solo, pin), provided by the graph. */
 export interface RefViewActions {
@@ -87,8 +87,9 @@ export function RefContextMenu(props: RefContextMenuProps) {
   const g = () => props.group;
 
   // Upstreams, ahead / behind and remotes for the items that depend on them.
-  const [ctx] = createResource(() => repoId, loadRefContext);
-  const loaded = () => !!ctx();
+  const [ctx] = createResource(() => repoId, id => loadRefContext(id).catch((e): RefContext => ({ branches: [], remotes: [], error: `Could not load branches: ${errorMessage(e)}` })));
+  const loaded = () => !!ctx() && !ctx()!.error;
+  const loadError = () => ctx()?.error;
   const branches = () => ctx()?.branches ?? [];
   const remoteNames = () => {
     const c = ctx();
@@ -107,14 +108,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
   });
 
   const deleteBranch = (name: string, force: boolean) => act(async () => {
-    const ok = await confirm({
-      title: force ? 'Force delete branch' : 'Delete branch',
-      message: force
-        ? `Delete local branch "${name}" even if it has unmerged commits? They may be lost.`
-        : `Delete local branch "${name}"?`,
-      confirmLabel: 'Delete',
-      dangerConfirm: true,
-    });
+    const ok = await confirm(deleteBranchPrompt(name, force));
     if (!ok) return;
     await runRepoAction(
       repoId,
@@ -143,7 +137,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
   });
 
   const deleteTag = (name: string) => act(async () => {
-    const ok = await confirm({ ...deleteTagPrompt(name), dangerConfirm: true });
+    const ok = await confirm(deleteTagPrompt(name));
     if (!ok) return;
     await runRepoAction(repoId, () => invoke('cmd_delete_tag', { repoId, name }), `Deleted tag ${name}`, 'Delete tag failed');
   });
@@ -151,7 +145,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
   const stashIndex = (label: string) => Number(/\{(\d+)\}/.exec(label)?.[1] ?? 0);
   const stashOp = (cmd: 'cmd_stash_apply' | 'cmd_stash_pop' | 'cmd_stash_drop', label: string, done: string) => act(async () => {
     if (cmd === 'cmd_stash_drop') {
-      const ok = await confirm({ title: 'Drop this stash?', message: `${label} is deleted with its changes. This cannot be undone.`, confirmLabel: 'Drop stash', dangerConfirm: true });
+      const ok = await confirm(dropStashPrompt({ index: stashIndex(label), message: label }));
       if (!ok) return;
     }
     const index = cmd === 'cmd_stash_drop' ? stashIndex(label) : await prepareStashApply(repoId, stashIndex(label), cmd === 'cmd_stash_pop' ? 'Pop' : 'Apply');
@@ -177,7 +171,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
     <>
       <MenuItem label={`Merge ${name} into ${current()}…`} hint="or squash"
         onClick={act(() => openMergeDialog(name))} />
-      <MenuItem label={`Rebase ${current()} onto ${name}`} disabled={!loaded()}
+      <MenuItem label={`Rebase ${current()} onto ${name}`} disabled={!loaded()} title={loadError()}
         onClick={rebaseOnto(name, current())} />
     </>
   );
@@ -328,7 +322,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
                     <MenuItem label="Explain branch with AI" onClick={explainRef(full())} />
                     {viewItems(grp())}
                     <MenuSep />
-                    <MenuItem label={`Delete ${parts().branch} on ${parts().remote || remoteOf(full())}…`} danger disabled={!loaded()}
+                    <MenuItem label={`Delete ${parts().branch} on ${parts().remote || remoteOf(full())}…`} danger disabled={!loaded()} title={loadError()}
                       onClick={deleteOnRemote(full(), remoteNames())} />
                   </>
                 );
@@ -338,6 +332,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
             <Show when={grp().kind === 'tag'}>
               <MenuItem label={`Checkout ${grp().label}`} hint="detached" onClick={checkoutGroup(grp())} />
               <MenuItem label="Message…" onClick={tagMessage(grp().label)} />
+              <MenuItem label="Move tag…" onClick={act(() => openMoveTag({ name: grp().label }))} />
               <MenuItem label="Copy tag name" onClick={copyName(grp().label)} />
               <MenuSep />
               {tagRemoteItems(grp().label, false)}

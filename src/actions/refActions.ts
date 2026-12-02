@@ -10,7 +10,7 @@ import { splitRemoteBranch } from '../utils/shellUtils';
 import {
   branchLink, canFastForward, checkoutRemoteBranch, copyHostingLink, deleteBranches, deleteTagOnRemotes, fastForwardBranch,
   forkService, headCommitSha, loadRefContext, openForkDialog, openHostingLink, openMergeDialog, openPushDialog,
-  openRemoteDialog, openTagMessage, openUpstreamDialog, pushTagToRemotes, pushToAllRemotes, removeRemote, type RefContext,
+  openMoveTag, openRemoteDialog, openTagMessage, openUpstreamDialog, pushTagToRemotes, pushToAllRemotes, removeRemote, type RefContext,
 } from '../utils/refActions';
 import type { BranchInfo, TagInfo } from '../types';
 
@@ -129,7 +129,7 @@ export function registerRefPickers(): void {
     removeRemote(c.repoId, name, remoteBranches(c).filter(b => splitRemoteBranch(b.name, remoteNamesOf(c)).remote === name).length));
   remotePicker('remote-fork', 'Fork repository of remote',
     (c, name) => { const r = c.remotes.find(x => x.name === name); if (r) openForkDialog(r, remoteNamesOf(c)); },
-    (c, name) => (forkService(c.remotes.find(r => r.name === name)) ? undefined : 'Not on GitHub or GitLab'));
+    (c, name) => (forkService(c.remotes.find(r => r.name === name)) ? undefined : 'Not on GitHub, GitLab or Bitbucket'));
 
   registerPicker({
     id: 'branch-fast-forward', title: 'Fast-forward branch', placeholder: 'Local branch…', needsRepo: true, emptyText: 'No local branch',
@@ -219,7 +219,8 @@ export const REF_ACTIONS: AppAction[] = [
   // Tags
   { id: 'tag.push', title: 'Push tag…', category: 'Remote', keywords: ['tag', 'release', 'publish'], ...R, enabled: notBusy, ...picker('tag-push') },
   { id: 'tag.deleteRemote', title: 'Delete remote tag…', category: 'Remote', keywords: ['tag', 'remove', 'unpublish'], ...R, enabled: notBusy, ...picker('tag-delete-remote') },
-  { id: 'tag.message', title: 'Edit tag message…', category: 'Branch', keywords: ['tag', 'annotation', 'annotated'], ...R, enabled: repoReady, ...picker('tag-message') },
+  { id: 'tag.message', title: 'Edit tag message…', category: 'Branch', keywords: ['tag', 'annotation', 'annotated', 'lightweight'], ...R, enabled: repoReady, ...picker('tag-message') },
+  { id: 'tag.move', title: 'Move tag…', category: 'Branch', keywords: ['tag', 'repoint', 're-point', 'retag', 'force'], ...R, enabled: notBusy, run: () => openMoveTag() },
 
   // Hosting links
   { id: 'link.copyCommit', title: 'Copy link to current commit', category: 'Remote', keywords: ['url', 'web', 'share', 'permalink'], ...R, enabled: repoReady,

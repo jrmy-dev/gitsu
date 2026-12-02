@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 import {
-  commitLabel, commitSubject, deleteTagPrompt, dropCommitsPrompt, dropStashPrompt, plural, stashName, trustLabel, undoDetail,
+  commitLabel, commitSubject, conflictFilesDetail, deleteBranchPrompt, deleteRemoteBranchPrompt, deleteRemoteTagPrompt, deleteTagPrompt, mergePrompt, rebasePrompt, removeRemotePrompt, resetPrompt, revertCommitsPrompt, dropCommitsPrompt, dropStashPrompt, forgetCredentialsPrompt, forgetCredentialsResult, plural, stashName, trustLabel, undoSentence, restoreFilesPrompt,
 } from '../utils/dialogCopy';
 import { subjectLimit } from '../utils/commitMessage';
 import { cherryPickBlocker } from '../components/cherryPickPlan';
@@ -62,24 +62,77 @@ describe('dialog copy', () => {
   it('words the drop confirmation for one and several commits', () => {
     const one = dropCommitsPrompt(['abcdef1234'], ['fix: x']);
     expect(one.title).toBe('Drop this commit?');
-    expect(one.message).toMatch(/^Its changes are/);
+    expect(one.message).toMatch(/Undo can bring it back\.$/);
+    expect(one.dangerConfirm).toBe(true);
     expect(one.detail).toBe('abcdef1 fix: x');
     const two = dropCommitsPrompt(['a1a1a1a1', 'b2b2b2b2'], ['one', 'two']);
     expect(two.title).toBe('Drop these 2 commits?');
     expect(two.detail).toBe('a1a1a1a one\nb2b2b2b two');
     expect(two.confirmLabel).toBe('Drop 2 commits');
   });
-  it('builds the undo detail without repeating lines', () => {
-    expect(undoDetail('Commit “x”', 'Commit “x”', 'abcdef1234')).toBe('Commit “x”\nBack to abcdef1');
-    expect(undoDetail('Commit “x”', 'Moves HEAD back', null)).toBe('Commit “x”\nMoves HEAD back');
+  it('turns the backend undo description into a plain sentence', () => {
+    expect(undoSentence("Undo 'reset: moving to HEAD': move 'main' back to 24113b9")).toBe("Move 'main' back to 24113b9.");
+    expect(undoSentence('Brings the branch back.')).toBe('Brings the branch back.');
+    expect(undoSentence('')).toBeNull();
+  });
+  it('words every confirm as what happens, what is lost, whether it can be undone', () => {
+    for (const c of [
+      deleteBranchPrompt('feature/x', false), deleteBranchPrompt('feature/x', true), removeRemotePrompt('origin', 2),
+      deleteRemoteBranchPrompt('x', 'origin'), deleteRemoteTagPrompt('v1', ['origin']), resetPrompt('soft', 'abcdef1234'),
+      resetPrompt('hard', 'abcdef1234', 'fix: x'), revertCommitsPrompt(['a1a1a1a1']), dropStashPrompt({ index: 0, message: 'wip' }), deleteTagPrompt('v1'),
+      mergePrompt('a', 'b', { note: null, files: [] }),
+    ]) {
+      expect(c.title).toMatch(/\?$/);
+      expect(c.message.split(String.fromCharCode(10)).length).toBeGreaterThanOrEqual(3);
+      expect(c.message).toMatch(/undo|Undo/);
+      expect(c.message).not.toMatch(/DISCARDED/);
+    }
+  });
+  it('splits the rebase confirm into labelled blocks with the Undo note last', () => {
+    const r = rebasePrompt('main', '07eb78f', 'The 2 commits', { note: null, files: ['src/pricing.ts'] });
+    expect(r.message).toBe('The 2 commits of “main” are replayed on top of “07eb78f” and get new SHAs. Nothing is lost.');
+    expect(r.detailLabel).toBe('Likely conflicts (1 file)');
+    expect(r.detail).toBe('src/pricing.ts');
+    expect(r.warning).toMatch(/force push/);
+        expect(r.title).toMatch(/\?$/);
+    expect(r.note).toMatch(/not pushed/);
+    const one = rebasePrompt('main', 'dev', 'The commit', { note: 'Likely conflicts in 1 file:', files: ['a.ts'] }, true);
+    expect(one.message).toBe('The commit of “main” is replayed on top of “dev” and gets a new SHA. Nothing is lost.');
+    expect(one.detailLabel).toBe('Likely conflicts (1 file)');
+    const clean = rebasePrompt('main', 'dev', 'The commit', { note: null, files: [] }, true);
+    expect(clean.detailLabel).toBeUndefined();
+    expect(clean.message).toContain('is replayed');
+    expect(rebasePrompt('a', 'b', 'The commits', { note: 'No conflicts expected.', files: [] }).message).toContain('No conflicts expected.');
+  });
+  it('never claims Undo for a file restore', () => {
+    const r = restoreFilesPrompt('src/a.ts', 'abc1234', 1);
+    expect(r.title).toBe('Restore src/a.ts?');
+    expect(r.message).toContain('Undo does not cover this.');
+    expect(r.dangerConfirm).toBe(true);
+    expect(r.message).toContain('It has no uncommitted changes, so nothing is overwritten.');
+    expect(restoreFilesPrompt('2 files', 'abc1234', 2).message).toContain('None of them has any uncommitted changes, so nothing is overwritten.');
+  });
+  it('titles name the object in curly quotes and the button repeats the verb', () => {
+    const p = deleteBranchPrompt('feature/x', false);
+    expect(p.title).toBe('Delete branch “feature/x”?');
+    expect(p.confirmLabel).toBe('Delete branch');
+    expect(deleteBranchPrompt('feature/x', true).confirmLabel).toBe('Force delete branch');
+    expect(resetPrompt('hard', 'abcdef1234', 'fix: x')).toMatchObject({ title: 'Hard reset to abcdef1?', confirmLabel: 'Hard reset', detail: 'abcdef1 fix: x', dangerConfirm: true });
+    expect(resetPrompt('soft', 'abcdef1234').dangerConfirm).toBe(false);
+  });
+  it('lists the predicted conflict files in the detail box, not in the sentence', () => {
+    const m = mergePrompt('a', 'b', { note: 'Likely conflicts in 1 file:', files: ['src/pricing.ts'] });
+    expect(m.detail).toBe('src/pricing.ts');
+    expect(m.message).toContain('Likely conflicts in 1 file:');
+    expect(conflictFilesDetail(Array.from({ length: 10 }, (_, i) => `f${i}`))).toMatch(/and 2 more$/);
   });
   it('names a stash by its message, not its index', () => {
     expect(stashName({ index: 0, message: 'On main: wip: login' })).toBe('wip: login');
     expect(stashName({ index: 2, message: '' })).toBe('stash@{2}');
-    expect(dropStashPrompt({ index: 1, message: 'WIP on main: 1234567 x' }).message).toContain('“1234567 x” (stash@{1})');
+    expect(dropStashPrompt({ index: 1, message: 'WIP on main: 1234567 x' }).message).toContain('stash@{1}');
   });
   it('quotes tag names the same way everywhere', () => {
-    expect(deleteTagPrompt('v1').message).toContain('“v1”');
+    expect(deleteTagPrompt('v1').title).toContain('“v1”');
   });
   it('keeps the trust button short', () => {
     expect(trustLabel('host')).toBe('Trust host');
@@ -98,5 +151,26 @@ describe('operation banner', () => {
     expect(operationMeta('cherry-pick', 'abc1234 x', '2 conflicted files')).toBe('Cherry-picking abc1234 x · 2 conflicted files');
     expect(operationMeta('revert', 'abc1234 x', 'ready to commit')).toBe('Reverting abc1234 x · ready to commit');
     expect(operationMeta('merge', null, 'ready to commit')).toBe('ready to commit');
+  });
+});
+
+describe('forget saved credentials copy', () => {
+  it('lists what is removed and keeps AI and SSH keys out of it', () => {
+    const p = forgetCredentialsPrompt(2, 1);
+    expect(p.message).toContain('the saved logins of 2 hosts in the Git credential helper and 1 connected account token in the OS keychain');
+    expect(p.message).toContain('AI provider keys and SSH keys are kept');
+    expect(p.message).toContain('Git Credential Manager forget those logins too');
+    expect(p.message).toContain('self-hosted servers added for them are removed');
+    expect(p.message).toContain('Only logins saved with this version');
+    expect(forgetCredentialsPrompt(0, 3).message).toContain('3 connected account tokens');
+    expect(forgetCredentialsPrompt(0, 3).message).not.toContain('credential helper and');
+  });
+  it('reports the result, with failures', () => {
+    expect(forgetCredentialsResult({ hosts: ['github.com', 'git.corp'], accounts: 1, errors: [] })).toEqual({ title: 'Saved credentials forgotten', detail: 'github.com, git.corp' });
+    expect(forgetCredentialsResult({ hosts: [], accounts: 0, errors: [] })).toEqual({ title: 'No saved credentials', detail: undefined });
+    const failed = forgetCredentialsResult({ hosts: ['a'], accounts: 0, errors: ['git credential reject failed for https://a'] });
+    expect(failed.title).toBe('Some credentials could not be forgotten');
+    expect(failed.detail).toContain('Removed the saved logins of 1 host');
+    expect(failed.detail).toContain('git credential reject failed');
   });
 });

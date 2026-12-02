@@ -22,6 +22,42 @@ pub struct CloneOptions {
     pub sparse: Vec<String>,
     /// Initialize and update submodules recursively after the clone.
     pub recurse_submodules: bool,
+    /// Partial clone without file contents (`--filter=blob:none`, Git CLI).
+    pub blobless: bool,
+    /// Extra `git clone` flags, one per entry; only the allow-list of `extra_flag_error`.
+    pub extra_flags: Vec<String>,
+}
+
+/// Why `flag` cannot be passed to `git clone`, or None. Flags are an allow-list in `--name` or
+/// `--name=value` form (never a separate value, never a path or a command), because options such
+/// as `--upload-pack`, `--config` or `--template` run programs or read arbitrary files.
+pub fn extra_flag_error(flag: &str) -> Option<String> {
+    let bad = |hint: &str| Some(format!("'{}' is not an allowed clone flag ({})", flag, hint));
+    let allowed_hint = "allowed: --no-tags, --no-single-branch, --shallow-submodules, --no-hardlinks, --reject-shallow, --jobs=N, --filter=tree:0, --filter=blob:limit=SIZE";
+    if flag.len() > 64 || !flag.is_ascii() || flag.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return bad(allowed_hint);
+    }
+    match flag {
+        "--no-tags" | "--no-single-branch" | "--shallow-submodules" | "--no-hardlinks" | "--reject-shallow" | "--filter=tree:0" => None,
+        _ => {
+            if let Some(n) = flag.strip_prefix("--jobs=") {
+                return match n.parse::<u32>() {
+                    Ok(1..=64) => None,
+                    _ => bad("--jobs takes a number from 1 to 64"),
+                };
+            }
+            if let Some(size) = flag.strip_prefix("--filter=blob:limit=") {
+                let digits = size.trim_end_matches(['k', 'm', 'g', 'K', 'M', 'G']);
+                let suffix_len = size.len() - digits.len();
+                return if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && digits.len() <= 9 && suffix_len <= 1 {
+                    None
+                } else {
+                    bad("--filter=blob:limit takes a size such as 1m")
+                };
+            }
+            bad(allowed_hint)
+        }
+    }
 }
 
 /// Progress event (`clone-progress`).
@@ -52,13 +88,19 @@ impl CloneOptions {
             single_branch: self.single_branch,
             sparse: self.sparse.iter().map(|s| s.trim().trim_start_matches('/').trim_end_matches('/').to_string()).filter(|s| !s.is_empty()).collect(),
             recurse_submodules: self.recurse_submodules,
+            blobless: self.blobless,
+            extra_flags: self.extra_flags.iter().map(|f| f.trim().to_string()).filter(|f| !f.is_empty()).collect(),
         }
     }
 
-    /// `--shallow-since`, `--sparse` and a single-branch clone of the remote's default branch
-    /// have no libgit2 equivalent.
+    /// `--shallow-since`, `--sparse`, `--filter` and extra flags, and a single-branch clone of the
+    /// remote's default branch, have no libgit2 equivalent.
     pub fn needs_cli(&self) -> bool {
-        self.since.is_some() || !self.sparse.is_empty() || (self.single_branch && self.branch.is_none())
+        self.since.is_some()
+            || !self.sparse.is_empty()
+            || self.blobless
+            || !self.extra_flags.is_empty()
+            || (self.single_branch && self.branch.is_none())
     }
 
     /// `needs_cli`, plus depth on a local repository: libgit2's local transport cannot fetch
@@ -83,6 +125,15 @@ impl CloneOptions {
             if b.starts_with('-') || !git2::Branch::name_is_valid(b).unwrap_or(false) {
                 return Err(format!("'{}' is not a valid branch name", b));
             }
+        }
+        for f in &self.extra_flags {
+            if let Some(e) = extra_flag_error(f) {
+                return Err(e);
+            }
+        }
+        let filters = self.extra_flags.iter().filter(|f| f.starts_with("--filter=")).count() + usize::from(self.blobless);
+        if filters > 1 {
+            return Err("Only one partial clone filter can be used (blobless or --filter)".into());
         }
         for p in &self.sparse {
             let bad = p.starts_with('-') || p.contains(['\n', '\r', '\0', '*', '?', '[', '\\']) || p.split('/').any(|c| c.is_empty() || c == "." || c == "..");
@@ -128,6 +179,10 @@ pub fn cli_args(opts: &CloneOptions, url: &str, dest: &str) -> Vec<String> {
     if opts.recurse_submodules {
         args.push("--recurse-submodules".into());
     }
+    if opts.blobless {
+        args.push("--filter=blob:none".into());
+    }
+    args.extend(opts.extra_flags.iter().cloned());
     args.extend(["--".to_string(), url.to_string(), dest.to_string()]);
     args
 }
@@ -333,8 +388,11 @@ mod tests {
             single_branch: true,
             sparse: vec![" /src/app/ ".into(), "".into()],
             recurse_submodules: false,
+            blobless: false,
+            extra_flags: vec![" --no-tags ".into(), "".into()],
         };
         let o = raw.normalized();
+        assert_eq!(o.extra_flags, vec!["--no-tags".to_string()]);
         assert_eq!(o.depth, None);
         assert_eq!(o.since, None);
         assert_eq!(o.branch.as_deref(), Some("main"));
@@ -361,6 +419,24 @@ mod tests {
     }
 
     #[test]
+    fn extra_flags_are_an_allow_list() {
+        for ok in ["--no-tags", "--jobs=8", "--filter=tree:0", "--filter=blob:limit=1m", "--filter=blob:limit=2048", "--reject-shallow"] {
+            assert!(extra_flag_error(ok).is_none(), "{ok}");
+        }
+        for bad in [
+            "--upload-pack=touch /tmp/x", "-u", "--config=core.sshCommand=calc", "-c", "--template=/etc", "--origin=x", "--jobs", "--jobs=0",
+            "--jobs=65", "--filter=blob:none;x", "--filter=blob:limit=", "--filter=blob:limit=1mm", "--no-tags --depth=1", "--no-tags
+--bare", "--bare", "",
+        ] {
+            assert!(extra_flag_error(bad).is_some(), "{bad:?}");
+        }
+        let both = CloneOptions { blobless: true, extra_flags: vec!["--filter=tree:0".into()], ..Default::default() };
+        assert!(both.validate().is_err());
+        assert!(CloneOptions { extra_flags: vec!["--no-tags".into()], ..Default::default() }.needs_cli());
+        assert!(CloneOptions { blobless: true, ..Default::default() }.needs_cli());
+    }
+
+    #[test]
     fn local_urls() {
         for local in ["file:///C:/r.git", "FILE:///srv/r.git", "C:\\repos\\r","/srv/r.git", "../r.git"] {
             assert!(is_local_url(local), "{local}");
@@ -384,6 +460,8 @@ mod tests {
             cli_args(&o, "-u", "C:/dest"),
             ["clone", "--progress", "--shallow-since=2026-01-01", "--single-branch", "--branch=dev", "--sparse", "--recurse-submodules", "--", "-u", "C:/dest"]
         );
+        let o = CloneOptions { blobless: true, extra_flags: vec!["--no-tags".into()], ..Default::default() };
+        assert_eq!(cli_args(&o, "u", "d"), ["clone", "--progress", "--filter=blob:none", "--no-tags", "--", "u", "d"]);
         assert_eq!(cli_args(&CloneOptions { depth: Some(5), ..Default::default() }, "u", "d"), ["clone", "--progress", "--depth=5", "--", "u", "d"]);
     }
 

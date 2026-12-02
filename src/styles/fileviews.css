@@ -6,7 +6,7 @@
   font-family: var(--code-font, var(--font-mono));
   font-size: var(--code-size, 12px);
 }
-.dv-lines { line-height: 1.65; }
+.dv-lines { --code-line: calc(var(--code-size, 12px) * 1.65); line-height: var(--code-line); }
 .dv-code, .fv-editor .cm-content { tab-size: var(--code-tab-size, 4); -moz-tab-size: var(--code-tab-size, 4); }
 .dv-ln { font-size: 0.875em; }
 
@@ -14,14 +14,15 @@
 :root[data-line-numbers="off"] .dv-lines.with-blame .dv-row { grid-template-columns: 120px 0 0 18px 1fr; }
 :root[data-line-numbers="off"] .dv-srow { grid-template-columns: 0 minmax(0, 1fr) 0 minmax(0, 1fr); }
 :root[data-line-numbers="off"] .fv-code-row { grid-template-columns: 0 1fr; }
-:root[data-line-numbers="off"] .fv-blame-row { grid-template-columns: 240px 0 1fr; }
+:root[data-line-numbers="off"] .fv-blame-run { grid-template-columns: 240px 1fr; }
+:root[data-line-numbers="off"] .fv-blame-row { grid-template-columns: 0 1fr; }
 :root[data-line-numbers="off"] .dv-ln { padding: 0; overflow: hidden; }
 
 .dv-lines.wrap { width: 100%; }
 .dv-lines.wrap .dv-code { white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Shrinks and wraps: as a rigid block it pushed its last buttons (History, Blame, External diff) out of the panel. */
-.diff-toolbar-right { flex-wrap: wrap; row-gap: 4px; justify-content: flex-end; flex-shrink: 1; min-width: 0; }
+.diff-toolbar-right { flex-wrap: wrap; row-gap: 4px; flex-shrink: 1; min-width: 0; }
 .diff-tool-btn.icon { min-width: 26px; padding-left: 6px; padding-right: 6px; }
 
 /* ── Syntax tokens (@lezer/highlight classHighlighter) ────────────────────── */
@@ -80,12 +81,12 @@
   margin-left: 8px; font-family: var(--font-mono); font-size: 11px; color: var(--fg-3);
   padding: 1px 6px; border-radius: 8px; background: var(--bg-3);
 }
-.fv-rev-reset { border: none; background: transparent; color: var(--accent-2); cursor: pointer; font: inherit; font-size: 11.5px; }
-.fv-rev-reset:hover { text-decoration: underline; }
+.fv-rev-reset { border: none; background: transparent; color: var(--fg-2); cursor: pointer; font: inherit; font-size: 11.5px; text-decoration: underline; text-underline-offset: 2px; }
+.fv-rev-reset:hover { color: var(--fg); }
 .fv > .dv-content, .fv > .fv-history { flex: 1; min-height: 0; }
 .fv-file-meta { font-size: 11.5px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .fv-encoding { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg-3); }
-.fv-encoding select { height: 24px; padding: 0 6px; font-size: 11.5px; width: auto; }
+.fv-encoding select { height: 24px; padding: 0 6px; font-size: 11.5px; width: auto; max-width: 170px; }
 
 /* ── History ──────────────────────────────────────────────────────────────── */
 .fv-history { display: grid; grid-template-columns: minmax(220px, 30%) 1fr; }
@@ -98,7 +99,10 @@
 .fv-commit:hover { background: var(--bg-3); }
 .fv-commit.active { background: var(--accent-soft); color: var(--fg); }
 .fv-commit-msg { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fv-commit-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-3); min-width: 0; }
+.fv-commit-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-3); min-width: 0; white-space: nowrap; }
+.fv-commit-meta > * { flex-shrink: 0; }
+.fv-commit-meta > .fv-author { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fv-history .dv-toolbar .diff-toolbar-right { flex-wrap: wrap; overflow: visible; justify-content: flex-end; }
 .fv-commit-rename { font-size: 11px; color: var(--fg-4); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fv-sha { margin-left: auto; font-family: var(--font-mono); color: var(--fg-4); }
 .fv-status { font-family: var(--font-mono); font-size: 10px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: var(--bg-3); }
@@ -109,19 +113,23 @@
 
 /* ── Blame and plain code ─────────────────────────────────────────────────── */
 .fv-code-row { display: grid; grid-template-columns: 52px 1fr; }
+.fv-code-row.fv-row-selected { background: color-mix(in oklch, var(--focus-ring) 16%, transparent); }
 .fv-code-row .dv-code, .fv-blame-row .dv-code { padding-left: 10px; }
-.fv-blame-row { display: grid; grid-template-columns: clamp(170px, 26%, 280px) 52px 1fr; }
-.fv-blame-row.run-start { border-top: 1px solid var(--border); }
-.fv-blame-row.run-start:first-child { border-top: none; }
+.fv-blame-run { display: grid; grid-template-columns: clamp(170px, 26%, 280px) 1fr; border-top: 1px solid var(--border); }
+.fv-blame-run:first-child { border-top: none; }
+.fv-blame-rows { min-width: 0; }
+.fv-blame-row { display: grid; grid-template-columns: 52px 1fr; }
+/* overflow: clip (not hidden) keeps the gutter from becoming the scroll container of its sticky note. */
 .fv-blame-gutter {
-  display: flex; gap: 6px; align-items: baseline; padding: 0 8px; overflow: hidden; white-space: nowrap;
-  font-family: var(--font-ui); font-size: 11px; color: var(--fg-3); background: var(--bg-2); user-select: none;
+  padding: 0 8px; overflow: clip; white-space: nowrap;
+  font-family: var(--font-ui); font-size: 11px; line-height: var(--code-line); color: var(--fg-3); background: var(--bg-2); user-select: none;
   box-shadow: inset 3px 0 0 color-mix(in oklch, var(--accent) calc(var(--heat, 0) * 100%), var(--border));
 }
+.fv-blame-note { position: sticky; top: 0; display: flex; gap: 6px; align-items: baseline; }
 .fv-blame-gutter.clickable { cursor: pointer; }
 .fv-blame-gutter.clickable:hover { background: var(--bg-3); color: var(--fg); }
-.fv-blame-row.uncommitted .fv-blame-gutter { box-shadow: inset 3px 0 0 var(--added); color: var(--added); }
-.fv-blame-row.uncommitted .dv-code { background: color-mix(in oklch, var(--added) 8%, transparent); }
+.fv-blame-run.uncommitted .fv-blame-gutter { box-shadow: inset 3px 0 0 var(--added); color: var(--added); }
+.fv-blame-run.uncommitted .dv-code { background: color-mix(in oklch, var(--added) 8%, transparent); }
 .fv-blame-author { color: var(--fg-2); max-width: 90px; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
 .fv-blame-age { color: var(--fg-4); flex-shrink: 0; }
 .fv-blame-msg { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -181,3 +189,39 @@
 /* Disabled primary actions read as unavailable, not as errors. */
 .diff-tool-btn.accent:disabled { background: var(--bg-2); color: var(--fg-4); border-color: var(--border); }
 .fv-editor .cm-scroller::-webkit-scrollbar-corner { background: var(--bg); }
+
+/* Find bar of the read-only code views. */
+/* The zero-height anchor sits between the toolbar and the body: the bar floats over the body's top-right corner, never over the toolbar controls. */
+.find-anchor { position: relative; height: 0; flex-shrink: 0; z-index: 5; }
+.find-anchor ~ .dv-body { scroll-padding-top: 40px; }
+.find-bar { position: absolute; top: 4px; right: 16px; z-index: 5; display: flex; align-items: center; gap: 4px; max-width: calc(100% - 32px); padding: 4px 6px; background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: var(--radius-md, 6px); box-shadow: var(--shadow-md); }
+.find-bar:has(.find-input.invalid) { border-color: var(--fix); }
+.find-input { flex: 0 1 220px; min-width: 80px; height: 26px; }
+.find-input.invalid { border-color: var(--fix); box-shadow: 0 0 0 1px var(--fix); }
+.find-count { min-width: 64px; font-size: 11.5px; color: var(--fg-3); white-space: nowrap; }
+.find-count.none { color: var(--fix); }
+.find-case { font-weight: 600; }
+/* Neutral yellow, away from the add (green) and remove (red) line colours. */
+::highlight(gitsu-find) { background-color: color-mix(in oklch, oklch(0.85 0.16 95) 45%, transparent); color: inherit; }
+::highlight(gitsu-find-current) { background-color: oklch(0.82 0.17 70); color: oklch(0.2 0.02 70); text-decoration: underline; text-decoration-thickness: 2px; }
+
+/* CodeMirror search panel, themed like the app (file editor and merge output). */
+.fv-editor .cm-panels, .mt-output-host .cm-panels { background: var(--bg-2); color: var(--fg-2); border-color: var(--border); }
+.cm-search { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 6px 10px; font-size: 12px; }
+.cm-search br { display: none; }
+.cm-search input.cm-textfield { background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; height: 26px; font: inherit; }
+.cm-search input.cm-textfield:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cm-search button.cm-button { background: var(--bg-3); color: var(--fg-2); border: 1px solid var(--border); border-radius: 4px; padding: 3px 8px; height: 26px; font: inherit; background-image: none; cursor: pointer; }
+.cm-search button.cm-button:hover { background: color-mix(in oklch, var(--bg-3), var(--fg) 8%); color: var(--fg); }
+.cm-search button.cm-button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cm-search label { position: relative; display: inline-flex; align-items: center; height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: 4px; color: var(--fg-3); cursor: pointer; user-select: none; }
+.cm-search label:hover { color: var(--fg); }
+.cm-search label input[type=checkbox] { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.cm-search label:has(input:checked) { background: var(--fix-soft); border-color: var(--fix); color: var(--fg); }
+.cm-search label:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cm-search [name=close] { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; background: none; border: 1px solid transparent; border-radius: 4px; color: var(--fg-3); font-size: 16px; line-height: 1; cursor: pointer; position: static; margin-left: auto; }
+.cm-search [name=close]:hover { background: var(--bg-3); color: var(--fg); }
+.cm-search [name=close]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.cm-search input.cm-textfield { flex: 1 1 140px; min-width: 100px; max-width: 260px; }
+.cm-searchMatch { background-color: color-mix(in oklch, var(--fix) 35%, transparent); }
+.cm-searchMatch.cm-searchMatch-selected { background-color: color-mix(in oklch, var(--accent) 55%, transparent); }

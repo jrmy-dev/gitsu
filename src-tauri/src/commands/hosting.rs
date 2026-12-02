@@ -99,6 +99,24 @@ pub async fn cmd_checkout_pr(
     .await
 }
 
+/// Fetches a pull request's head so it can be shown in the graph and compared with its base.
+#[tauri::command]
+pub async fn cmd_fetch_pr_head(
+    state: tauri::State<'_, AppState>,
+    repo_id: String,
+    source: crate::git::pr_checkout::PrSource,
+    base_sha: Option<String>,
+    head_sha: Option<String>,
+    interactive: Option<bool>,
+) -> Result<crate::git::pr_checkout::PrHeadFetch, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let prompter = prompter_for(interactive);
+    blocking_write(write_lock(&repo_path), move || {
+        crate::git::prompt::with_prompter(prompter, || crate::git::pr_checkout::fetch_pr_head(&repo_path, &source, base_sha.as_deref(), head_sha.as_deref()))
+    })
+    .await
+}
+
 /// `<number>-<slug>` for a branch made from an issue.
 #[tauri::command]
 pub async fn cmd_issue_branch_name(number: u32, title: String) -> Result<String, String> {

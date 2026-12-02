@@ -20,9 +20,38 @@ impl ProviderType {
         match self {
             ProviderType::GitHub => "https://github.com/settings/tokens",
             ProviderType::GitLab => "https://gitlab.com/-/profile/personal_access_tokens",
-            ProviderType::Bitbucket => "https://support.atlassian.com/bitbucket-cloud/docs/create-a-repository-access-token/",
+            ProviderType::Bitbucket => "https://id.atlassian.com/manage-profile/security/api-tokens",
         }
     }
+}
+
+/// Page for creating a Bitbucket repository, project or workspace access token.
+pub const BITBUCKET_ACCESS_TOKEN_PAGE: &str = "https://support.atlassian.com/bitbucket-cloud/docs/create-a-repository-access-token/";
+
+const BITBUCKET_BASIC_PREFIX: &str = "basic:";
+
+/// What the keychain holds for a Bitbucket account. A bare string is a token sent as Bearer
+/// (access tokens, and API tokens without an e-mail). An API token used with the Atlassian
+/// account e-mail (Basic) is stored as `basic:<email>:<token>`; Git always gets the bare token.
+pub fn bitbucket_secret(email: Option<&str>, token: &str) -> String {
+    match email.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(e) => format!("{}{}:{}", BITBUCKET_BASIC_PREFIX, e, token),
+        None => token.to_string(),
+    }
+}
+
+/// `(email, token)` of a stored Bitbucket secret. An e-mail address has no ':' but a token may.
+pub fn split_bitbucket_secret(secret: &str) -> (Option<&str>, &str) {
+    match secret.strip_prefix(BITBUCKET_BASIC_PREFIX).and_then(|rest| rest.split_once(':')) {
+        Some((email, token)) => (Some(email), token),
+        None => (None, secret),
+    }
+}
+
+/// Git over HTTPS user name: API tokens (stored with an e-mail) use Atlassian's static name for
+/// them, access tokens `x-token-auth`.
+pub fn bitbucket_git_user(secret: &str) -> &'static str {
+    if split_bitbucket_secret(secret).0.is_some() { "x-bitbucket-api-token-auth" } else { "x-token-auth" }
 }
 
 impl std::str::FromStr for ProviderType {
@@ -143,4 +172,24 @@ pub struct CommitStatus {
     pub state: StatusState,
     pub description: Option<String>,
     pub contexts: Vec<StatusContext>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitbucket_secret_round_trips() {
+        assert_eq!(bitbucket_secret(None, "ATATT3x=9"), "ATATT3x=9");
+        assert_eq!(bitbucket_secret(Some("  "), "tok"), "tok");
+        let s = bitbucket_secret(Some("me@example.com"), "ATATT3x=9");
+        assert_eq!(s, "basic:me@example.com:ATATT3x=9");
+        assert_eq!(split_bitbucket_secret(&s), (Some("me@example.com"), "ATATT3x=9"));
+        assert_eq!(split_bitbucket_secret("legacy-token"), (None, "legacy-token"));
+        assert_eq!(split_bitbucket_secret("basic:no-colon"), (None, "basic:no-colon"));
+        let tricky = bitbucket_secret(Some("me@example.com"), "AT:TA:TT");
+        assert_eq!(split_bitbucket_secret(&tricky), (Some("me@example.com"), "AT:TA:TT"));
+        assert_eq!(bitbucket_git_user(&tricky), "x-bitbucket-api-token-auth");
+        assert_eq!(bitbucket_git_user("access-token"), "x-token-auth");
+    }
 }

@@ -8,7 +8,7 @@ export interface RemoteInfo {
   hosted?: boolean;
 }
 
-const NOT_HOSTED = 'not on GitHub, GitLab or Bitbucket: connect its server, or add it under Web links, in Settings › Accounts';
+const NOT_HOSTED = 'not on GitHub, GitLab or Bitbucket (other servers: Settings › Accounts)';
 
 /**
  * Why "Copy link" / "Open on the web" cannot work for `remote` (null: the backend's default choice,
@@ -16,8 +16,14 @@ const NOT_HOSTED = 'not on GitHub, GitLab or Bitbucket: connect its server, or a
  */
 export function linkUnavailableReason(remotes: readonly RemoteInfo[], remote: string | null): string | null {
   if (!remotes.length) return 'No remote';
-  if (remote) return remotes.find(r => r.name === remote)?.hosted === false ? `Remote ${remote} is ${NOT_HOSTED}` : null;
-  return remotes.some(r => r.hosted !== false) ? null : `No remote is ${NOT_HOSTED}`;
+  if (remote) return remotes.find(r => r.name === remote)?.hosted === false ? `${remote} is ${NOT_HOSTED}` : null;
+  return remotes.some(r => r.hosted !== false) ? null : 'No GitHub, GitLab or Bitbucket remote (other servers: Settings › Accounts)';
+}
+
+/** Short form of a `linkUnavailableReason` for the hint column of a menu row; the full sentence stays in the tooltip. */
+export function shortLinkReason(reason: string | null | undefined): string | undefined {
+  if (!reason) return undefined;
+  return /GitHub, GitLab or Bitbucket/.test(reason) ? 'No hosted remote' : reason;
 }
 
 /** Returns an error message, or null when `name` is a valid new remote name. */

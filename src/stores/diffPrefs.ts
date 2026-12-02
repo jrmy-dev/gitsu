@@ -11,10 +11,12 @@ export interface DiffPrefs {
   ignoreWhitespace: boolean;
   /** null: follow the "word wrap" editor setting. */
   wrap: boolean | null;
+  /** Highlight the changed words inside paired removed / added lines. */
+  wordDiff: boolean;
 }
 
 const KEY = 'gitsu_diff_prefs';
-const DEFAULTS: DiffPrefs = { layout: 'hunks', ignoreWhitespace: false, wrap: null };
+const DEFAULTS: DiffPrefs = { layout: 'hunks', ignoreWhitespace: false, wrap: null, wordDiff: true };
 
 export function parseDiffPrefs(raw: unknown): DiffPrefs {
   if (!raw || typeof raw !== 'object') return { ...DEFAULTS };
@@ -23,6 +25,7 @@ export function parseDiffPrefs(raw: unknown): DiffPrefs {
     layout: r.layout === 'full' ? 'full' : 'hunks',
     ignoreWhitespace: r.ignoreWhitespace === true,
     wrap: typeof r.wrap === 'boolean' ? r.wrap : null,
+    wordDiff: r.wordDiff !== false,
   };
 }
 

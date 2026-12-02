@@ -216,3 +216,13 @@ export function recomposeSubtitle(commitCount: number, base: string | null | und
   const count = `${commitCount} unpushed commit${commitCount === 1 ? '' : 's'}`;
   return `${count}${base ? ` above ${base.slice(0, 7)}` : ''} · review before rewriting`;
 }
+
+/** "@@ -5,7 +5,7 @@ DEFAULTS" as "DEFAULTS · lines 5–11"; anything else is returned unchanged. */
+export function hunkLabel(label: string): string {
+  const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@\s*(.*)$/.exec(label.trim());
+  if (!m) return label;
+  const start = Number(m[1]);
+  const count = m[2] === undefined ? 1 : Number(m[2]);
+  const range = count <= 1 ? `line ${start}` : `lines ${start}–${start + count - 1}`;
+  return m[3] ? `${m[3]} · ${range}` : range;
+}

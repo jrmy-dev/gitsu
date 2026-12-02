@@ -13,7 +13,8 @@ export function GraphSettings(): JSX.Element {
 
   return (
     <div class="settings-section modal-form" style="padding-top:8px">
-      <label class="form-label" for="settings-graph-initial">Commits loaded at first</label>
+      <p class="settings-hint">Author avatars and dates follow Settings › Appearance.</p>
+      <label class="form-label" for="settings-graph-initial" style="margin-top:12px">Commits loaded at first</label>
       <input
         id="settings-graph-initial"
         class="form-input"
@@ -43,7 +44,6 @@ export function GraphSettings(): JSX.Element {
         />
         Show uncommitted changes of the other worktrees
       </label>
-      <p class="settings-hint">Author avatars and dates follow Settings › Appearance.</p>
     </div>
   );
 }

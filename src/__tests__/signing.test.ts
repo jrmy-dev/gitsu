@@ -19,6 +19,9 @@ describe('signature helpers', () => {
     expect(signatureDetails(info({ format: 'ssh', signer: 'jane@example.com', fingerprint: 'SHA256:x', status: 'unverified', detail: 'no allowed signers file' }))).toEqual([
       'Unverified SSH signature', 'Signer: jane@example.com', 'Fingerprint: SHA256:x', 'no allowed signers file',
     ]);
+    const verified = info({ format: 'ssh', signer: 'jane@example.com', key_id: 'K1', status: 'verified', detail: 'Good "git" signature' });
+    expect(signatureDetails(verified)).toEqual(['Verified SSH signature', 'Signer: jane@example.com', 'Key ID: K1']);
+    expect(signatureDetails(verified, true).at(-1)).toBe('Good "git" signature');
     expect(formatLabel('x509')).toBe('X.509');
   });
 

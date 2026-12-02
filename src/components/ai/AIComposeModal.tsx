@@ -9,7 +9,7 @@ import { exclusive } from '../../gitActions';
 import { errorMessage } from '../../utils/errorHandler';
 import { ensureAiConsent } from '../../actions/aiActions';
 import {
-  dropGroup, moveGroup, moveUnits, planFromDraft, planProblem, recomposeSubtitle, setMessage, splitFiles, toGroupSpecs, unitsByFile,
+  dropGroup, moveGroup, moveUnits, planFromDraft, planProblem, hunkLabel, recomposeSubtitle, setMessage, splitFiles, toGroupSpecs, unitsByFile,
   type ChangeUnit, type ComposeDraft, type ComposePlan, type ComposeSource,
 } from '../../utils/aiCompose';
 import '../../styles/ai.css';
@@ -139,7 +139,7 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
                 {(u: ChangeUnit) => (
                   <div class="ai-unit">
                     <button class="ai-unit-toggle" onClick={() => setOpenPatch(openPatch() === u.id ? null : u.id)} aria-expanded={openPatch() === u.id}>
-                      <span class="ai-unit-label">{u.hunk === null ? u.label : `Hunk ${u.hunk + 1} · ${u.label}`}</span>
+                      <span class="ai-unit-label">{u.hunk === null ? u.label : `Hunk ${u.hunk + 1} · ${hunkLabel(u.label)}`}</span>
                       <span class="ai-unit-stat"><span class="add">+{u.added}</span> <span class="rem">−{u.removed}</span></span>
                     </button>
                     <Show when={file.units.length > 1}>
@@ -182,13 +182,17 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
           <Show when={problem() && phase() === 'review'}>
             <span class="ai-problem">{problem()}</span>
           </Show>
-          <button class="btn-secondary" disabled={busy()} onClick={() => void prepare()}>
-            {phase() === 'loading' ? 'Proposing…' : draft() ? '↻ Propose again' : 'Propose commits'}
-          </button>
+          <Show when={phase() !== 'loading'}>
+            <button class="btn-secondary" disabled={busy()} onClick={() => void prepare()}>
+              {draft() ? '↻ Propose again' : 'Propose commits'}
+            </button>
+          </Show>
           <button class="btn-secondary" disabled={phase() === 'applying'} onClick={() => closeModal()}>Cancel</button>
-          <button class="btn-primary" disabled={!draft() || !!problem() || busy()} onClick={() => void apply()}>
-            {phase() === 'applying' ? 'Committing…' : plan().groups.length === 0 ? 'Create commits' : `Create ${plan().groups.length} commit${plan().groups.length === 1 ? '' : 's'}`}
-          </button>
+          <Show when={phase() !== 'loading'}>
+            <button class="btn-primary" disabled={!draft() || !!problem() || busy()} onClick={() => void apply()}>
+              {phase() === 'applying' ? 'Committing…' : plan().groups.length === 0 ? 'Create commits' : `Create ${plan().groups.length} commit${plan().groups.length === 1 ? '' : 's'}`}
+            </button>
+          </Show>
         </>
       }
     >

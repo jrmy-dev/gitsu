@@ -8,7 +8,7 @@ import { changeStarts, nextChange } from '../utils/diffNav';
 import { applyEol, defaultEol, detectEol, formatBytes, hasMixedEol, imageMime, isImagePath, isMarkdownPath, normalizeEol } from '../utils/textFile';
 import { diffViewArg, diffViewKey, parseDiffPrefs } from '../stores/diffPrefs';
 import { cssFontFamily, settingsFromBackend, settingsToBackend } from '../stores/appStore';
-import { blameHeat } from '../components/fileview/BlameView';
+import { blameHeat, blameRuns } from '../components/fileview/BlameView';
 import { parseUnifiedDiff } from '../utils/diffParser';
 
 describe('tokensToLines', () => {
@@ -154,16 +154,16 @@ describe('line endings and file kinds', () => {
 
 describe('diff preferences', () => {
   it('parses stored prefs defensively', () => {
-    expect(parseDiffPrefs(null)).toEqual({ layout: 'hunks', ignoreWhitespace: false, wrap: null });
-    expect(parseDiffPrefs({ layout: 'full', ignoreWhitespace: true, wrap: false })).toEqual({ layout: 'full', ignoreWhitespace: true, wrap: false });
-    expect(parseDiffPrefs({ layout: 'weird', wrap: 'yes' })).toEqual({ layout: 'hunks', ignoreWhitespace: false, wrap: null });
+    expect(parseDiffPrefs(null)).toEqual({ layout: 'hunks', ignoreWhitespace: false, wrap: null, wordDiff: true });
+    expect(parseDiffPrefs({ layout: 'full', ignoreWhitespace: true, wrap: false, wordDiff: false })).toEqual({ layout: 'full', ignoreWhitespace: true, wrap: false, wordDiff: false });
+    expect(parseDiffPrefs({ layout: 'weird', wrap: 'yes' })).toEqual({ layout: 'hunks', ignoreWhitespace: false, wrap: null, wordDiff: true });
   });
 
   it('sends a view only when it differs from the stageable default', () => {
-    expect(diffViewArg({ layout: 'hunks', ignoreWhitespace: false, wrap: true })).toBeUndefined();
-    expect(diffViewArg({ layout: 'full', ignoreWhitespace: false, wrap: null })).toEqual({ ignoreWhitespace: false, fullFile: true });
-    expect(diffViewArg({ layout: 'hunks', ignoreWhitespace: true, wrap: null })).toEqual({ ignoreWhitespace: true, fullFile: false });
-    expect(diffViewKey({ layout: 'hunks', ignoreWhitespace: false, wrap: true })).toBe(diffViewKey({ layout: 'hunks', ignoreWhitespace: false, wrap: false }));
+    expect(diffViewArg({ layout: 'hunks', ignoreWhitespace: false, wrap: true, wordDiff: true })).toBeUndefined();
+    expect(diffViewArg({ layout: 'full', ignoreWhitespace: false, wrap: null, wordDiff: true })).toEqual({ ignoreWhitespace: false, fullFile: true });
+    expect(diffViewArg({ layout: 'hunks', ignoreWhitespace: true, wrap: null, wordDiff: true })).toEqual({ ignoreWhitespace: true, fullFile: false });
+    expect(diffViewKey({ layout: 'hunks', ignoreWhitespace: false, wrap: true, wordDiff: true })).toBe(diffViewKey({ layout: 'hunks', ignoreWhitespace: false, wrap: false, wordDiff: true }));
   });
 });
 
@@ -196,5 +196,18 @@ describe('blame and history helpers', () => {
     expect(heat(200)).toBe(0.5);
     expect(heat(300)).toBe(1);
     expect(blameHeat([{ date: 5, committed: true }])(5)).toBe(1);
+  });
+  it('groups consecutive lines of one commit into runs', () => {
+    const b = ['a', 'a', 'b', 'a'].map(sha => ({ sha }));
+    expect(blameRuns(b, 4).map(r => [r.start, r.end])).toEqual([[0, 2], [2, 3], [3, 4]]);
+    expect(blameRuns(b, 1).map(r => [r.start, r.end])).toEqual([[0, 1]]);
+    expect(blameRuns([], 0)).toEqual([]);
+  });
+});
+
+describe('blame runs with missing data', () => {
+  it('never merges lines without blame into a run', () => {
+    const b = [{ sha: 'a' }, undefined, undefined, { sha: 'a' }] as unknown as { sha: string }[];
+    expect(blameRuns(b, 4).map(r => [r.start, r.end])).toEqual([[0, 1], [1, 2], [2, 3], [3, 4]]);
   });
 });

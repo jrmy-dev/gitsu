@@ -55,7 +55,7 @@ export function SparseCheckoutModal(props: { repoId: string }) {
   };
 
   const disable = async () => {
-    const ok = await confirm({ title: 'Disable sparse checkout', message: 'Every file of the repository is checked out again. This can take a while on a large repository.', confirmLabel: 'Disable' });
+    const ok = await confirm({ title: 'Disable sparse checkout?', message: 'Every file of the repository is checked out again. This can take a while on a large repository. Nothing is lost, and you can enable sparse checkout again.', confirmLabel: 'Disable sparse checkout' });
     if (ok) void run('disable sparse checkout', () => invoke('cmd_sparse_disable', { repoId: props.repoId }), 'Sparse checkout disabled');
   };
 

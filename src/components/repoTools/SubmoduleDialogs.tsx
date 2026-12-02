@@ -7,7 +7,10 @@ import { exclusive } from '../../gitActions';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 import { loadRepoSettings } from '../../stores/repoSettings';
-import { submodulePathFromUrl, type SubmoduleInfo, type SubmoduleRepoSettings } from '../../repoTools/submodules';
+import {
+  commitPointerBlocker, commitSubmodulePointers, discardChangesBlocker, discardSubmoduleChanges, submodulePathFromUrl,
+  type SubmoduleInfo, type SubmoduleRepoSettings,
+} from '../../repoTools/submodules';
 
 export function AddSubmoduleModal(props: { repoId: string }) {
   const [url, setUrl] = createSignal('');
@@ -70,6 +73,15 @@ export function EditSubmoduleModal(props: { repoId: string }) {
   const [branch, setBranch] = createSignal(initialBranch);
   const [busy, setBusy] = createSignal(false);
 
+  async function pointerAction(run: () => Promise<boolean>) {
+    setBusy(true);
+    try {
+      if (await run()) closeModal();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const changed = () => url().trim() !== sub.url || branch().trim() !== initialBranch;
   const canSave = () => !busy() && !!url().trim() && changed();
 
@@ -116,6 +128,22 @@ export function EditSubmoduleModal(props: { repoId: string }) {
         <label class="form-label" style="margin-top:10px">Branch to follow</label>
         <input class="form-input mono" placeholder="Remote default branch" value={branch()} onInput={e => setBranch(e.currentTarget.value)} />
         <p class="settings-hint">Saved in <code>.gitmodules</code> (staged) and copied to the local configuration (<code>git submodule sync</code>).</p>
+
+        <div class="form-label" style="font-weight:600;margin-top:16px">Pointer</div>
+        <p class="settings-hint">
+          This repository records <code>{sub.recorded_sha.slice(0, 7) || 'none'}</code>
+          <Show when={sub.pointer_changed}>; the checked-out commit is <code>{sub.sha.slice(0, 7)}</code></Show>.
+        </p>
+        <div class="lc-row">
+          <button class="btn-secondary" disabled={busy() || !!commitPointerBlocker(sub)} onClick={() => void pointerAction(() => commitSubmodulePointers(props.repoId, sub.path))}>Commit pointer change</button>
+          <button class="btn-secondary" disabled={busy() || !!discardChangesBlocker(sub)} onClick={() => void pointerAction(() => discardSubmoduleChanges(props.repoId, sub))}>Discard submodule changes…</button>
+        </div>
+        <Show when={commitPointerBlocker(sub) || discardChangesBlocker(sub)}>
+          <p class="settings-hint">
+            <Show when={commitPointerBlocker(sub)}>{(r) => <span>Commit pointer change: {r()}. </span>}</Show>
+            <Show when={discardChangesBlocker(sub)}>{(r) => <span>Discard changes: {r()}.</span>}</Show>
+          </p>
+        </Show>
       </div>
     </ModalFrame>
   );

@@ -9,6 +9,10 @@ export interface CloneOptionsInput {
   /** One folder per line. */
   sparse: string;
   recurseSubmodules: boolean;
+  /** Partial clone without file contents (`--filter=blob:none`). */
+  blobless: boolean;
+  /** Extra `git clone` flags, whitespace separated. */
+  extraFlags: string;
 }
 
 export interface CloneOptionsPayload {
@@ -18,6 +22,8 @@ export interface CloneOptionsPayload {
   single_branch: boolean;
   sparse: string[];
   recurse_submodules: boolean;
+  blobless: boolean;
+  extra_flags: string[];
 }
 
 export interface CloneProgress {
@@ -44,6 +50,7 @@ export interface HostedRepo {
 
 export const EMPTY_CLONE_OPTIONS: CloneOptionsInput = {
   depth: '', since: '', branch: '', singleBranch: false, sparse: '', recurseSubmodules: false,
+  blobless: false, extraFlags: '',
 };
 
 export function toClonePayload(o: CloneOptionsInput): CloneOptionsPayload {
@@ -55,13 +62,36 @@ export function toClonePayload(o: CloneOptionsInput): CloneOptionsPayload {
     single_branch: o.singleBranch,
     sparse: o.sparse.split(/\r?\n/).map(s => s.trim().replace(/^\/+|\/+$/g, '')).filter(Boolean),
     recurse_submodules: o.recurseSubmodules,
+    blobless: o.blobless,
+    extra_flags: o.extraFlags.split(/\s+/).filter(Boolean),
   };
+}
+
+export const EXTRA_FLAG_HINT =
+  'Allowed: --no-tags, --no-single-branch, --shallow-submodules, --no-hardlinks, --reject-shallow, --jobs=N, --filter=tree:0, --filter=blob:limit=SIZE';
+
+/** Why `flag` cannot be passed to `git clone`, or null. Mirrors the backend allow-list. */
+export function extraFlagError(flag: string): string | null {
+  const bad = (hint: string) => `'${flag}' is not an allowed clone flag (${hint})`;
+  if (['--no-tags', '--no-single-branch', '--shallow-submodules', '--no-hardlinks', '--reject-shallow', '--filter=tree:0'].includes(flag)) return null;
+  const jobs = /^--jobs=(\d+)$/.exec(flag);
+  if (jobs) return Number(jobs[1]) >= 1 && Number(jobs[1]) <= 64 ? null : bad('--jobs takes a number from 1 to 64');
+  if (flag.startsWith('--filter=blob:limit=')) {
+    return /^--filter=blob:limit=\d{1,9}[kmgKMG]?$/.test(flag) ? null : bad('--filter=blob:limit takes a size such as 1m');
+  }
+  return bad(EXTRA_FLAG_HINT.toLowerCase());
 }
 
 /** Why the options cannot be used, or null. Mirrors the backend's validation. */
 export function cloneOptionsError(p: CloneOptionsPayload): string | null {
   if (p.depth !== null && p.since) return 'Choose either a depth or a date, not both';
   if (p.depth !== null && p.depth > 1_000_000) return 'Depth must be between 1 and 1,000,000';
+  for (const f of p.extra_flags) {
+    const e = extraFlagError(f);
+    if (e) return e;
+  }
+  const filters = p.extra_flags.filter(f => f.startsWith('--filter=')).length + (p.blobless ? 1 : 0);
+  if (filters > 1) return 'Only one partial clone filter can be used (blobless or --filter)';
   for (const f of p.sparse) {
     if (f.startsWith('-') || /[*?[\\]/.test(f) || f.split('/').some(c => !c || c === '.' || c === '..')) {
       return `'${f}' is not a folder path for sparse checkout (use folders like src/app)`;
@@ -79,7 +109,7 @@ function isLocalUrl(url: string): boolean {
 
 /** The clone goes through the Git CLI (no credential prompt, no transfer percentage). */
 export function cloneUsesCli(p: CloneOptionsPayload, url: string): boolean {
-  return !!p.since || p.sparse.length > 0 || (p.single_branch && !p.branch) || (p.depth !== null && isLocalUrl(url));
+  return !!p.since || p.sparse.length > 0 || p.blobless || p.extra_flags.length > 0 || (p.single_branch && !p.branch) || (p.depth !== null && isLocalUrl(url));
 }
 
 export function formatBytes(n: number): string {

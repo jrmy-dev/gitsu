@@ -66,7 +66,7 @@ export function BisectModal() {
         <input class="form-input mono" placeholder="HEAD" value={bad()} onInput={e => setBad(e.currentTarget.value)} />
         <label class="form-label" style="margin-top:12px">Test command (optional: run the bisect automatically)</label>
         <input class="form-input mono" placeholder="npm test" value={command()} onInput={e => setCommand(e.currentTarget.value)} />
-        <p class="settings-hint">Run in the working tree on each commit: exit code 0 marks it good, 125 skips it, 1–127 mark it bad, anything else stops the run.</p>
+        <p class="settings-hint">Run in the working tree on each commit: exit code 0 marks it good, 125 skips it, any other code from 1 to 127 marks it bad, and anything higher stops the run.</p>
         <div class="bisect-tip">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path d="M7 3v5M7 10v1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>

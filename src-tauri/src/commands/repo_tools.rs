@@ -87,6 +87,29 @@ pub async fn cmd_submodule_removal_risks(state: tauri::State<'_, AppState>, repo
     blocking(move || SubmoduleEngine::removal_risks(&repo_path, &path)).await
 }
 
+/// Initialized submodules sitting on another commit than the one the repository records (an
+/// unstaged pointer change), with what moving them back would leave behind. `discard`: also the
+/// ones with only uncommitted changes. `path` limits it to one submodule.
+#[tauri::command]
+pub async fn cmd_submodule_pointer_loss(state: tauri::State<'_, AppState>, repo_id: String, path: Option<String>, discard: Option<bool>) -> Result<Vec<submodules::PointerLoss>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || SubmoduleEngine::pointer_loss(&repo_path, path.as_deref(), discard.unwrap_or(false))).await
+}
+
+/// Stages the submodule's checked-out commit as its new pointer; the message is a suggestion.
+#[tauri::command]
+pub async fn cmd_stage_submodule_pointer(state: tauri::State<'_, AppState>, repo_id: String, path: String) -> Result<submodules::StagedPointer, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || SubmoduleEngine::stage_pointer(&repo_path, &path)).await
+}
+
+/// Resets a submodule to the commit the repository records and drops its local changes.
+#[tauri::command]
+pub async fn cmd_discard_submodule_changes(state: tauri::State<'_, AppState>, repo_id: String, path: String) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || SubmoduleEngine::discard_changes(&repo_path, &path)).await
+}
+
 /// Changes the URL and/or the followed branch (`branch` "" goes back to the default).
 #[tauri::command]
 pub async fn cmd_edit_submodule(

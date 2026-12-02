@@ -1,4 +1,5 @@
-import { Show, createResource, createSignal, onCleanup } from 'solid-js';
+import { Show, createMemo, createResource, createSignal, onCleanup, onMount } from 'solid-js';
+import { branchLabel, isDetachedBranch } from '../utils/refNames';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
@@ -11,6 +12,9 @@ import { TaskIndicator } from './TaskIndicator';
 import { DEFAULT_ZOOM, resetZoom, zoom } from '../stores/zoomStore';
 import { activityOpen, setActivityOpen } from '../stores/activityStore';
 import { ConflictPredictionIndicator } from './ConflictPredictionIndicator';
+import { launchItems, launchState, startLaunchSummary } from '../hosting/launchpad';
+import { launchCounts, launchCountsLabel } from '../utils/launchpadExtras';
+import { changeSummary } from './graph/graphModel';
 
 export function StatusBar(): JSX.Element {
   const repo   = () => getActiveRepo();
@@ -21,6 +25,8 @@ export function StatusBar(): JSX.Element {
   // Re-render "x minutes ago" without waiting for a repo change.
   const [now, setNow] = createSignal(Date.now() / 1000);
   const tick = setInterval(() => setNow(Date.now() / 1000), 30_000);
+  onMount(startLaunchSummary);
+  const launchLabel = createMemo(() => launchCountsLabel(launchCounts(launchItems() ?? [], launchState(), now())));
   onCleanup(() => clearInterval(tick));
 
   // Re-read on every repo change so merge / rebase / cherry-pick / bisect in progress show up.
@@ -44,11 +50,7 @@ export function StatusBar(): JSX.Element {
   const changes = () => {
     const r = repo();
     if (!r) return '';
-    const parts: string[] = [];
-    if (r.staged_count > 0) parts.push(`${r.staged_count} staged`);
-    if (r.unstaged_count > 0) parts.push(`${r.unstaged_count} modified`);
-    if ((r.untracked_count ?? 0) > 0) parts.push(`${r.untracked_count} untracked`);
-    return parts.join(', ');
+    return changeSummary({ staged: r.staged_count, unstaged: r.unstaged_count, untracked: r.untracked_count });
   };
   const conflicted = () => repo()?.conflicted_count ?? 0;
   const syncBusy = () => busyOp() !== null;
@@ -62,7 +64,7 @@ export function StatusBar(): JSX.Element {
         {(r) => (
           <>
             <span class="sb-dot" classList={{ dirty: r().is_dirty }} title={r().is_dirty ? 'Uncommitted changes' : 'Working tree clean'} />
-            <span class="sb-mono sb-branch" title="Current branch">{r().branch || '(detached)'}</span>
+            <span class="sb-mono sb-branch" title="Current branch">{branchLabel(r().branch, stateLabel())}</span>
             <span class="sb-sep">·</span>
             <button
               class="sb-mono sb-sync-btn"
@@ -88,7 +90,7 @@ export function StatusBar(): JSX.Element {
               <span class="sb-sep">·</span>
               <span class="sb-mono sb-conflicted">{conflicted()} conflicted</span>
             </Show>
-            <Show when={stateLabel()}>
+            <Show when={isDetachedBranch(r().branch) ? null : stateLabel()}>
               {(label) => (
                 <>
                   <span class="sb-sep">·</span>
@@ -131,6 +133,13 @@ export function StatusBar(): JSX.Element {
           title={`Zoom ${zoom()}% — click to reset (${shortcutHint('zoomReset')})`}
           aria-label={`Zoom ${zoom()} percent, reset to 100`}
         >{zoom()}%</button>
+      </Show>
+      <Show when={launchLabel()}>
+        {(label) => (
+          <button class="sb-terminal-toggle" onClick={() => openModal('launchpad')} title="Open Launchpad" aria-label={`Launchpad: ${label()}`}>
+            {label()}
+          </button>
+        )}
       </Show>
       <button
         class="sb-terminal-toggle"

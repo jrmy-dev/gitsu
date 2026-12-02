@@ -197,14 +197,21 @@ pub struct LineSelection {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UndoPlan {
     pub can_undo: bool,
-    /// "checkout", "reset-soft", "reset-mixed" or "none".
+    /// "checkout", "reset-soft", "reset-mixed", "rebase", "discard", "delete-branch",
+    /// "remove-remote" or "none".
     pub action: String,
+    /// "head" (a HEAD reflog entry) or the kind of destructive action recorded by `undo_ops`.
+    #[serde(default)]
+    pub kind: String,
     /// Human-readable description of the undo, or why it is not possible.
     pub description: String,
-    /// Reflog message of the operation being undone.
+    /// Reflog message of the operation being undone (a readable label for the other kinds).
     pub operation: String,
     /// Commit HEAD will point to after the undo.
     pub target_sha: Option<String>,
+    /// The undo would overwrite local changes: it can run after stashing them (`stash_first`).
+    #[serde(default)]
+    pub requires_stash: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

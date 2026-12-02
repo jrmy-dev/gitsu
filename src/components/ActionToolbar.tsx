@@ -140,6 +140,7 @@ export function ActionToolbar() {
         disabled={syncDisabled()} onClick={() => { void runPull(); }} />
       <ToolbarBtn icon={busyIcon('push', <IconPush />)} label={busyOp() === 'push' ? 'Pushing…' : syncLabel('Push')} kbd={shortcutHint('push')} caption="Push"
         disabled={syncDisabled()} onClick={() => { void runPush(); }} />
+      <span class="toolbar-sync-tail">
       <Show
         when={cancellable()}
         fallback={
@@ -155,6 +156,7 @@ export function ActionToolbar() {
       >
         <button class="toolbar-cancel-btn" title={`Cancel ${busyOp()}`} onClick={() => { void cancelSyncOp(); }}>Cancel</button>
       </Show>
+      </span>
       <Show when={syncMenu()} keyed>
         {(m) => (
           <MenuShell x={m.x} y={m.y} onClose={() => setSyncMenu(null)}>

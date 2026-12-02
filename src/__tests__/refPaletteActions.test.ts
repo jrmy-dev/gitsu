@@ -107,10 +107,10 @@ describe('ref and settings palette actions', () => {
     await vi.waitFor(() => expect(activeModal()).toEqual({ name: 'remote', props: { existing: ['origin', 'up'] } }));
   });
 
-  it('offers to fork only remotes on GitHub or GitLab', async () => {
+  it('offers to fork only remotes on GitHub, GitLab or Bitbucket', async () => {
     useRepo();
     const items = (await getPicker('remote-fork')!.load()) as PickerItem[];
-    expect(items.map(i => [i.id, i.disabledReason])).toEqual([['origin', undefined], ['up', 'Not on GitHub or GitLab']]);
+    expect(items.map(i => [i.id, i.disabledReason])).toEqual([['origin', undefined], ['up', undefined]]);
     await getPicker('remote-fork')!.pick(items[0]);
     await vi.waitFor(() => expect(activeModal()).toEqual({ name: 'fork', props: { remoteUrl: REMOTES[0].url, existing: ['origin', 'up'] } }));
   });
@@ -161,7 +161,8 @@ describe('ref helpers', () => {
   it('names the fork service of a remote', () => {
     expect(forkService({ name: 'o', url: 'git@github.com:a/b.git', push_url: null })).toBe('GitHub');
     expect(forkService({ name: 'o', url: 'https://gitlab.com/a/b', push_url: null })).toBe('GitLab');
-    expect(forkService({ name: 'o', url: 'https://bitbucket.org/a/b', push_url: null })).toBeNull();
+    expect(forkService({ name: 'o', url: 'https://bitbucket.org/a/b', push_url: null })).toBe('Bitbucket');
+    expect(forkService({ name: 'o', url: 'https://git.example.com/a/b', push_url: null })).toBeNull();
     expect(forkService(undefined)).toBeNull();
   });
 

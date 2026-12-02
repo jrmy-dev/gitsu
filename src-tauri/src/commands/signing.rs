@@ -70,6 +70,12 @@ fn split<T>(r: Result<Vec<T>, String>) -> (Vec<T>, Option<String>) {
     }
 }
 
+/// Why SSH commit signing cannot work here (Git older than 2.34, OpenSSH older than 8.2), or null.
+#[tauri::command]
+pub async fn cmd_ssh_signing_check() -> Result<Option<String>, String> {
+    blocking(|| Ok(crate::git::signing::check_ssh_signing_support())).await
+}
+
 /// Signs a test text with the repository's (or the global) signing configuration.
 #[tauri::command]
 pub async fn cmd_test_signing(state: tauri::State<'_, AppState>, repo_id: Option<String>) -> Result<SigningTest, String> {

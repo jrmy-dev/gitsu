@@ -6,6 +6,7 @@ import { runRepoAction } from '../gitActions';
 import { revealCommitInGraph } from '../components/graph/graphStore';
 import { openWorktreeTab } from '../repoTools/worktrees';
 import { showToast } from '../components/Toast';
+import { toastError } from '../utils/errorHandler';
 import { suggestWorktreePath } from '../utils/repoTools';
 import { localBranchForPr, prCheckoutSource, prNoun, prRef, type PrDetail } from '../utils/hosting';
 import type { RemoteRepoRef } from '../utils/shellUtils';
@@ -40,14 +41,40 @@ export async function checkoutPullRequest(repoId: string, remote: RemoteRepoRef,
   return ok;
 }
 
-/** Selects the head commit in the graph (it must be fetched), optionally comparing base and head. */
-export async function viewPullRequestInGraph(detail: PrDetail, provider: RemoteRepoRef['provider'], compare: boolean): Promise<void> {
-  const head = detail.pr.head_sha;
-  if (!head) return;
-  closeModal();
-  if (!(await revealCommitInGraph(head))) {
-    showToast(`${prRef(provider, detail.pr.number)} is not in the graph`, 'info', 'Check it out (or fetch its remote) first.');
+/** What `cmd_fetch_pr_head` returns (backend `PrHeadFetch`). */
+export interface PrHeadFetch { head: string; merge_base: string | null }
+
+/**
+ * Fetches the pull request's head when it is not local yet, then selects it in the graph, or
+ * (`compare`) opens the compare view of its changes: merge base ... head.
+ */
+export async function viewPullRequestInGraph(
+  repoId: string, remote: RemoteRepoRef, detail: PrDetail, compare: boolean,
+): Promise<void> {
+  let fetched: PrHeadFetch;
+  try {
+    fetched = await invoke<PrHeadFetch>('cmd_fetch_pr_head', {
+      repoId,
+      source: prCheckoutSource(detail, remote.provider, remote.remoteName ?? 'origin'),
+      baseSha: detail.base_sha,
+      headSha: detail.pr.head_sha,
+      interactive: true,
+    });
+  } catch (e) {
+    toastError(e, `Could not fetch the ${prNoun(remote.provider)}`);
     return;
   }
-  if (compare && detail.base_sha) openModal('compare', { base: detail.base_sha, target: head });
+  closeModal();
+  if (compare) {
+    const base = fetched.merge_base ?? detail.base_sha;
+    if (!base) {
+      showToast(`No base commit for ${prRef(remote.provider, detail.pr.number)}`, 'info', 'The base branch could not be found locally.');
+      return;
+    }
+    openModal('compare', { base, target: fetched.head });
+    return;
+  }
+  if (!(await revealCommitInGraph(fetched.head))) {
+    showToast(`${prRef(remote.provider, detail.pr.number)} is not in the graph`, 'info', 'Its head is fetched: check the branch out to see it.');
+  }
 }

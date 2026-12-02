@@ -68,3 +68,6 @@
 .dv-files .file-list-bar { padding: 4px 6px; flex-wrap: wrap; }
 .wt-menu { max-height: calc(100vh - 16px); overflow-y: auto; }
 .wt-show-all { display: block; margin: 6px 12px; }
+.diff-stage-hunk { color: var(--fg-2); }
+.dv-lines ::selection { background: color-mix(in oklch, var(--focus-ring) 35%, transparent); color: inherit; }
+.dv-row.selectable .dv-ln, .dv-row.selectable .dv-sym { user-select: none; }

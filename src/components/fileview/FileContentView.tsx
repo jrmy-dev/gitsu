@@ -2,7 +2,7 @@
 // choice, image preview, and the editor for working-tree files.
 import { OverflowMenu } from '../OverflowMenu';
 import { createToolbarFit, hiddenAt } from '../../utils/toolbarFit';
-import { createEffect, createSignal, For, lazy, on, Show, Suspense } from 'solid-js';
+import { createEffect, createSignal, For, lazy, on, onCleanup, onMount, Show, Suspense } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { repoVersion } from '../../stores/repoStore';
@@ -17,6 +17,7 @@ import type { FileContentDTO } from '../../types';
 import { showToast } from '../Toast';
 import { CodeText, createTextHighlighter } from './shared';
 import { ImageDiff } from './ImageDiff';
+import { createFindHost, FindBar } from '../FindBar';
 
 const FileEditor = lazy(() => import('./FileEditor'));
 
@@ -112,6 +113,9 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
   };
 
   let codeEl: HTMLDivElement | undefined;
+  let rootEl: HTMLDivElement | undefined;
+  let bodyEl: HTMLDivElement | undefined;
+  const find = createFindHost(() => (inEditor() ? undefined : rootEl));
   /** Link to the file at this revision, with the selected lines when some are selected. */
   const linkTo = (share: typeof copyHostingLink) => async () => {
     const { repoId, path } = props;
@@ -121,6 +125,27 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
     const target: LinkTarget = { kind: 'file', rev, path, start: lines?.start ?? null, end: lines?.end ?? null };
     await share(repoId, target);
   };
+
+  // Native selection only paints the text of each line: tint the whole rows as well.
+  onMount(() => {
+    let raf = 0;
+    let painted: { start: number; end: number } | null = null;
+    const setRows = (range: { start: number; end: number } | null, on: boolean) => {
+      if (!range || !codeEl) return;
+      for (let n = range.start; n <= range.end; n++) codeEl.children[n - 1]?.classList.toggle('fv-row-selected', on);
+    };
+    const paint = () => {
+      raf = 0;
+      const next = inEditor() || !codeEl ? null : selectedRows(codeEl, '.fv-code-row');
+      if (painted && next && painted.start === next.start && painted.end === next.end) return;
+      setRows(painted, false);
+      setRows(next, true);
+      painted = next;
+    };
+    const onChange = () => { if (!raf && !inEditor()) raf = requestAnimationFrame(paint); };
+    document.addEventListener('selectionchange', onChange);
+    onCleanup(() => { document.removeEventListener('selectionchange', onChange); if (raf) cancelAnimationFrame(raf); });
+  });
 
   const fit = createToolbarFit(4);
   createEffect(() => { file(); inEditor(); preview(); fit.refit(); });
@@ -136,9 +161,9 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
   }
 
   return (
-    <div class="dv-content fv-file">
-      <div class="dv-toolbar has-overflow" data-hide={fit.level()} ref={fit.bind}>
-        <Show when={file()}>
+    <div class="dv-content fv-file" ref={rootEl}>
+      <div class="dv-toolbar has-overflow" data-hide={fit.level()} ref={fit.bind} style={{ display: inEditor() ? 'none' : undefined }}>
+        <Show when={inEditor() ? null : file()}>
           {(f) => (
             <span class="fv-file-meta">
               {formatBytes(f().size)}
@@ -147,22 +172,27 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
             </span>
           )}
         </Show>
+        <Show when={!error()}>
         <div class="diff-toolbar-right">
           <Show when={!inEditor()}>
-            <label class="fv-encoding" title="Text encoding used to read this file">
-              <span>Encoding</span>
-              <select class="form-input" value={encoding() ?? ''} onChange={e => pickEncoding(e.currentTarget.value)}>
-                <option value="">Auto (UTF-8 / BOM)</option>
-                <For each={ENCODINGS}>{(enc) => <option value={enc.value}>{enc.label}</option>}</For>
-              </select>
-            </label>
+            <Show when={!file()?.binary}>
+              <label class="fv-encoding" title="Text encoding used to read this file">
+                <span>Encoding</span>
+                <select class="form-input" value={encoding() ?? ''} onChange={e => pickEncoding(e.currentTarget.value)}>
+                  <option value="">Auto (UTF-8 / BOM)</option>
+                  <For each={ENCODINGS}>{(enc) => <option value={enc.value}>{enc.label}</option>}</For>
+                </select>
+              </label>
+            </Show>
             <Show when={isMarkdownPath(props.path)}>
               <div class="diff-seg" role="group" aria-label="Markdown display">
                 <button class="diff-seg-btn" classList={{ active: !preview() }} aria-pressed={!preview()} onClick={() => setPreview(false)}>Code</button>
                 <button class="diff-seg-btn" classList={{ active: preview() }} aria-pressed={preview()} onClick={() => setPreview(true)}>Preview</button>
               </div>
             </Show>
-            <button class="diff-tool-btn tb-p4" disabled={text() === null} onClick={copy}>Copy</button>
+            <Show when={!file()?.binary}>
+              <button class="diff-tool-btn tb-p4" disabled={text() === null} onClick={copy}>Copy</button>
+            </Show>
             <button class="diff-tool-btn tb-p3" onClick={() => void showFileViewTab('blame')}>Blame</button>
             <Show when={props.rev !== WORKTREE}>
               <button class="diff-tool-btn tb-p2" title="Select lines first to link to them" onClick={() => void linkTo(copyHostingLink)()}>Copy link</button>
@@ -178,17 +208,29 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
                 { label: 'Copy link', hidden: 2, onClick: () => void linkTo(copyHostingLink)() },
               ] : []),
               { label: 'Blame', hidden: 3, onClick: () => void showFileViewTab('blame') },
-              { label: 'Copy', hidden: 4, disabled: text() === null, onClick: copy },
+              ...(file()?.binary ? [] : [{ label: 'Copy', hidden: 4, disabled: text() === null, onClick: copy }]),
             ].filter(it => hiddenAt(fit.level(), it.hidden))} />
           </Show>
         </div>
+        </Show>
       </div>
 
-      <Show when={!error()} fallback={<div class="dv-empty dv-error">{error()}</div>}>
+      <Show when={!error()} fallback={
+        <div class="dv-empty dv-error">
+          <div>{error()}</div>
+          <Show when={props.rev !== WORKTREE}>
+            <button class="diff-tool-btn" onClick={() => void showFileViewTab('file', WORKTREE)}>Show working tree version</button>
+          </Show>
+        </div>
+      }>
         <Show when={file()} fallback={<div class="dv-empty">Loading…</div>}>
           {(f) => (
             <Show when={inEditor()} fallback={
-              <div class="dv-body">
+              <>
+              <Show when={find.open()}>
+                <FindBar root={() => bodyEl} selector={preview() ? '.md-preview' : '.dv-code'} onClose={find.close} />
+              </Show>
+              <div class="dv-body" ref={bodyEl}>
                 <Show when={f().lfs_pointer}>
                   <div class="dv-notice">Stored with Git LFS: this is the pointer file, not the content.</div>
                 </Show>
@@ -198,7 +240,7 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
                 <Show when={!isImagePath(props.path) || f().lfs_pointer} fallback={
                   <ImageDiff repoId={props.repoId} old={null} new={{ rev: props.rev, path: props.path }} />
                 }>
-                  <Show when={!f().binary} fallback={<div class="dv-empty">Binary file — no text to show.</div>}>
+                  <Show when={!f().binary} fallback={<div class="dv-empty">Binary file: no text to show.</div>}>
                     <Show when={!f().too_large} fallback={<div class="dv-empty">This file is too large to display ({formatBytes(f().size)}).</div>}>
                       <Show when={!preview()} fallback={
                         // innerHTML is safe here: renderMarkdown sanitizes with DOMPurify.
@@ -225,6 +267,7 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
                   </Show>
                 </Show>
               </div>
+              </>
             }>
               <Suspense fallback={<div class="dv-empty">Loading editor…</div>}>
                 <FileEditor

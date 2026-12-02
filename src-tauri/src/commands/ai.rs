@@ -456,7 +456,7 @@ fn summary(feature: &str, p: &Payload, cfg: &AIConfigFile, st: &AIStyles) -> Pay
         truncated: p.truncated,
         provider: cfg.provider.display_name().to_string(),
         model: cfg.model.clone(),
-        endpoint: cfg.base_url.clone().filter(|u| !u.trim().is_empty()).unwrap_or_else(|| cfg.provider.default_base_url().to_string()),
+        endpoint: crate::ai::config::display_endpoint(cfg),
         acknowledged: st.is_acknowledged(feature),
     }
 }
@@ -531,6 +531,10 @@ pub async fn cmd_ai_list_models(
     use crate::ai::{config::AIProvider, models};
     let p = AIProvider::from_str(&provider)?;
     let saved = load_config();
+    if p == AIProvider::Azure {
+        let reason = "Azure OpenAI deployments cannot be listed with an API key — type the deployment name".to_string();
+        return Ok(models::with_current(models::fallback_list(&p, reason), &p, current.as_deref()));
+    }
     let list = match models::list_target(&p, base_url, api_key, saved.as_ref(), || resolve_key(&p)) {
         Ok((base, key)) => models::list_models(&p, &base, &key, refresh.unwrap_or(false)).await,
         Err(e) => models::fallback_list(&p, e),

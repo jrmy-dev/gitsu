@@ -1,6 +1,6 @@
 // Building blocks shared by the diff panel and the file views: highlighted code text, the
 // diff highlighter, change navigation and the diff display controls.
-import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { appSettings } from '../../stores/appStore';
@@ -9,6 +9,7 @@ import { openFileView, WORKTREE } from '../../stores/fileViewStore';
 import { highlightText, segText, sideText, type Seg } from '../../utils/highlight';
 import { changeStarts, nextChange } from '../../utils/diffNav';
 import type { DiffLine, FileDiff } from '../../utils/diffParser';
+import { applyWordRanges, hunkWordRanges } from '../../utils/wordDiff';
 import type { FileContentDTO } from '../../types';
 import { shortcutHint } from '../../shortcuts';
 
@@ -19,6 +20,22 @@ export function CodeText(props: { text: string; segs?: Seg[] | null }): JSX.Elem
       {(segs) => <For each={segs()}>{(s) => (s.cls ? <span class={s.cls}>{s.text}</span> : s.text)}</For>}
     </Show>
   );
+}
+
+/**
+ * Wraps a line highlighter so the changed words of paired removed / added lines get the
+ * word-change class; a no-op while the "word diff" preference is off.
+ */
+export function withWordDiff(
+  lines: () => DiffLine[],
+  highlight?: (line: DiffLine) => Seg[] | null,
+): (line: DiffLine) => Seg[] | null {
+  const ranges = createMemo(() => (diffPrefs().wordDiff ? hunkWordRanges(lines()) : null));
+  return (line) => {
+    const base = highlight?.(line) ?? null;
+    const r = ranges()?.get(line);
+    return r ? applyWordRanges(line.content, base, r) : base;
+  };
 }
 
 export interface SideRef { rev: string; path: string }

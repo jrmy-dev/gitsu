@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { activeRepoId, getActiveRepo, notifyRepoChanged, openRepos, refreshRepoStatus, type ManagedRepo } from './stores/repoStore';
 import { showToast } from './components/Toast';
 import { confirm } from './components/ConfirmDialog';
-import { undoDetail } from './utils/dialogCopy';
+import { undoSentence } from './utils/dialogCopy';
 import { appSettings, openModal, type PullMode } from './stores/appStore';
 import { effectiveSettings } from './stores/repoSettings';
 import { withBackgroundNotice } from './utils/notifications';
@@ -274,17 +274,41 @@ export function describeReflogEntry(message: string): string {
   return `${k}: ${body}`;
 }
 
+/** What the undone operation is called: a reflog message for HEAD operations, already a sentence for the others. */
+export function undoSummary(plan: Pick<UndoPlan, 'kind' | 'operation'>): string {
+  return !plan.kind || plan.kind === 'head' ? describeReflogEntry(plan.operation) : plan.operation;
+}
+
+/** Sentence above the detail of the undo confirmation. */
+export function undoMessage(plan: Pick<UndoPlan, 'kind' | 'requires_stash'>, branch: string): string {
+  switch (plan.kind) {
+    case 'discard': return 'This puts the discarded changes back in your working tree:';
+    case 'delete-branch': return 'This brings the deleted branch back:';
+    case 'remove-remote': return 'This adds the removed remote back:';
+    default: {
+      const move = `This moves ${branch || 'HEAD'} back to the state before:`;
+      return plan.requires_stash ? `Your local changes would be overwritten, so they are stashed first (see Stashes). ${move}` : move;
+    }
+  }
+}
+
+interface UndoInfo { detail: string | undefined; summary: string; stashFirst: boolean; kind: string; message: string }
+
 /** Confirmation text for undo: the backend plan when available, else the last reflog entry. */
-async function describeUndo(repo: ManagedRepo): Promise<{ detail: string; summary: string } | null> {
+async function describeUndo(repo: ManagedRepo): Promise<UndoInfo | null> {
   try {
     const plan = await invoke<UndoPlan>('cmd_describe_undo', { repoId: repo.id });
     if (!plan.can_undo) {
       showToast('Nothing to undo', 'info', plan.description || undefined);
       return null;
     }
+    const summary = undoSummary(plan);
     return {
-      detail: undoDetail(describeReflogEntry(plan.operation), plan.description, plan.target_sha),
-      summary: describeReflogEntry(plan.operation),
+      detail: plan.kind && plan.kind !== 'head' || !plan.target_sha ? undefined : `Back to ${plan.target_sha.slice(0, 7)}`,
+      summary,
+      stashFirst: !!plan.requires_stash,
+      kind: plan.kind ?? 'head',
+      message: [undoSentence(plan.description) ?? undoMessage(plan, repo.branch), plan.requires_stash ? 'Your local changes are stashed first (see Stashes).' : null].filter(Boolean).join('\n'),
     };
   } catch {
     // Older backend without cmd_describe_undo: fall back to the reflog.
@@ -299,8 +323,11 @@ async function describeUndo(repo: ManagedRepo): Promise<{ detail: string; summar
   const last = entries[0];
   if (!last) { showToast('Nothing to undo', 'info'); return null; }
   return {
-    detail: undoDetail(describeReflogEntry(last.message), '', last.sha),
+    detail: `Back to ${last.sha.slice(0, 7)}`,
     summary: describeReflogEntry(last.message),
+    stashFirst: false,
+    kind: 'head',
+    message: undoMessage({ kind: 'head' }, repo.branch),
   };
 }
 
@@ -311,17 +338,16 @@ export function runUndo(): Promise<boolean> {
     const info = await describeUndo(repo);
     if (!info) return false;
     const ok = await confirm({
-      title: 'Undo last operation?',
-      message: `This moves ${repo.branch || 'HEAD'} back to the state before:`,
+      title: `Undo ${info.summary}?`,
+      message: info.message,
       detail: info.detail,
-      confirmLabel: 'Undo',
-      dangerConfirm: true,
+      confirmLabel: info.stashFirst ? 'Stash and undo' : 'Undo',
     });
     if (!ok) return false;
     return syncOp('undo', async (repoId) => {
       try {
-        await invoke('cmd_undo_last_operation', { repoId });
-        showToast('Undone', 'success', info.summary);
+        await invoke('cmd_undo_last_operation', { repoId, stashFirst: info.stashFirst || null });
+        showToast('Undone', 'success', info.stashFirst ? `${info.summary} — your local changes are in the stash list` : info.summary);
       } catch (e) {
         toastError(e, 'Undo failed');
       }

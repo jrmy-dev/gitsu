@@ -1,4 +1,4 @@
-import { createResource, createSignal, onCleanup, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, For, onCleanup, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
@@ -8,6 +8,7 @@ import { errorMessage, toastError } from '../../utils/errorHandler';
 import { parseRemoteUrl } from '../../utils/shellUtils';
 import { suggestRemoteName, urlProtocol, validateRemoteName } from '../../utils/remotes';
 import type { HostedRepo } from '../../utils/cloneOptions';
+import { sortWorkspaces, workspaceBlocker, workspaceLabel, type BitbucketWorkspace } from '../../utils/bitbucketWorkspaces';
 
 export interface ForkDialogProps {
   /** The remote whose repository is forked. */
@@ -16,7 +17,7 @@ export interface ForkDialogProps {
   existing: string[];
 }
 
-const LABELS: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab' };
+const LABELS: Record<string, string> = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket' };
 const POLL_MS = 2000;
 const POLL_LIMIT = 90;
 
@@ -28,6 +29,22 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
   const provider = target && LABELS[target.provider] ? target.provider : null;
   const fullName = target ? `${target.owner}/${target.name}` : '';
   const [user] = createResource(() => provider, (p) => invoke<{ login: string } | null>('cmd_get_provider_user', { provider: p }).catch(() => null));
+  // Bitbucket forks go to a workspace of the account.
+  // The failure is a value: reading a failed resource would throw inside the dialog.
+  const [workspaceResult] = createResource(
+    () => (provider === 'bitbucket' && user() ? user()!.login : undefined),
+    async (login): Promise<{ list: BitbucketWorkspace[]; error: string | null }> => {
+      try {
+        return { list: sortWorkspaces(await invoke<BitbucketWorkspace[]>('cmd_list_bitbucket_workspaces'), login), error: null };
+      } catch (e) {
+        return { list: [], error: errorMessage(e, 'Could not list your Bitbucket workspaces') };
+      }
+    },
+  );
+  const workspaces = () => workspaceResult()?.list;
+  const [workspace, setWorkspace] = createSignal('');
+  createEffect(() => { const list = workspaces(); if (list?.length && !workspace()) setWorkspace(list[0].slug); });
+  const workspaceProblem = () => (provider === 'bitbucket' ? (workspaceResult()?.error ?? workspaceBlocker(workspaces(), workspace())) : null);
   const [phase, setPhase] = createSignal<'idle' | 'forking' | 'waiting' | 'ready' | 'adding'>('idle');
   const [fork, setFork] = createSignal<HostedRepo | null>(null);
   const [error, setError] = createSignal<string | null>(null);
@@ -44,11 +61,11 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
   const nameError = () => validateRemoteName(remoteName(), props.existing);
 
   async function start() {
-    if (!provider || !user() || phase() !== 'idle') return;
+    if (!provider || !user() || phase() !== 'idle' || workspaceProblem()) return;
     setError(null);
     setPhase('forking');
     try {
-      const created = await invoke<HostedRepo>('cmd_fork_repo', { provider, fullName });
+      const created = await invoke<HostedRepo>('cmd_fork_repo', { provider, fullName, workspace: provider === 'bitbucket' ? workspace() : null });
       setFork(created);
       setRemoteName(suggestRemoteName(created.full_name, props.existing));
       setPhase('waiting');
@@ -107,7 +124,7 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>{phase() === 'ready' ? 'Done' : 'Cancel'}</button>
           <Show when={phase() === 'ready'} fallback={
-            <button class="btn-primary" disabled={!provider || !user() || phase() !== 'idle'} onClick={start}>
+            <button class="btn-primary" disabled={!provider || !user() || phase() !== 'idle' || !!workspaceProblem()} title={workspaceProblem() ?? undefined} onClick={start}>
               {phase() === 'forking' ? 'Forking…' : phase() === 'waiting' ? 'Waiting for the fork…' : 'Create fork'}
             </button>
           }>
@@ -117,7 +134,7 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
       }
     >
       <div class="modal-form">
-        <Show when={provider} fallback={<p class="modal-hint">Forking is available for repositories on GitHub and GitLab.</p>}>
+        <Show when={provider} fallback={<p class="modal-hint">Forking is available for repositories on GitHub, GitLab and Bitbucket.</p>}>
           <Show when={!user.loading && !user()}>
             <p class="modal-hint">
               Connect your {LABELS[provider!]} account first.{' '}
@@ -126,6 +143,13 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
           </Show>
           <Show when={user()}>
             {(u) => <p class="modal-hint">Creates a copy of <span class="mono">{fullName}</span> in the {LABELS[provider!]} account <strong>{u().login}</strong>, then offers to add it as a remote of this repository.</p>}
+          </Show>
+          <Show when={provider === 'bitbucket' && user()}>
+            <label class="form-label" for="fork-workspace" style="margin-top:12px">Fork into workspace</label>
+            <select id="fork-workspace" class="form-input" value={workspace()} disabled={phase() !== 'idle' || !workspaces()?.length} onChange={e => setWorkspace(e.currentTarget.value)}>
+              <For each={workspaces() ?? []}>{(w) => <option value={w.slug}>{workspaceLabel(w)}</option>}</For>
+            </select>
+            <Show when={workspaceProblem() && !workspaceResult.loading}><span class="form-error" role="alert">{workspaceProblem()}</span></Show>
           </Show>
           <Show when={phase() === 'waiting'}><p class="merge-preview" role="status">{LABELS[provider!]} is creating the fork…</p></Show>
           <Show when={fork() && (phase() === 'ready' || phase() === 'adding')}>

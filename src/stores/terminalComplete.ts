@@ -6,6 +6,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { appSettings } from './appStore';
 import { repoVersion } from './repoStore';
 import { onSessionCreated, runtimeOf, sendInput, terminalSessions, type SessionRuntime } from './terminalStore';
+import { bindingsOf } from '../actions/registry';
+import { bypassesTerminal } from '../utils/terminalKeys';
 import { acceptText, completeGitLine, type Candidate, type Completion, type CompletionContext } from '../utils/gitComplete';
 
 export interface CompletionPopup extends Completion {
@@ -103,6 +105,7 @@ function moveSelection(delta: number): void {
   setPopup({ ...p, selected: (p.selected + delta + p.items.length) % p.items.length });
 }
 
+const TAB_KEY_ACTIONS = ['terminal.next', 'terminal.prev'];
 const POPUP_KEYS = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'Escape']);
 
 onSessionCreated((id, rt) => {
@@ -113,6 +116,8 @@ onSessionCreated((id, rt) => {
     timer = setTimeout(() => update(id), UPDATE_DELAY_MS);
   });
   rt.term.attachCustomKeyEventHandler((ev) => {
+    // xterm would scroll on Shift+PageUp/Down and stop the event: hand the tab keys to the app.
+    if (bypassesTerminal(ev, TAB_KEY_ACTIONS.flatMap(id => bindingsOf(id)))) return false;
     const p = popup();
     if (!p || p.sessionId !== id || !POPUP_KEYS.has(ev.key) || ev.ctrlKey || ev.altKey || ev.metaKey) return true;
     if (ev.type === 'keydown') {

@@ -100,6 +100,17 @@ export function predictionNote(p: ConflictPrediction | null, op: 'merge' | 'reba
   }
 }
 
+/** The prediction as a short sentence plus the file list, for the merge and rebase confirmations. */
+export function predictionHint(p: ConflictPrediction | null): { note: string | null; files: string[] } {
+  if (!p) return { note: null, files: [] };
+  if (p.status === 'clean') return { note: 'No conflicts expected.', files: [] };
+  if (p.status === 'conflicts') {
+    const n = p.conflicts.length;
+    return { note: `Likely conflicts in ${n} file${n === 1 ? '' : 's'}:`, files: p.conflicts.map(c => c.path) };
+  }
+  return { note: null, files: [] };
+}
+
 // ── Ignored pairs (per machine, bounded) ─────────────────────────────────────
 
 const IGNORE_KEY = 'gitsu.conflictPrediction.ignored';

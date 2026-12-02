@@ -1,6 +1,6 @@
 // Whole-file blame: working tree (uncommitted lines marked) or any revision, with a commit
-// gutter (author, age, summary, age heat) on the first line of each run.
-import { createEffect, createMemo, createSignal, For, on, Show } from 'solid-js';
+// gutter (author, age, summary, age heat) once per run of lines.
+import { createEffect, createMemo, createSignal, For, Index, on, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { repoVersion } from '../../stores/repoStore';
@@ -9,6 +9,7 @@ import { revealCommit, WORKTREE } from '../../stores/fileViewStore';
 import { errorMessage } from '../../utils/errorHandler';
 import type { FileBlameDTO, FileBlameLine } from '../../types';
 import { CodeText, createTextHighlighter } from './shared';
+import { createFindHost, FindBar } from '../FindBar';
 import { exactDate, formatDate } from '../../utils/dateFormat';
 
 /** Above this many lines the blame is not rendered until asked. */
@@ -26,11 +27,27 @@ export function blameHeat(lines: readonly Pick<FileBlameLine, 'date' | 'committe
   return (date: number) => (max > min ? (date - min) / (max - min) : 1);
 }
 
+/** Consecutive lines of one commit, as [start, end) ranges over the first `count` lines. */
+export interface BlameRun { start: number; end: number; sha: string | undefined }
+export function blameRuns(blame: readonly Pick<FileBlameLine, 'sha'>[], count: number): BlameRun[] {
+  const runs: BlameRun[] = [];
+  for (let i = 0; i < count; i++) {
+    const last = runs[runs.length - 1];
+    // A line without blame data never joins a run.
+    if (last && blame[i] && blame[i - 1] && blame[i - 1].sha === blame[i].sha) last.end = i + 1;
+    else runs.push({ start: i, end: i + 1, sha: blame[i]?.sha });
+  }
+  return runs;
+}
+
 export function BlameView(props: { repoId: string; path: string; rev: string }): JSX.Element {
   const [data, setData] = createSignal<FileBlameDTO | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [showAll, setShowAll] = createSignal(false);
   let req = 0;
+  let rootEl: HTMLDivElement | undefined;
+  let bodyEl: HTMLDivElement | undefined;
+  const find = createFindHost(() => rootEl);
 
   createEffect(on([() => props.repoId, () => props.path, () => props.rev, repoVersion], () => {
     const { repoId, path, rev } = props;
@@ -53,38 +70,69 @@ export function BlameView(props: { repoId: string; path: string; rev: string }):
     return showAll() ? d.lines : d.lines.slice(0, LARGE_FILE_LINES);
   };
 
+  // Run objects are reused while their range and commit are unchanged, so a data refresh
+  // (window focus) does not rebuild the rows and lose scroll, selection and find highlights.
+  let runCache = new Map<string, BlameRun>();
+  const runs = createMemo(() => {
+    const d = data();
+    if (!d) return [];
+    const next = new Map<string, BlameRun>();
+    const out = blameRuns(d.blame, visible().length).map(r => {
+      const key = `${r.start}:${r.end}:${r.sha}`;
+      const hit = runCache.get(key) ?? r;
+      next.set(key, hit);
+      return hit;
+    });
+    runCache = next;
+    return out;
+  });
+
   return (
-    <div class="dv-content fv-blame">
+    <div class="dv-content fv-blame" ref={rootEl}>
       <Show when={!error()} fallback={<div class="dv-empty dv-error">{error()}</div>}>
         <Show when={data()} fallback={<div class="dv-empty">Loading blame…</div>}>
           {(d) => (
-            <div class="dv-body">
+            <>
+            <Show when={find.open()}>
+              <FindBar root={() => bodyEl} selector=".dv-code" onClose={find.close} />
+            </Show>
+            <div class="dv-body" ref={bodyEl}>
               <div class="dv-lines fv-blame-lines" classList={{ wrap: diffWrap() }}>
-                <For each={visible()}>
-                  {(text, i) => {
-                    const b = () => d().blame[i()];
-                    const first = () => i() === 0 || d().blame[i() - 1]?.sha !== b()?.sha;
+                <For each={runs()}>
+                  {(run) => {
+                    const b = () => d().blame[run.start];
                     return (
-                      <div class="fv-blame-row" classList={{ 'run-start': first(), uncommitted: !b()?.committed }}>
+                      <div class="fv-blame-run" classList={{ uncommitted: !b()?.committed }}>
                         <span
                           class="fv-blame-gutter"
                           classList={{ clickable: !!b()?.committed }}
                           style={{ '--heat': b()?.committed ? heat()(b()!.date) : 0 }}
                           title={b()?.committed
-                            ? `${b()!.sha.slice(0, 7)} · ${b()!.author} · ${new Date(b()!.date * 1000).toLocaleString('en')}\n${b()!.message}\nClick to select the commit in the graph`
+                            ? `${b()!.sha.slice(0, 7)} · ${b()!.author} · ${new Date(b()!.date * 1000).toLocaleString('en')}
+${b()!.message}
+Click to select the commit in the graph`
                             : 'Not committed yet'}
                           onClick={() => { const x = b(); if (x?.committed) revealCommit(x.sha); }}
                         >
-                          <Show when={first()}>
+                          {/* Sticky so a run that starts above the viewport still names its commit. */}
+                          <span class="fv-blame-note">
                             <Show when={b()?.committed} fallback={<span class="fv-blame-msg">Not committed yet</span>}>
                               <span class="fv-blame-author">{b()!.author}</span>
                               <span class="fv-blame-age" title={exactDate(b()!.date)}>{formatDate(b()!.date, 'short')}</span>
                               <span class="fv-blame-msg">{b()!.message}</span>
                             </Show>
-                          </Show>
+                          </span>
                         </span>
-                        <span class="dv-ln">{i() + 1}</span>
-                        <span class="dv-code"><CodeText text={text} segs={tokens()?.[i()]} /></span>
+                        <div class="fv-blame-rows">
+                          <Index each={visible().slice(run.start, run.end)}>
+                            {(text, j) => (
+                              <div class="fv-blame-row">
+                                <span class="dv-ln">{run.start + j + 1}</span>
+                                <span class="dv-code"><CodeText text={text()} segs={tokens()?.[run.start + j]} /></span>
+                              </div>
+                            )}
+                          </Index>
+                        </div>
                       </div>
                     );
                   }}
@@ -100,6 +148,7 @@ export function BlameView(props: { repoId: string; path: string; rev: string }):
                 <div class="dv-empty">Empty file.</div>
               </Show>
             </div>
+            </>
           )}
         </Show>
       </Show>

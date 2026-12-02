@@ -9,7 +9,7 @@ import { asCommitSha } from '../graph/graphStore';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { findHeadSha, WIP_SHA } from '../graph/graphModel';
-import type { CommitInfo } from '../../types';
+import type { CommitInfo, TagInfo } from '../../types';
 import { validateRefName } from '../../utils/refNames';
 import { gitConfigBool, type ConfigValue } from '../../utils/gitConfig';
 
@@ -25,6 +25,10 @@ export function NewTag() {
 
   const [remotes] = createResource(() => getActiveRepo()?.id, async (repoId) => {
     try { return (await invoke<[string, string][]>('cmd_list_remotes', { repoId })).map(([n]) => n); }
+    catch { return [] as string[]; }
+  });
+  const [existing] = createResource(() => getActiveRepo()?.id, async (repoId) => {
+    try { return (await invoke<TagInfo[]>('cmd_list_tags', { repoId })).map(t => t.name); }
     catch { return [] as string[]; }
   });
   const pushRemote = () => (remotes()?.includes('origin') ? 'origin' : remotes()?.[0]);
@@ -70,10 +74,12 @@ export function NewTag() {
     }
   }
 
-  const error = () => validateRefName(name(), 'tag');
+  const error = () => validateRefName(name(), 'tag')
+    ?? (existing()?.includes(name().trim()) ? `A tag named "${name().trim()}" already exists` : null);
   const canCreate = () => !error() && !!target().trim() && (!annotated() || !!message().trim()) && !loading();
 
-  const why = () => (error() ?? (!target().trim() ? 'Enter the commit to tag' : annotated() && !message().trim() ? 'An annotated tag needs a message' : null));
+  // The inline error already says why when it is shown; the footer never repeats it.
+  const why = () => ((touched() && error()) ? null : error() ?? (!target().trim() ? 'Enter the commit to tag' : annotated() && !message().trim() ? 'An annotated tag needs a message' : null));
 
   async function create() {
     setTouched(true);
@@ -130,8 +136,9 @@ export function NewTag() {
       }
     >
       <div class="modal-form">
-        <label class="form-label">Tag name</label>
+        <label class="form-label" for="newtag-name">Tag name</label>
         <input
+          id="newtag-name"
           class="form-input mono"
           classList={{ invalid: touched() && !!error() }}
           aria-invalid={touched() && !!error()}
@@ -144,8 +151,9 @@ export function NewTag() {
           <span class="form-error" role="alert">{error()}</span>
         </Show>
 
-        <label class="form-label" style="margin-top:12px">Commit (SHA, branch or HEAD)</label>
+        <label class="form-label" for="newtag-target" style="margin-top:12px">Commit (SHA, branch or HEAD)</label>
         <input
+          id="newtag-target"
           class="form-input mono"
           placeholder="HEAD"
           value={target()}
@@ -170,6 +178,7 @@ export function NewTag() {
         <Show when={annotated()}>
           <textarea
             class="form-input form-textarea"
+            aria-label="Tag message"
             placeholder="Release v1.0.0"
             spellcheck={appSettings().commit_spellcheck}
             value={message()}

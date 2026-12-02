@@ -8,14 +8,17 @@ import { confirm } from '../components/ConfirmDialog';
 import { deletionSummary, planBranchDeletion, type BranchDeleteInfo } from './branchDeletion';
 import { appSettings, openModal } from '../stores/appStore';
 import { openExternal } from './external';
-import type { BranchInfo, CommitDetailsInfo, MergeResult, RebaseResult } from '../types';
+import type { BranchInfo, CommitDetailsInfo, CommitInfo, MergeResult, RebaseResult } from '../types';
 import { summarizeOutcomes, type RemoteInfo, type RemoteOutcome } from './remotes';
 import { parseRemoteUrl, splitRemoteBranch } from './shellUtils';
-import { predictionNote, type ConflictPrediction } from './conflictPrediction';
+import { predictionHint, type ConflictPrediction } from './conflictPrediction';
+import { deleteRemoteBranchPrompt, deleteRemoteTagPrompt, mergePrompt, rebasePrompt, removeRemotePrompt } from './dialogCopy';
 import { withBackgroundNotice } from './notifications';
+import { REPLAY_LIMIT, replayCountLabel } from './rebaseOnto';
+import { moveTagRemotePrompt } from './tagMove';
 
 /** Branches and remotes of a repository, loaded on demand by menus and palette entries. */
-export interface RefContext { branches: BranchInfo[]; remotes: RemoteInfo[] }
+export interface RefContext { branches: BranchInfo[]; remotes: RemoteInfo[]; /** Set when the branch list could not be loaded: dependent items explain it instead of looking empty. */ error?: string }
 
 /** One failing list must not blank the other. */
 export async function loadRefContext(repoId: string): Promise<RefContext> {
@@ -26,6 +29,7 @@ export async function loadRefContext(repoId: string): Promise<RefContext> {
   return {
     branches: (branches.status === 'fulfilled' && branches.value) || [],
     remotes: (remotes.status === 'fulfilled' && remotes.value) || [],
+    ...(branches.status === 'rejected' ? { error: `Could not load branches: ${errorMessage(branches.reason)}` } : {}),
   };
 }
 
@@ -36,21 +40,16 @@ export function openRemoteDialog(existing: string[], remote?: RemoteInfo): void 
 
 /** Removes a remote after a confirmation (when those are on); nothing is deleted on the server. */
 export async function removeRemote(repoId: string, remote: string, branchCount: number): Promise<boolean> {
-  const ok = !appSettings().confirm_destructive_ops || await confirm({
-    title: 'Remove remote',
-    message: `Remove remote ${remote}? Its ${branchCount} remote branch${branchCount === 1 ? '' : 'es'} disappear from this repository and local branches tracking it lose their upstream. Nothing is deleted on the server.`,
-    confirmLabel: 'Remove remote',
-    dangerConfirm: true,
-  });
+  const ok = !appSettings().confirm_destructive_ops || await confirm(removeRemotePrompt(remote, branchCount));
   if (!ok) return false;
   return runRepoAction(repoId, () => invoke('cmd_remove_remote', { repoId, name: remote }), `Removed remote ${remote}`, 'Remove remote failed');
 }
 
-/** The service a remote's repository can be forked on (not Bitbucket), or null. */
-export function forkService(remote: RemoteInfo | undefined): 'GitHub' | 'GitLab' | null {
+/** The service a remote's repository can be forked on, or null. */
+export function forkService(remote: RemoteInfo | undefined): 'GitHub' | 'GitLab' | 'Bitbucket' | null {
   const hosted = remote ? parseRemoteUrl(remote.url) : null;
-  if (!hosted || hosted.provider === 'bitbucket') return null;
-  return hosted.provider === 'github' ? 'GitHub' : 'GitLab';
+  if (!hosted) return null;
+  return hosted.provider === 'github' ? 'GitHub' : hosted.provider === 'gitlab' ? 'GitLab' : 'Bitbucket';
 }
 
 export function openForkDialog(remote: RemoteInfo, existing: string[]): void {
@@ -62,27 +61,34 @@ export function openMergeDialog(fromBranch?: string, squash = false): void {
   openModal('merge', { ...(fromBranch ? { fromBranch } : {}), ...(squash ? { squash } : {}) });
 }
 
+/** Commits of HEAD that a rebase onto `onto` replays; null when it cannot be counted. */
+async function replayCount(repoId: string, onto: string): Promise<number | null> {
+  try {
+    const list = await invoke<CommitInfo[]>('cmd_commits_between', { repoId, base: onto, head: 'HEAD', limit: REPLAY_LIMIT });
+    return Array.isArray(list) ? list.length : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Rebases the checked-out branch onto `onto` after a confirmation that includes the conflict
  * prediction when it is enabled. Conflicts open the resolver.
  */
 export async function rebaseCurrentOnto(repoId: string, onto: string, current: string, repoName?: string): Promise<boolean> {
+  const ontoLabel = /^[0-9a-f]{40}$/i.test(onto) ? onto.slice(0, 7) : onto;
+  const replayed = await replayCount(repoId, onto);
   const prediction = appSettings().conflict_prediction
     ? await invoke<ConflictPrediction>('cmd_predict_conflicts', { repoId, target: onto }).catch(() => null)
     : null;
-  const note = predictionNote(prediction, 'rebase');
-  const ok = await confirm({
-    title: 'Rebase branch',
-    message: `Rebase ${current} onto ${onto}? Commits of ${current} will be rewritten.${note ? ` ${note}` : ''}`,
-    confirmLabel: 'Rebase',
-  });
+  const ok = await confirm(rebasePrompt(current, ontoLabel, replayed === null ? 'The commits' : `The ${replayCountLabel(replayed)}`, predictionHint(prediction), replayed === 1));
   if (!ok) return false;
   let done = false;
   await exclusive(repoId, 'rebase', async () => {
     try {
       const res = await withBackgroundNotice('Rebase', repoName, () => invoke<RebaseResult>('cmd_rebase', { repoId, ontoBranch: onto }));
       if (res.success) {
-        showToast(`Rebased ${current} onto ${onto}`, 'success');
+        showToast(`Rebased ${current} onto ${ontoLabel}`, 'success');
         done = true;
       } else {
         showToast('Rebase stopped on conflicts', 'warn', `${res.conflicts.length} conflicted file${res.conflicts.length === 1 ? '' : 's'} — resolve them to continue.`);
@@ -103,8 +109,7 @@ export async function mergeIntoCurrent(repoId: string, from: string, current: st
   const prediction = appSettings().conflict_prediction
     ? await invoke<ConflictPrediction>('cmd_predict_conflicts', { repoId, target: from }).catch(() => null)
     : null;
-  const note = predictionNote(prediction, 'merge');
-  const ok = await confirm({ title: 'Merge branch', message: `Merge ${from} into ${current}?${note ? ` ${note}` : ''}`, confirmLabel: 'Merge' });
+  const ok = await confirm(mergePrompt(from, current, predictionHint(prediction)));
   if (!ok) return false;
   let done = false;
   await exclusive(repoId, 'merge', async () => {
@@ -127,12 +132,7 @@ export async function mergeIntoCurrent(repoId: string, from: string, current: st
 /** Deletes a remote branch (`origin/feature`) on its remote, after a confirmation when those are on. */
 export async function deleteRemoteBranch(repoId: string, fullName: string, remoteNames: readonly string[]): Promise<boolean> {
   const { remote, branch } = splitRemoteBranch(fullName, remoteNames);
-  const ok = !appSettings().confirm_destructive_ops || await confirm({
-    title: 'Delete remote branch',
-    message: `Delete ${branch} on ${remote}? This removes it for everyone using that remote.`,
-    confirmLabel: 'Delete on remote',
-    dangerConfirm: true,
-  });
+  const ok = !appSettings().confirm_destructive_ops || await confirm(deleteRemoteBranchPrompt(branch, remote));
   if (!ok) return false;
   return runRepoAction(
     repoId,
@@ -235,11 +235,14 @@ export async function deleteBranches(repoId: string, names: string[], withRemote
   const n = plan.deletable.length;
   const ok = await confirm({
     title: `Delete ${n} branch${n === 1 ? '' : 'es'}?`,
-    message: plan.remote.length
-      ? `The local branches and ${plan.remote.length} branch${plan.remote.length === 1 ? '' : 'es'} on their remote are deleted. Deleting on a remote affects everyone using it.`
-      : 'The local branches are deleted; branches on remotes are kept.',
+    message: [
+      plan.remote.length
+        ? `The local branches and ${plan.remote.length} branch${plan.remote.length === 1 ? '' : 'es'} on their remote are deleted.`
+        : 'The local branches are deleted; branches on remotes are kept.',
+      plan.remote.length ? 'Deleting on a remote affects everyone who uses it, and Gitsu cannot undo that.' : 'Undo can bring the last deleted branch back.',
+    ].join('\n'),
     detail: deletionSummary(plan),
-    confirmLabel: 'Delete',
+    confirmLabel: `Delete ${n} branch${n === 1 ? '' : 'es'}`,
     dangerConfirm: true,
   });
   if (!ok) return;
@@ -335,12 +338,7 @@ export function pushTagToRemotes(repoId: string, tag: string, remotes: string[] 
 /** Deletes tag `tag` on `remotes` (null: every remote) after a confirmation; the local tag stays. */
 export async function deleteTagOnRemotes(repoId: string, tag: string, remotes: string[] | null, remoteNames: string[]): Promise<boolean> {
   const where = remotes ?? remoteNames;
-  const ok = !appSettings().confirm_destructive_ops || await confirm({
-    title: 'Delete remote tag',
-    message: `Delete tag ${tag} on ${where.join(', ')}? It disappears for everyone using ${where.length === 1 ? 'that remote' : 'those remotes'}. The local tag is kept.`,
-    confirmLabel: 'Delete on remote',
-    dangerConfirm: true,
-  });
+  const ok = !appSettings().confirm_destructive_ops || await confirm(deleteRemoteTagPrompt(tag, where));
   if (!ok) return false;
   return runOnRemotes(repoId, 'push', 'cmd_delete_tag_remotes', { tag, remotes }, `Deleted ${tag} on`, 'Delete remote tag failed');
 }
@@ -348,6 +346,45 @@ export async function deleteTagOnRemotes(repoId: string, tag: string, remotes: s
 /** Opens the message view / editor of a tag. */
 export function openTagMessage(name: string): void {
   openModal('tag-message', { name });
+}
+
+/** Opens the "Move tag" dialog; `name` and `target` (a commit SHA or revision) preselect its fields. */
+export function openMoveTag(opts: { name?: string; target?: string } = {}): void {
+  openModal('move-tag', opts);
+}
+
+interface RemoteTagState {
+  remote: string;
+  remote_sha: string | null;
+  remote_commit: string | null;
+  error: string | null;
+}
+
+/**
+ * After a tag was moved locally: asks each remote whether it has the tag and, one remote at a
+ * time, offers to overwrite it there (a confirmation naming the remote).
+ */
+export async function updateMovedTagOnRemotes(repoId: string, tag: string): Promise<void> {
+  let states: RemoteTagState[];
+  try {
+    states = await invoke<RemoteTagState[]>('cmd_probe_remote_tags', { repoId, tag, remotes: null, interactive: true });
+  } catch (e) {
+    toastError(e, 'Could not check the remotes for the tag');
+    return;
+  }
+  for (const s of states) {
+    if (s.error) { showToast(`Could not check ${s.remote}`, 'warn', s.error); continue; }
+    if (!s.remote_sha) continue;
+    if (!await confirm({ ...moveTagRemotePrompt(tag, s.remote, s.remote_sha, s.remote_commit), dangerConfirm: true })) continue;
+    await exclusive(repoId, 'push', async () => {
+      try {
+        await invoke('cmd_force_push_tag', { repoId, tag, remote: s.remote, expectedSha: s.remote_sha, interactive: true });
+        showToast(`Updated ${tag} on ${s.remote}`, 'success');
+      } catch (e) {
+        toastError(e, 'Update tag failed');
+      }
+    });
+  }
 }
 
 export type LinkTarget =

@@ -5,6 +5,7 @@ use super::{blocking_write, write_lock};
 use crate::error::user_error;
 use crate::git::conflict_bulk;
 use crate::git::discard::{self, DiscardSide};
+use crate::git::undo_ops::{self, UndoCoverage};
 use crate::git::stash_extras::{self, StashApplyCheck, StashFile};
 use crate::git::workfiles::{self, DeleteOutcome, IgnorePlan, IgnoreTarget};
 use crate::git::LineSelection;
@@ -23,10 +24,11 @@ pub async fn cmd_discard_hunk(
     path: String,
     hunk_idx: usize,
     staged: Option<bool>,
-) -> Result<(), String> {
+) -> Result<UndoCoverage, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking_write(write_lock(&repo_path), move || {
-        discard::discard_hunk(&repo_path, &path, hunk_idx, discard_side(staged)).map_err(user_error)
+        discard::discard_hunk(&repo_path, &path, hunk_idx, discard_side(staged)).map_err(user_error)?;
+        Ok(undo_ops::take_coverage(&repo_path))
     })
     .await
 }
@@ -40,14 +42,15 @@ pub async fn cmd_discard_lines(
     added_ranges: Option<Vec<(usize, usize)>>,
     removed_ranges: Option<Vec<(usize, usize)>>,
     staged: Option<bool>,
-) -> Result<(), String> {
+) -> Result<UndoCoverage, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     let selection = LineSelection { added: added_ranges.unwrap_or_default(), removed: removed_ranges.unwrap_or_default() };
     if selection.added.is_empty() && selection.removed.is_empty() {
         return Err("No lines selected".to_string());
     }
     blocking_write(write_lock(&repo_path), move || {
-        discard::discard_lines(&repo_path, &path, &selection, discard_side(staged)).map_err(user_error)
+        discard::discard_lines(&repo_path, &path, &selection, discard_side(staged)).map_err(user_error)?;
+        Ok(undo_ops::take_coverage(&repo_path))
     })
     .await
 }

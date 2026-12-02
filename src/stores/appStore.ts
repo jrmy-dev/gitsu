@@ -143,6 +143,8 @@ export interface AppSettings {
   submodule_auto_update: boolean;
   /** Fetch initialized submodules after a fetch (repositories can override). */
   submodule_fetch_recursive: boolean;
+  /** Delete the `.orig` backup an external merge tool leaves next to a file once it is resolved. */
+  delete_orig_after_merge: boolean;
   // External tools ('' = none; 'custom' uses the matching command)
   /** Detected editor id ("vscode", "jetbrains:idea"…) or 'custom'. */
   external_editor: string;
@@ -261,6 +263,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   agent_custom_args: '',
   submodule_auto_update: false,
   submodule_fetch_recursive: false,
+  delete_orig_after_merge: true,
   external_editor: '',
   external_editor_command: '',
   external_terminal: '',
@@ -388,6 +391,7 @@ export function settingsFromBackend(raw: Record<string, unknown>, storedDensity:
     agent_custom_args: str('agent_custom_args', ''),
     submodule_auto_update: bool('submodule_auto_update', false),
     submodule_fetch_recursive: bool('submodule_fetch_recursive', false),
+    delete_orig_after_merge: bool('delete_orig_after_merge', true),
     external_editor: str('external_editor', ''),
     external_editor_command: str('external_editor_command', ''),
     external_terminal: str('external_terminal', ''),
@@ -469,6 +473,7 @@ export function settingsToBackend(s: AppSettings, extras: Record<string, unknown
     agent_custom_args: s.agent_custom_args.trim(),
     submodule_auto_update: s.submodule_auto_update,
     submodule_fetch_recursive: s.submodule_fetch_recursive,
+    delete_orig_after_merge: s.delete_orig_after_merge,
     external_editor: s.external_editor || null,
     external_editor_command: s.external_editor_command.trim(),
     external_terminal: s.external_terminal || null,

@@ -44,17 +44,17 @@ export function UpstreamDialog(props: { repoId: string } & UpstreamDialogProps) 
 
   return (
     <ModalFrame
-      title={`Upstream of ${props.branch}`}
+      title={`Set upstream for ${props.branch}`}
       width={480}
       busy={busy()}
       onSubmit={() => save(value().trim())}
       footer={
         <>
           <Show when={props.current}>
-            <button class="btn-secondary is-destructive" style="margin-right:auto" disabled={busy()} onClick={() => save(null)}>Unset upstream</button>
+            <button class="btn-danger" style="margin-right:auto" disabled={busy()} onClick={() => save(null)}>Unset upstream</button>
           </Show>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={busy() || !!valueError()} onClick={() => save(value().trim())}>Save</button>
+          <button class="btn-primary" disabled={busy() || !!valueError()} onClick={() => save(value().trim())}>Set upstream</button>
         </>
       }
     >

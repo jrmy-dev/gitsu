@@ -9,6 +9,7 @@ import { getActiveRepo, repoVersion } from '../stores/repoStore';
 import { effectiveSettings } from '../stores/repoSettings';
 import { exclusive, openConflictsIfNeeded } from '../gitActions';
 import { confirm } from './ConfirmDialog';
+import { rebasePrompt } from '../utils/dialogCopy';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import {
@@ -80,11 +81,7 @@ export function ConflictPredictionIndicator(): JSX.Element {
     if (!r) return;
     setOpen(false);
     const n = p.conflicts.length;
-    const ok = await confirm({
-      title: 'Rebase branch',
-      message: `Rebase ${r.branch} onto ${p.target}? Commits of ${r.branch} will be rewritten. Conflicts are expected in ${n} file${n === 1 ? '' : 's'}.`,
-      confirmLabel: 'Rebase',
-    });
+    const ok = await confirm(rebasePrompt(r.branch, p.target, 'The commits', { note: `Likely conflicts in ${n} file${n === 1 ? '' : 's'}:`, files: p.conflicts.map(c => c.path) }));
     if (!ok) return;
     await exclusive(r.id, 'rebase', async () => {
       try {

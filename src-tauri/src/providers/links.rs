@@ -48,7 +48,7 @@ fn known_kind(host: &str) -> Option<HostKind> {
     match host {
         "github.com" | "ssh.github.com" => Some(HostKind::Github),
         "gitlab.com" | "altssh.gitlab.com" => Some(HostKind::Gitlab),
-        "bitbucket.org" | "altssh.bitbucket.org" => Some(HostKind::Bitbucket),
+        "bitbucket.org" | "ssh.bitbucket.org" | "altssh.bitbucket.org" => Some(HostKind::Bitbucket),
         _ => None,
     }
 }
@@ -57,7 +57,7 @@ fn web_host(host: &str) -> &str {
     match host {
         "ssh.github.com" => "github.com",
         "altssh.gitlab.com" => "gitlab.com",
-        "altssh.bitbucket.org" => "bitbucket.org",
+        "ssh.bitbucket.org" | "altssh.bitbucket.org" => "bitbucket.org",
         h => h,
     }
 }
@@ -243,6 +243,7 @@ mod tests {
             ("git@gitlab.com:group/sub/app.git", Some("https://gitlab.com/group/sub/app")),
             ("https://me@bitbucket.org/team/api.git", Some("https://bitbucket.org/team/api")),
             ("git@bitbucket.org:team/api.git", Some("https://bitbucket.org/team/api")),
+            ("git@ssh.bitbucket.org:team/api.git", Some("https://bitbucket.org/team/api")),
             ("https://github.com/a/b/c", None),
             ("https://evilgithub.com/a/b", None),
             ("https://git.example.com/a/b", None),

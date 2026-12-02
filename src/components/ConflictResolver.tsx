@@ -21,9 +21,9 @@ type Choice = 'merge' | 'ours' | 'theirs' | 'both' | 'manual';
 
 const CHOICES: { value: Choice; label: string; hint: string }[] = [
   { value: 'merge',  label: 'Merge',  hint: 'Built-in 3-way merge: resolve each conflict, edit the result' },
-  { value: 'ours',   label: 'Ours',   hint: 'Keep the current branch version' },
-  { value: 'theirs', label: 'Theirs', hint: 'Take the incoming version' },
-  { value: 'both',   label: 'Both',   hint: 'Ours followed by theirs' },
+  { value: 'ours',   label: 'Current', hint: 'Keep the current branch version' },
+  { value: 'theirs', label: 'Incoming', hint: 'Take the incoming version' },
+  { value: 'both',   label: 'Both',   hint: 'Current followed by incoming' },
   { value: 'manual', label: 'Edit',   hint: 'Edit the merged file by hand' },
 ];
 
@@ -464,7 +464,7 @@ export function ConflictResolver() {
                   fallback={
                     <div class="conflict-three-pane">
                       <div class="conflict-pane" classList={{ chosen: ['ours', 'both'].includes(choiceFor(file().path) ?? '') }}>
-                        <div class="conflict-pane-header conflict-ours">Ours · {oursLabel()}</div>
+                        <div class="conflict-pane-header conflict-ours">Current · {oursLabel()}</div>
                         <pre class="conflict-pane-code">{file().ours}</pre>
                       </div>
                       <div class="conflict-pane conflict-pane-base">
@@ -472,7 +472,7 @@ export function ConflictResolver() {
                         <pre class="conflict-pane-code">{file().base ?? '(no common ancestor)'}</pre>
                       </div>
                       <div class="conflict-pane" classList={{ chosen: ['theirs', 'both'].includes(choiceFor(file().path) ?? '') }}>
-                        <div class="conflict-pane-header conflict-theirs">Theirs{theirsLabel() ? ` · ${theirsLabel()}` : ''}</div>
+                        <div class="conflict-pane-header conflict-theirs">Incoming{theirsLabel() ? ` · ${theirsLabel()}` : ''}</div>
                         <pre class="conflict-pane-code">{file().theirs}</pre>
                       </div>
                     </div>

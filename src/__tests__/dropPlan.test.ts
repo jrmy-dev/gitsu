@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canDropOn, planDrop, type DragCommit, type DragRef, type DropState } from '../utils/dropPlan';
+import { canDropOn, dropBlockedReason, planDrop, type DragCommit, type DragRef, type DropState } from '../utils/dropPlan';
 
 const local = (name: string, sha: string, current = false, upstream: string | null = null): DragRef =>
   ({ kind: 'ref', name, local: true, current, sha, upstream });
@@ -52,6 +52,13 @@ describe('planDrop: branch onto branch', () => {
     expect(diverged.groups[0][0]).toMatchObject({ danger: true, action: { kind: 'push', force: true, setUpstream: true } });
   });
 
+  it('states how many remote commits a force push replaces', () => {
+    const hint = (n: number) => planDrop(local('feature', 'f2'), remote('origin/feature', 'f1'), state({ targetOnly: n })).groups[0][0].hint;
+    expect(hint(1)).toBe('1 commit replaced');
+    expect(hint(40)).toBe('40 commits replaced');
+    expect(hint(500)).toBe('500+ commits replaced');
+  });
+
   it('fast-forwards a local branch from its remote branch dropped on it', () => {
     const p = planDrop(remote('origin/main', 'o1'), local('main', 'm1', true), state({ targetOnly: 0 }));
     expect(labels(p)[0]).toBe('Fast-forward main to origin/main');
@@ -73,7 +80,7 @@ describe('planDrop: branch onto branch', () => {
 describe('planDrop: commits', () => {
   it('cherry-picks a commit dropped on the HEAD row', () => {
     const p = planDrop(commit('abcdef123'), commit('head000', 'x', true), state({ targetOnly: 0 }));
-    expect(labels(p)).toEqual(['Cherry-pick abcdef1 “feat: thing”']);
+    expect(labels(p)).toEqual(['Cherry-pick abcdef1']);
     expect(p.groups[0][0].action).toEqual({ kind: 'cherry-pick', sha: 'abcdef123', checkout: null });
   });
 
@@ -89,7 +96,7 @@ describe('planDrop: commits', () => {
 
   it('checks out another branch first, only with a clean tree', () => {
     const item = planDrop(commit('abcdef123'), local('feature', 'f1'), state()).groups[0][0];
-    expect(item.label).toBe('Checkout feature and cherry-pick abcdef1 “feat: thing”');
+    expect(item.label).toBe('Checkout feature and cherry-pick abcdef1');
     expect(item.action).toEqual({ kind: 'cherry-pick', sha: 'abcdef123', checkout: 'feature' });
     expect(planDrop(commit('abcdef123'), local('feature', 'f1'), state({ clean: false })).groups[0][0].disabled).toMatch(/stash/);
     expect(planDrop(commit('abcdef123'), remote('origin/main', 'o1'), state()).groups).toEqual([]);
@@ -97,9 +104,21 @@ describe('planDrop: commits', () => {
 
   it('resets the current branch dropped on a commit, never another branch', () => {
     const p = planDrop(local('main', 'm1', true), commit('abcdef123'), state());
-    expect(labels(p)).toEqual(['Reset main to abcdef1 (soft)…', 'Reset main to abcdef1 (mixed)…', 'Reset main to abcdef1 (hard)…']);
+    expect(labels(p)).toEqual(['Rebase main onto abcdef1', 'Reset main to abcdef1 (soft)…', 'Reset main to abcdef1 (mixed)…', 'Reset main to abcdef1 (hard)…']);
     expect(planDrop(local('feature', 'f1'), commit('abcdef123'), state()).groups).toEqual([]);
     expect(canDropOn(local('feature', 'f1'), commit('abcdef123'))).toBe(false);
+  });
+
+  it('offers a rebase onto the commit with the replayed count, disabled when it would do nothing', () => {
+    const rebase = (st: Partial<DropState>) => planDrop(local('main', 'm1', true), commit('abcdef123'), state(st)).groups[0][0];
+    const ok = rebase({ sourceOnly: 3, targetOnly: 2 });
+    expect(ok.action).toEqual({ kind: 'rebase', branch: 'main', onto: 'abcdef123' });
+    expect(ok.hint).toBe('3 commits replayed');
+    expect(ok.disabled).toBeUndefined();
+    expect(rebase({ sourceOnly: 1, targetOnly: 1 }).hint).toBe('1 commit replayed');
+    expect(rebase({ sourceOnly: 500, targetOnly: 1 }).hint).toBe('500+ commits replayed');
+    expect(rebase({ sourceOnly: 2, targetOnly: 0 }).disabled).toMatch(/already contains abcdef1/);
+    expect(rebase({ sourceOnly: 0, targetOnly: 2 }).disabled).toMatch(/no commits of its own/);
   });
 });
 
@@ -112,5 +131,21 @@ describe('refSubject', () => {
       .toEqual({ kind: 'ref', name: 'origin/feature/x', local: false, current: false, sha: 's2', remote: 'origin' });
     expect(refSubject({ kind: 'tag', label: 'v1', remotes: [], isHead: false }, 's3')).toBeNull();
     expect(refSubject({ kind: 'stash', label: 'stash@{0}', remotes: [], isHead: false }, 's4')).toBeNull();
+  });
+});
+
+describe('dropBlockedReason', () => {
+  const refused = (s: Parameters<typeof canDropOn>[0], t: Parameters<typeof canDropOn>[1]) => {
+    expect(canDropOn(s, t)).toBe(false);
+    return dropBlockedReason(s, t);
+  };
+  it('explains each case canDropOn refuses', () => {
+    expect(refused(commit('a'), commit('a', 'x', true))).toBe('Cannot drop a commit on itself');
+    expect(refused(commit('a'), commit('b'))).toMatch(/HEAD row/);
+    expect(refused(commit('a'), remote('origin/main', 'o1'))).toMatch(/local branch/);
+    expect(refused(local('f', 'f1', true), commit('f1'))).toMatch(/already at/);
+    expect(refused(local('f', 'f1'), commit('c1'))).toMatch(/checked-out/);
+    expect(refused(remote('origin/f', 'f1'), commit('c1'))).toMatch(/local branch can be rebased/);
+    expect(refused(local('f', 'f1'), local('f', 'f1'))).toBe('Cannot drop a branch on itself');
   });
 });

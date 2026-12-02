@@ -377,15 +377,19 @@ input[type="radio"]:disabled {
 .provider-dot { background: var(--added); }
 
 /* Drag and drop: say plainly when the pointer is over a target that cannot take the dragged item. */
-.gitsu-drop-target-accept { outline-color: var(--fg-3); }
+.gitsu-drop-target-accept { outline-color: var(--fg-4); }
 .gitsu-drop-target-accept.gitsu-drop-target-invalid {
   outline: 2px solid var(--removed); background-color: color-mix(in srgb, var(--removed) 10%, transparent);
 }
 body.dnd-invalid .dnd-ghost { border-color: var(--removed); color: var(--fg-2); }
 body.dnd-invalid .dnd-ghost::before { content: "\2298\00a0"; color: var(--removed); }
+body.dnd-invalid .dnd-ghost { max-width: 360px; white-space: normal; text-overflow: clip; }
+body.dnd-invalid .dnd-ghost[data-reason]::after { content: attr(data-reason); display: block; color: var(--fg-3); }
 .dnd-ghost { background: var(--bg-3); opacity: 0.95; }
 
 /* Several branches selected in the sidebar: the selection stays readable under a context menu. */
 .sidebar-branch-row.multi-selected, .sidebar-branch-row.multi-selected:hover {
   background: color-mix(in srgb, var(--focus-ring) 22%, var(--bg)); box-shadow: inset 2px 0 0 var(--focus-ring);
 }
+.gr-empty-details { max-width: 480px; font-size: 12px; color: var(--fg-3); }
+.gr-empty-details > summary { cursor: pointer; margin-bottom: 6px; }

@@ -13,6 +13,8 @@ import { StatusBar } from './components/StatusBar';
 import { Sidebar } from './components/Sidebar';
 import { Graph } from './components/Graph';
 import { Diff } from './components/Diff';
+import { RangeDiff } from './components/RangeDiff';
+import { multiSelected, selectedRange } from './components/graph/selection';
 import { WorktreeWipPanel } from './components/graph/WorktreeWipPanel';
 import { selectedWorktreeWip } from './components/graph/graphStore';
 import { Staging } from './components/Staging';
@@ -21,7 +23,7 @@ import { DropMenu } from './components/DropMenu';
 import { CommitFilter } from './components/CommitFilter';
 import { IntegratedTerminal } from './components/IntegratedTerminal';
 import { activeSessionOf, insertPaths, isOverTerminal } from './stores/terminalStore';
-import { ConfirmProvider } from './components/ConfirmDialog';
+import { ConfirmProvider, confirm } from './components/ConfirmDialog';
 import { CredentialPromptHost } from './components/CredentialPrompt';
 import { listenCredentialRequests } from './stores/credentialPrompts';
 import { WelcomeScreen } from './components/WelcomeScreen';
@@ -56,6 +58,9 @@ import { fileView } from './stores/fileViewStore';
 import { CompareRefs, type CompareRefsProps } from './components/modals/CompareRefs';
 import { RefDialogs } from './components/modals/RefDialogs';
 import { RepoSettingsDialog } from './components/modals/RepoSettingsDialog';
+import { LogsModal } from './components/modals/LogsModal';
+import { CommitTemplateModal } from './components/modals/CommitTemplateModal';
+import { SidebarSectionsModal } from './components/modals/SidebarSectionsModal';
 import { WhatsNew, type WhatsNewProps } from './components/modals/WhatsNew';
 import { UpdateBanner } from './components/UpdateBanner';
 import { scheduleUpdateChecks } from './stores/updateStore';
@@ -113,7 +118,7 @@ const FOCUS_DEBOUNCE_MS = 250;
 interface WatchState { repo_id: string; watching: boolean; reason: string | null }
 /** `own`: only a Gitsu operation changed it; its caller already reloaded the active tab. */
 interface RepoChangedEvent { repo_id: string; repo: ManagedRepo; own?: boolean }
-interface LaunchResult { path: string; repo: ManagedRepo | null; error: string | null }
+interface LaunchResult { path: string; repo: ManagedRepo | null; error: string | null; clone_url: string | null; open_path: string | null }
 
 /** Repositories opened with `gitsu <path>` (at startup or from a second launch). */
 async function takeLaunchRequests(): Promise<void> {
@@ -124,11 +129,26 @@ async function takeLaunchRequests(): Promise<void> {
     return;
   }
   for (const r of results) {
-    if (r.repo) {
+    if (r.open_path) {
+      // A link never opens a repository by itself: opening can run the repository's configuration.
+      const name = r.open_path.split(/[\/]/).filter(Boolean).pop() ?? r.open_path;
+      const ok = await confirm({
+        title: `Open repository ${name}?`,
+        message: 'A gitsu:// link asks Gitsu to open this folder. Only continue if you trust where the link came from.',
+        detail: r.open_path,
+        confirmLabel: 'Open',
+      });
+      if (ok) {
+        try { await openRepo(r.open_path); } catch (e) { showToast('Could not open the repository', 'error', errorMessage(e)); }
+      }
+    } else if (r.clone_url) {
+      // A link never clones by itself: the clone dialog shows the URL and asks for the destination.
+      openModal('repo-picker', { tab: 'clone', cloneUrl: r.clone_url });
+    } else if (r.repo) {
       adoptRepo(r.repo);
       notifyRepoChanged();
     } else {
-      showToast('Could not open from the command line', 'error', r.error ?? r.path);
+      showToast('Could not open the requested repository or link', 'error', r.error ?? r.path);
     }
   }
 }
@@ -368,7 +388,9 @@ export default function App() {
   let centerBodyEl: HTMLDivElement | undefined;
   const px = (v: number | null) => (v == null ? undefined : `${v}px`);
   const rectOf = (sel: string, root: ParentNode | undefined = mainEl) => root?.querySelector(sel)?.getBoundingClientRect();
-  const showDiff = () => !!(selectedCommitSha() || selectedFilePath() || fileView());
+  // With several commits selected the details panel would describe only one of them.
+  const multiOnly = () => multiSelected().length > 1 && !fileView() && !selectedFilePath() && !selectedWorktreeWip() && !selectedRange();
+  const showDiff = () => !multiOnly() && !!(selectedCommitSha() || selectedFilePath() || fileView());
 
   return (
     <ErrorBoundary fallback={(err, reset) => <CrashScreen error={err} reset={reset} />}>
@@ -424,10 +446,14 @@ export default function App() {
                   />
                   <Show when={fileView()} fallback={
                     <Show when={selectedWorktreeWip()} fallback={
-                      <Diff
-                        repoId={activeRepoId()}
-                        selectedSha={selectedCommitSha()}
-                      />
+                      <Show when={selectedRange()} fallback={
+                        <Diff
+                          repoId={activeRepoId()}
+                          selectedSha={selectedCommitSha()}
+                        />
+                      }>
+                        {(range) => <RangeDiff repoId={activeRepoId()} range={range()} />}
+                      </Show>
                     }>
                       {(w) => <WorktreeWipPanel wip={w()} />}
                     </Show>
@@ -497,8 +523,9 @@ export default function App() {
         <Show when={activeModal()?.name === 'repo-picker'}>
           <RepoPicker
             onClose={() => closeModal()}
-            initialTab={activeModal()?.props === 'clone' ? 'clone' : 'open'}
+            initialTab={activeModal()?.props === 'clone' || (activeModal()?.props as { tab?: string } | undefined)?.tab === 'clone' ? 'clone' : 'open'}
             initialFilter={(activeModal()?.props as { filter?: string } | undefined)?.filter}
+            initialCloneUrl={(activeModal()?.props as { cloneUrl?: string } | undefined)?.cloneUrl}
           />
         </Show>
         {/* Keyed on the modal state: reopening the palette in another mode starts fresh. */}
@@ -563,6 +590,15 @@ export default function App() {
         <AIHost />
         <Show when={activeModal()?.name === 'add-worktree' && activeRepoId()} keyed>
           {(id) => <WorktreeManager repoId={id} onClose={() => closeModal()} />}
+        </Show>
+        <Show when={activeModal()?.name === 'logs'}>
+          <LogsModal />
+        </Show>
+        <Show when={activeModal()?.name === 'commit-template' && (activeModal()?.props as string | undefined)} keyed>
+          {(id) => <CommitTemplateModal repoId={id} />}
+        </Show>
+        <Show when={activeModal()?.name === 'sidebar-sections'}>
+          <SidebarSectionsModal />
         </Show>
         <Show when={activeModal()?.name === 'whats-new'}>
           <WhatsNew {...((activeModal()?.props ?? {}) as WhatsNewProps)} />

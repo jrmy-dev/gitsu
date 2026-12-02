@@ -1,4 +1,5 @@
 import { createResource, createSignal, For, Show, type JSX } from 'solid-js';
+import { invoke } from '@tauri-apps/api/core';
 import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import { ModalFrame } from './ModalFrame';
 import { appSettings, closeModal, openModal, type PullMode } from '../../stores/appStore';
@@ -8,6 +9,8 @@ import { PULL_MODE_LABELS } from '../../gitActions';
 import { validateRefName } from '../../utils/refNames';
 import { toastError } from '../../utils/errorHandler';
 import { showToast } from '../Toast';
+import { hooksPathPlaceholder, hooksPathUpdate } from '../../utils/hooksPath';
+import type { ConfigValue } from '../../utils/gitConfig';
 
 const onOff = (v: boolean) => (v ? 'on' : 'off');
 
@@ -45,6 +48,22 @@ export function RepoSettingsDialog(props: { repoId: string }) {
   const patch = (p: Partial<RepoSettings>) => setDraft(d => ({ ...d, ...p }));
   const g = appSettings;
 
+  // core.hooksPath lives in the repository's git config, not in Gitsu's own settings.
+  const [hooksPath, setHooksPath] = createSignal('');
+  const [hooksSaved, setHooksSaved] = createSignal<string | null>(null);
+  const [hooksInherited, setHooksInherited] = createSignal<{ value: string | null; scope: string | null }>({ value: null, scope: null });
+  createResource(() => props.repoId, async (id) => {
+    try {
+      const values = await invoke<ConfigValue[]>('cmd_get_git_config', { repoId: id, section: 'hooks' });
+      const v = values.find(c => c.key === 'core.hooksPath');
+      setHooksSaved(v?.local ?? null);
+      setHooksPath(v?.local ?? '');
+      setHooksInherited(v?.local ? { value: null, scope: null } : { value: v?.effective ?? null, scope: v?.effective_scope ?? null });
+    } catch (e) {
+      toastError(e, 'Could not read the hooks directory');
+    }
+  });
+
   const targets = () => targetsText().split(/[,\s]+/).map(t => t.trim()).filter(Boolean);
   const targetsError = () => targets().map(t => validateRefName(t, 'branch')).find(Boolean) ?? null;
 
@@ -57,11 +76,25 @@ export function RepoSettingsDialog(props: { repoId: string }) {
     }
   }
 
+  async function browseHooks() {
+    try {
+      const picked = await openDialog({ multiple: false, directory: true, defaultPath: repo()?.path, title: 'Hooks directory' });
+      if (typeof picked === 'string') setHooksPath(picked);
+    } catch (e) {
+      toastError(e, 'Could not open the folder picker');
+    }
+  }
+
   async function save() {
     if (busy() || targetsError()) return;
     setBusy(true);
     try {
       await saveRepoSettings(props.repoId, { ...draft(), conflict_targets: targets() });
+      const hooks = hooksPathUpdate(hooksSaved(), hooksPath());
+      if (hooks.write) {
+        await invoke('cmd_set_git_config', { repoId: props.repoId, scope: 'local', key: 'core.hooksPath', value: hooks.value });
+        setHooksSaved(hooks.value);
+      }
       showToast('Repository settings saved', 'success', repo()?.name);
       closeModal();
     } catch (e) {
@@ -104,13 +137,30 @@ export function RepoSettingsDialog(props: { repoId: string }) {
           />
           <button class="btn-secondary" type="button" onClick={browseTemplate}>Browse…</button>
         </div>
-        <p class="settings-hint">Absolute, <code>~/…</code> or relative to the working tree. Replaces <code>commit.template</code> for this repository; empty follows it.</p>
+        <p class="settings-hint">Absolute, <code>~/…</code> or relative to the working tree. Replaces <code>commit.template</code> for this repository; empty follows it.{' '}
+          <button class="link-btn" type="button" onClick={() => openModal('commit-template', props.repoId)}>Edit the template…</button>
+        </p>
         <TriState label="Sign commits" value={draft().sign_commits} fallback={g().gpg_sign_commits} onChange={v => patch({ sign_commits: v })} />
         <TriState label="Sign annotated tags" value={draft().sign_tags} fallback={g().gpg_sign_tags} onChange={v => patch({ sign_tags: v })} />
         <p class="settings-hint">
           Keys and signing format:{' '}
           <button class="link-btn" type="button" onClick={() => openModal('settings', 'signing')}>Settings › Signing</button>.
         </p>
+
+        <h3 class="settings-section-title">Hooks</h3>
+        <label class="form-label" for="repo-hooks-path">Hooks directory</label>
+        <div class="lc-row">
+          <input
+            id="repo-hooks-path"
+            class="form-input mono"
+            placeholder={hooksPathPlaceholder(hooksInherited().value, hooksInherited().scope)}
+            value={hooksPath()}
+            onInput={e => setHooksPath(e.currentTarget.value)}
+          />
+          <button class="btn-secondary" type="button" onClick={browseHooks}>Browse…</button>
+          <button class="btn-secondary" type="button" disabled={!hooksPath().trim()} title={hooksPath().trim() ? 'Stop overriding the hooks directory for this repository' : 'No hooks directory is set for this repository'} onClick={() => setHooksPath('')}>Reset</button>
+        </div>
+        <p class="settings-hint">Writes <code>core.hooksPath</code> in this repository's <code>.git/config</code>, which Git and Gitsu both use to find hooks. Absolute, <code>~/…</code> or relative to the working tree; Reset removes the key.</p>
 
         <h3 class="settings-section-title">Pull</h3>
         <label class="repo-setting-row">

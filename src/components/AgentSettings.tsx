@@ -6,6 +6,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { appSettings, updateAppSettings } from '../stores/appStore';
 import { CUSTOM_AGENT, type AgentCli } from '../stores/agentStore';
 import { errorMessage } from '../utils/errorHandler';
+import { settled } from '../utils/resource';
+import { LoadError } from './LoadError';
+import { installBlockedReason, integrationName, integrationStatus, type AgentIntegration } from '../utils/agentIntegrations';
 
 interface HooksState { installed: boolean; settings_path: string; backup_path: string | null; error: string | null }
 
@@ -13,6 +16,8 @@ export function AgentSettings(): JSX.Element {
   const s = appSettings;
   const [agents] = createResource(() => invoke<AgentCli[]>('cmd_detect_agents').catch(() => [] as AgentCli[]));
   const [hooks, { mutate, refetch }] = createResource(() => invoke<HooksState>('cmd_claude_hooks_state'));
+  const [integrations, { mutate: mutateIntegrations, refetch: refetchIntegrations }] = createResource(() =>
+    invoke<AgentIntegration[]>('cmd_agent_integrations').catch(() => [] as AgentIntegration[]));
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
 
@@ -24,6 +29,20 @@ export function AgentSettings(): JSX.Element {
     } catch (e) {
       setError(errorMessage(e, 'Could not change the Claude Code settings'));
       void refetch();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runIntegration(cmd: 'cmd_install_agent_integration' | 'cmd_uninstall_agent_integration', agent: string) {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await invoke<AgentIntegration>(cmd, { agent });
+      mutateIntegrations((list) => (list ?? []).map((i) => (i.agent === agent ? next : i)));
+    } catch (e) {
+      setError(errorMessage(e, `Could not change the ${integrationName(agent)} integration`));
+      void refetchIntegrations();
     } finally {
       setBusy(false);
     }
@@ -64,7 +83,8 @@ export function AgentSettings(): JSX.Element {
         settings folder; it only reports sessions started in Gitsu terminals, writes local files, uses no network and never
         blocks Claude. Your other hooks and settings are kept, and the file is backed up before each change.
       </p>
-      <Show when={hooks()}>
+      <Show when={hooks.error}><LoadError error={hooks.error} fallback="Could not read the Claude Code settings" onRetry={() => void refetch()} /></Show>
+      <Show when={settled(hooks)}>
         {(h) => (
           <>
             <p class="settings-hint">
@@ -84,6 +104,38 @@ export function AgentSettings(): JSX.Element {
         )}
       </Show>
       <Show when={error()}>{(m) => <p class="ai-error" role="alert">{m()}</p>}</Show>
+      <label class="form-label" style="margin-top:18px">Live status for other agents</label>
+      <p class="settings-hint">
+        The same live status for Codex, GitHub Copilot CLI and OpenCode, through each agent's own hook or plugin mechanism. They
+        report through the same local script and only for sessions started in Gitsu terminals. Agents without a mechanism show
+        whether the session is running or stopped.
+      </p>
+      <ul class="agent-integrations" style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:10px">
+        <For each={integrations() ?? []}>{(i) => (
+          <li>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+              <strong style="min-width:150px">{integrationName(i.agent)}</strong>
+              <span class="settings-hint" style="margin:0">{integrationStatus(i)}</span>
+              <Show when={i.supported}>
+                <button class="btn-secondary" disabled={!!installBlockedReason(i, busy())} title={installBlockedReason(i, busy()) ?? undefined}
+                  aria-label={`${i.installed ? 'Reinstall' : 'Install'} ${integrationName(i.agent)} live status`}
+                  onClick={() => void runIntegration('cmd_install_agent_integration', i.agent)}>
+                  {i.installed ? 'Reinstall' : 'Install'}
+                </button>
+                <Show when={i.installed}>
+                  <button class="btn-secondary" disabled={busy()} aria-label={`Uninstall ${integrationName(i.agent)} live status`}
+                    onClick={() => void runIntegration('cmd_uninstall_agent_integration', i.agent)}>Uninstall</button>
+                </Show>
+              </Show>
+            </div>
+            <p class="settings-hint" style="margin:2px 0 0">
+              <Show when={i.path}>{(p) => <><code>{p()}</code> · </>}</Show>{i.note}
+            </p>
+            <Show when={i.error}>{(m) => <p class="ai-error" role="alert">{m()}</p>}</Show>
+          </li>
+        )}</For>
+      </ul>
+
       <p class="settings-hint">
         Permission requests are shown on the card; answer them in the session's terminal (allowing or denying from Gitsu is not
         available).

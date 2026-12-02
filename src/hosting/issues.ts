@@ -25,7 +25,9 @@ export async function connectedRemote(repoId: string): Promise<RemoteRepoRef | n
   }
   const authed = await invoke<boolean>('cmd_is_provider_authenticated', accountArgs(remote)).catch(() => false);
   if (!authed) {
-    showToast(`Connect ${PROVIDER_LABEL[remote.provider]} first`, 'info', 'Settings › Accounts');
+    showToast(`Connect ${PROVIDER_LABEL[remote.provider]} first`, 'info', 'Opening Settings › Accounts');
+    setPrPanelOpen(false);
+    openModal('settings', 'accounts');
     return null;
   }
   return remote;

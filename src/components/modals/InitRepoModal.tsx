@@ -1,4 +1,4 @@
-import { createMemo, createResource, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { open as dialogOpen } from '@tauri-apps/plugin-dialog';
 import { ModalFrame } from './ModalFrame';
@@ -6,9 +6,12 @@ import { closeModal } from '../../stores/appStore';
 import { adoptRepo, notifyRepoChanged, type ManagedRepo } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
+import { settled } from '../../utils/resource';
+import { LoadError } from '../LoadError';
 import { validateRefName } from '../../utils/refNames';
 import { joinPath } from '../../utils/shellUtils';
 import { filterTemplates, folderNameError, remoteRepoNameError, toggleTemplate } from '../../utils/initRepo';
+import { sortWorkspaces, workspaceBlocker, workspaceLabel, type BitbucketWorkspace } from '../../utils/bitbucketWorkspaces';
 import '../../styles/lifecycle.css';
 
 interface LicenseInfo { id: string; name: string; needs_author: boolean }
@@ -18,21 +21,25 @@ interface InitDefaults {
   default_branch: string;
   author: string;
   year: number;
+  lfs_version: string | null;
 }
 interface HostedRepo { full_name: string; https_url: string; ssh_url: string; web_url: string }
 interface ProviderUser { login: string }
 
-type RemoteProvider = 'none' | 'github' | 'gitlab';
+type RemoteProvider = 'none' | 'github' | 'gitlab' | 'bitbucket';
+const PROVIDER_NAME = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket' } as const;
 
 // Shared with the clone dialog: the folder new repositories usually go to.
 const LAST_DIR_KEY = 'gitsu_last_clone_dir';
 
 export function InitRepoModal() {
-  const [defaults] = createResource(() => invoke<InitDefaults>('cmd_init_defaults'));
+  const [defaultsResource, { refetch: refetchDefaults }] = createResource(() => invoke<InitDefaults>('cmd_init_defaults'));
+  // Reading a failed resource would throw to the app error boundary, so the dialog only ever reads this.
+  const defaults = () => settled(defaultsResource);
   const [accounts] = createResource(async () => {
     const user = (p: string) => invoke<ProviderUser | null>('cmd_get_provider_user', { provider: p }).catch(() => null);
-    const [github, gitlab] = await Promise.all([user('github'), user('gitlab')]);
-    return { github, gitlab };
+    const [github, gitlab, bitbucket] = await Promise.all([user('github'), user('gitlab'), user('bitbucket')]);
+    return { github, gitlab, bitbucket };
   });
 
   const [parent, setParent] = createSignal((() => { try { return localStorage.getItem(LAST_DIR_KEY) ?? ''; } catch { return ''; } })());
@@ -46,7 +53,23 @@ export function InitRepoModal() {
   const [year, setYear] = createSignal<number | null>(null);
   const [readme, setReadme] = createSignal(true);
   const [commit, setCommit] = createSignal(true);
+  const [lfs, setLfs] = createSignal(false);
   const [remote, setRemote] = createSignal<RemoteProvider>('none');
+  // Bitbucket repositories are created in a workspace.
+  // The failure is a value: reading a failed resource would throw inside the dialog.
+  const [workspaceResult] = createResource(
+    () => (remote() === 'bitbucket' ? accounts()?.bitbucket?.login ?? null : undefined),
+    async (login): Promise<{ list: BitbucketWorkspace[]; error: string | null }> => {
+      try {
+        return { list: sortWorkspaces(await invoke<BitbucketWorkspace[]>('cmd_list_bitbucket_workspaces'), login), error: null };
+      } catch (e) {
+        return { list: [], error: errorMessage(e, 'Could not list your Bitbucket workspaces') };
+      }
+    },
+  );
+  const workspaces = () => workspaceResult()?.list;
+  const [workspace, setWorkspace] = createSignal('');
+  createEffect(() => { const list = workspaces(); if (list?.length && !workspace()) setWorkspace(list[0].slug); });
   const [isPrivate, setIsPrivate] = createSignal(true);
   const [protocol, setProtocol] = createSignal<'https' | 'ssh'>('https');
   const [busy, setBusy] = createSignal<string | null>(null);
@@ -58,12 +81,14 @@ export function InitRepoModal() {
   const yearValue = () => year() ?? defaults()?.year ?? new Date().getFullYear();
   const selectedLicense = () => defaults()?.licenses.find(l => l.id === license());
   const shown = createMemo(() => filterTemplates(defaults()?.gitignore_templates ?? [], query(), templates()));
+  const lfsAvailable = () => !!defaults()?.lfs_version;
   const hasFiles = () => templates().length > 0 || !!license() || readme();
 
   const nameError = () => folderNameError(name());
   const branchError = () => validateRefName(branchValue(), 'branch');
   const authorError = () => (selectedLicense()?.needs_author && !authorValue().trim() ? 'Enter the copyright holder' : null);
-  const remoteError = () => (remote() !== 'none' ? remoteRepoNameError(name().trim()) : null);
+  const workspaceError = () => (remote() === 'bitbucket' ? (workspaceResult()?.error ?? workspaceBlocker(workspaces(), workspace())) : null);
+  const remoteError = () => (remote() !== 'none' ? remoteRepoNameError(name().trim()) ?? workspaceError() : null);
   const firstError = () => (!parent().trim() ? 'Choose a parent folder' : null) ?? nameError() ?? branchError() ?? authorError() ?? remoteError();
 
   const showName = () => (touched() || !!name().trim()) && nameError();
@@ -96,6 +121,7 @@ export function InitRepoModal() {
           readme: readme(),
           description: description().trim() || null,
           initial_commit: commit(),
+          lfs: lfs() && lfsAvailable(),
         },
       });
     } catch (e) {
@@ -110,9 +136,10 @@ export function InitRepoModal() {
     const provider = remote();
     if (provider !== 'none') {
       try {
-        setBusy(`Creating ${name().trim()} on ${provider === 'github' ? 'GitHub' : 'GitLab'}…`);
+        setBusy(`Creating ${name().trim()} on ${PROVIDER_NAME[provider]}…`);
         const hosted = await invoke<HostedRepo>('cmd_create_remote_repo', {
           provider, name: name().trim(), description: description().trim() || null, private: isPrivate(),
+          workspace: provider === 'bitbucket' ? workspace() : null,
         });
         setBusy('Pushing…');
         const url = protocol() === 'ssh' && hosted.ssh_url ? hosted.ssh_url : hosted.https_url;
@@ -133,7 +160,7 @@ export function InitRepoModal() {
     closeModal();
   }
 
-  const connected = (p: 'github' | 'gitlab') => !!accounts()?.[p];
+  const connected = (p: 'github' | 'gitlab' | 'bitbucket') => !!accounts()?.[p];
 
   return (
     <ModalFrame
@@ -144,8 +171,8 @@ export function InitRepoModal() {
       onSubmit={create}
       footer={
         <>
-          <button class="btn-secondary" style="margin-right:auto" disabled={!!busy()} onClick={closeModal}>Cancel</button>
-          <Show when={!busy() && firstError()}><span class="modal-why">{firstError()}</span></Show>
+          <Show when={!busy() && firstError() && firstError() !== (showName() || branchError())}><span class="modal-why">{firstError()}</span></Show>
+          <button class="btn-secondary" disabled={!!busy()} onClick={closeModal}>Cancel</button>
           <button class="btn-primary" disabled={!!busy() || !defaults() || !!firstError()} onClick={create}>
             {busy() ? 'Creating…' : 'Create repository'}
           </button>
@@ -153,6 +180,7 @@ export function InitRepoModal() {
       }
     >
       <div class="modal-form init-repo">
+        <Show when={defaultsResource.error}><LoadError error={defaultsResource.error} fallback="Could not load the repository defaults" onRetry={() => void refetchDefaults()} /></Show>
         <label class="form-label" for="init-parent">Parent folder</label>
         <div class="lc-row">
           <input id="init-parent" class="form-input mono lc-grow" placeholder="Choose a folder…" value={parent()} disabled={!!busy()} onInput={e => setParent(e.currentTarget.value)} />
@@ -191,7 +219,7 @@ export function InitRepoModal() {
           </For>
         </div>
 
-        <div class="lc-grid2">
+        <div class="lc-license-row" classList={{ 'with-holder': !!selectedLicense()?.needs_author }}>
           <div>
             <label class="form-label" for="init-license">License</label>
             <select id="init-license" class="form-input" value={license()} disabled={!!busy()} onChange={e => setLicense(e.currentTarget.value)}>
@@ -200,15 +228,13 @@ export function InitRepoModal() {
             </select>
           </div>
           <Show when={selectedLicense()?.needs_author}>
-            <div class="lc-grid2 lc-tight">
-              <div>
-                <label class="form-label" for="init-author">Copyright holder</label>
-                <input id="init-author" class="form-input" classList={{ invalid: touched() && !!authorError() }} value={authorValue()} disabled={!!busy()} onInput={e => setAuthor(e.currentTarget.value)} />
-              </div>
-              <div>
-                <label class="form-label" for="init-year">Year</label>
-                <input id="init-year" class="form-input" type="number" min="1970" max="9999" value={yearValue()} disabled={!!busy()} onInput={e => setYear(Number(e.currentTarget.value) || null)} />
-              </div>
+            <div>
+              <label class="form-label" for="init-author">Copyright holder</label>
+              <input id="init-author" class="form-input" classList={{ invalid: touched() && !!authorError() }} value={authorValue()} disabled={!!busy()} onInput={e => setAuthor(e.currentTarget.value)} />
+            </div>
+            <div>
+              <label class="form-label" for="init-year">Year</label>
+              <input id="init-year" class="form-input" type="number" min="1970" max="9999" value={yearValue()} disabled={!!busy()} onInput={e => setYear(Number(e.currentTarget.value) || null)} />
             </div>
           </Show>
         </div>
@@ -222,6 +248,14 @@ export function InitRepoModal() {
           Create an initial commit with these files
         </label>
 
+        <label class="form-checkbox" title={lfsAvailable() ? undefined : 'Git LFS is not installed'}>
+          <input type="checkbox" checked={lfs() && lfsAvailable()} disabled={!!busy() || !lfsAvailable()} onChange={e => setLfs(e.currentTarget.checked)} />
+          Set up Git LFS
+        </label>
+        <Show when={defaults() && !lfsAvailable()}>
+          <div class="repo-picker-hint">Unavailable: Git LFS is not installed. Install git-lfs and reopen this dialog.</div>
+        </Show>
+
         <label class="form-label" style="margin-top:12px" for="init-remote">Remote repository</label>
         <select id="init-remote" class="form-input" value={remote()} disabled={!!busy()} onChange={e => setRemote(e.currentTarget.value as RemoteProvider)}>
           <option value="none">None (local only)</option>
@@ -231,7 +265,17 @@ export function InitRepoModal() {
           <option value="gitlab" disabled={!connected('gitlab')}>
             GitLab{accounts()?.gitlab ? ` (${accounts()!.gitlab!.login})` : ' — connect an account in Settings › Accounts'}
           </option>
+          <option value="bitbucket" disabled={!connected('bitbucket')}>
+            Bitbucket{accounts()?.bitbucket ? ` (${accounts()!.bitbucket!.login})` : ' — connect an account in Settings › Accounts'}
+          </option>
         </select>
+        <Show when={remote() === 'bitbucket'}>
+          <label class="form-label" style="margin-top:6px" for="init-workspace">Workspace</label>
+          <select id="init-workspace" class="form-input" value={workspace()} disabled={!!busy() || !workspaces()?.length} onChange={e => setWorkspace(e.currentTarget.value)}>
+            <For each={workspaces() ?? []}>{(w) => <option value={w.slug}>{workspaceLabel(w)}</option>}</For>
+          </select>
+          <Show when={workspaceError() && !workspaceResult.loading}><span class="form-error" role="alert">{workspaceError()}</span></Show>
+        </Show>
         <Show when={remote() !== 'none'}>
           <div class="lc-row" style="margin-top:6px">
             <label class="form-checkbox">

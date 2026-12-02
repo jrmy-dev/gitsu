@@ -9,6 +9,7 @@ import { isRepoBusy } from '../gitActions';
 import { showToast } from '../components/Toast';
 import { toastError } from '../utils/errorHandler';
 import { pathKey } from '../utils/shellUtils';
+import { openRepoLink } from '../utils/deepLink';
 import {
   closedNotOpen, cycleTab, orderTabs, parseClosedTabs, pushClosedTab, tabAtNumber, type ClosedTab, type TabGroup,
 } from '../utils/tabs';
@@ -131,6 +132,17 @@ export function copyRepoPath(repoId: string): void {
   if (!repo) return;
   navigator.clipboard.writeText(repo.path).then(
     () => showToast('Path copied', 'success', repo.path),
+    e => toastError(e, 'Copy failed'),
+  );
+}
+
+/** Copies a `gitsu://open` link to the repository: opening it elsewhere focuses or opens this folder. */
+export function copyGitsuLink(repoId: string): void {
+  const repo = openRepos().find(r => r.id === repoId);
+  if (!repo) return;
+  const link = openRepoLink(repo.path);
+  navigator.clipboard.writeText(link).then(
+    () => showToast('Gitsu link copied', 'success', link),
     e => toastError(e, 'Copy failed'),
   );
 }

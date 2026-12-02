@@ -3,7 +3,10 @@ import {
   conePatternProblem, describeRunStep, finishPlan, flowBase, flowNameProblem, gitflowConfigProblem, looksLikeSha,
   parsePatterns, samePath, shouldResumeFlow, suggestWorktreePath, worktreeBranch, worktreeLeaf, type GitFlowConfig,
 } from '../utils/repoTools';
-import { removeSubmoduleConfirm, submodulePathFromUrl } from '../repoTools/submodules';
+import {
+  commitPointerBlocker, discardChangesBlocker, discardSubmoduleConfirm, pointersMessage, removeSubmoduleConfirm, submodulePathFromUrl,
+  updateOverPointerConfirm,
+} from '../repoTools/submodules';
 import { removalReport, shouldDeleteRemote } from '../repoTools/worktrees';
 import { parseTimeoutSecs } from '../repoTools/bisectRun';
 
@@ -100,7 +103,10 @@ describe('submodules and bisect run', () => {
 });
 
 describe('submodule removal confirmation', () => {
-  const sub = { path: 'libs/lib', url: 'https://h/lib.git', branch: 'main', sha: 'a', is_initialized: true, has_changes: true };
+  const sub = {
+    path: 'libs/lib', url: 'https://h/lib.git', branch: 'main', sha: 'a', is_initialized: true, has_changes: true,
+    recorded_sha: 'a', pointer_changed: false, pointer_staged: false, dirty: true,
+  };
   it('lists the work that would be lost and asks to remove anyway', () => {
     const c = removeSubmoduleConfirm(sub, ['1 uncommitted change', '2 stashes']);
     expect(c.confirmLabel).toBe('Remove anyway');
@@ -108,6 +114,48 @@ describe('submodule removal confirmation', () => {
   });
   it('asks a plain confirmation when nothing would be lost', () => {
     expect(removeSubmoduleConfirm(sub, []).confirmLabel).toBe('Remove');
+  });
+});
+
+describe('submodule pointer actions', () => {
+  const state = { is_initialized: true, pointer_changed: false, pointer_staged: false, dirty: false };
+
+  it('explains why a pointer change cannot be committed', () => {
+    expect(commitPointerBlocker({ ...state, pointer_changed: true })).toBeNull();
+    expect(commitPointerBlocker({ ...state, is_initialized: false })).toMatch(/Not initialized/);
+    expect(commitPointerBlocker({ ...state, pointer_staged: true })).toMatch(/already staged/);
+    expect(commitPointerBlocker(state)).toMatch(/already the recorded one/);
+  });
+
+  it('explains why submodule changes cannot be discarded', () => {
+    expect(discardChangesBlocker({ ...state, dirty: true })).toBeNull();
+    expect(discardChangesBlocker({ ...state, pointer_changed: true })).toBeNull();
+    expect(discardChangesBlocker(state)).toMatch(/No local changes/);
+    expect(discardChangesBlocker({ ...state, is_initialized: false, dirty: true })).toMatch(/Not initialized/);
+  });
+
+  it('lists what discarding loses', () => {
+    const loss = { path: 'libs/lib', recorded_sha: 'abcdef0123', current_sha: 'fedcba9876', details: ['2 uncommitted changes', '1 commit at HEAD that no branch or remote has'] };
+    const c = discardSubmoduleConfirm('libs/lib', loss);
+    expect(c.message).toContain('(abcdef0)');
+    expect(c.detail).toBe('• 2 uncommitted changes\n• 1 commit at HEAD that no branch or remote has');
+    expect(c.dangerConfirm).toBe(true);
+    expect(discardSubmoduleConfirm('libs/lib', undefined).detail).toBeUndefined();
+  });
+
+  it('warns before an update moves submodules back', () => {
+    const loss = (path: string) => ({ path, recorded_sha: 'a', current_sha: 'b', details: ['The checked-out commit bbbbbbb goes back to the recorded commit aaaaaaa'] });
+    const one = updateOverPointerConfirm([loss('libs/a')]);
+    expect(one.message).toContain('libs/a is on a commit this repository does not record');
+    expect(one.confirmLabel).toBe('Update anyway');
+    const two = updateOverPointerConfirm([loss('libs/a'), loss('libs/b')]);
+    expect(two.message).toContain('2 submodules are on commits');
+    expect(two.detail?.split('\n')).toHaveLength(2);
+  });
+
+  it('suggests one message for one pointer and a list for several', () => {
+    expect(pointersMessage([{ path: 'libs/a', sha: 'x', message: 'Update submodule libs/a to abc1234\n\n- abc1234 Fix' }])).toBe('Update submodule libs/a to abc1234\n\n- abc1234 Fix');
+    expect(pointersMessage([{ path: 'libs/a', sha: 'x', message: 'm' }, { path: 'libs/b', sha: 'y', message: 'n' }])).toBe('Update submodules libs/a, libs/b');
   });
 });
 

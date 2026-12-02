@@ -40,6 +40,14 @@ export function rankActions(list: AppAction[], query: string, recent: readonly s
     .sort((a, b) => b.score - a.score);
 }
 
+/** Stable partition: unavailable rows go last so the default selection is always usable. */
+export function disabledLast<T>(rows: T[], isDisabled: (row: T) => boolean): T[] {
+  const ok: T[] = [];
+  const blocked: T[] = [];
+  for (const r of rows) (isDisabled(r) ? blocked : ok).push(r);
+  return blocked.length ? [...ok, ...blocked] : rows;
+}
+
 function Highlighted(props: { text: string; indices: number[] }) {
   return (
     <For each={highlightSegments(props.text, props.indices)}>
@@ -96,14 +104,15 @@ export function CommandPalette() {
   const rows = createMemo<Row[]>(() => {
     const q = query().trim();
     if (pickerId()) {
-      return pickerMatches().slice(0, MAX_ROWS).map(r => ({ kind: 'item', key: r.item.id, item: r.item, indices: r.indices }));
+      const matches = disabledLast(pickerMatches(), r => !!r.item.disabledReason);
+      return matches.slice(0, MAX_ROWS).map(r => ({ kind: 'item', key: r.item.id, item: r.item, indices: r.indices }));
     }
     const recent = recentActions();
     const list = allActions().filter(a => !a.hidden && (a.scope ?? 'global') === 'global');
     if (!q) {
-      return orderActions(list, recent).map(a => ({ kind: 'action', key: a.id, action: a, indices: [], recent: recent.includes(a.id) }));
+      return disabledLast(orderActions(list, recent), a => !actionState(a).enabled).map(a => ({ kind: 'action', key: a.id, action: a, indices: [], recent: recent.includes(a.id) }));
     }
-    return rankActions(list, q, recent).map(r => ({ kind: 'action', key: r.item.id, action: r.item, indices: r.indices, recent: recent.includes(r.item.id) }));
+    return disabledLast(rankActions(list, q, recent), r => !actionState(r.item).enabled).map(r => ({ kind: 'action', key: r.item.id, action: r.item, indices: r.indices, recent: recent.includes(r.item.id) }));
   });
 
   // A new query or mode starts at the top.

@@ -3,7 +3,7 @@ import type { PR } from '../types';
 import { accountArgs, parseRemoteUrl, setCustomHosts } from '../utils/shellUtils';
 import { checkServerUrl } from '../components/SelfHostedServers';
 import {
-  applyTemplate, branchOfRefGroup, canDeleteBranch, createLimiter, launchKey, launchpadView, pruneSnoozed, repoKey, type AccountItem, defaultBaseBranch, filterPrs, issueScopeSupported, parseLabels, pillReload, type PrScope, localBranchForPr, prCheckoutSource, prNoun, prRef, repoTarget, statusClass, templateLabel, toggleIn,
+  applyTemplate, isBranchPushed, prBranchChoices, mergeBlockReason, mergeBlockerNotice, prActionPhrase, branchOfRefGroup, canDeleteBranch, createLimiter, launchKey, launchpadView, pruneSnoozed, repoKey, type AccountItem, defaultBaseBranch, filterPrs, issueScopeSupported, parseLabels, pillReload, type PrScope, localBranchForPr, prCheckoutSource, prNoun, prRef, repoTarget, statusClass, templateLabel, toggleIn,
 } from '../utils/hosting';
 
 describe('self-hosted remotes', () => {
@@ -196,5 +196,46 @@ describe('merge safety', () => {
     expect(canDeleteBranch({ is_fork: false, head_clone_url: 'https://h/o/r.git' })).toBe(true);
     expect(canDeleteBranch({ is_fork: true, head_clone_url: 'https://h/j/r.git' })).toBe(false);
     expect(canDeleteBranch({ is_fork: false, head_clone_url: null })).toBe(false);
+  });
+});
+
+describe('pull request state wording and merge availability', () => {
+  it('words the header after the state', () => {
+    expect(prActionPhrase('Open')).toBe('wants to merge');
+    expect(prActionPhrase('Draft')).toBe('wants to merge');
+    expect(prActionPhrase('Merged')).toBe('merged');
+    expect(prActionPhrase('Closed')).toBe('proposed merging');
+  });
+
+  it('blocks Merge on drafts and real conflicts only', () => {
+    expect(mergeBlockReason({ state: 'Open' }, { mergeable: true })).toBeNull();
+    expect(mergeBlockReason({ state: 'Open' }, { mergeable: null })).toBeNull();
+    expect(mergeBlockReason({ state: 'Open' }, { mergeable: false, has_conflicts: true })).toMatch(/conflicts/);
+    expect(mergeBlockReason({ state: 'Draft' }, { mergeable: true })).toMatch(/ready for review/);
+  });
+
+  it('keeps Merge enabled for GitLab rule blockers and says why', () => {
+    const gitlab = { mergeable: false, has_conflicts: false, merge_blocker: 'It needs approval before it can be merged.' };
+    expect(mergeBlockReason({ state: 'Open' }, gitlab)).toBeNull();
+    expect(mergeBlockerNotice(gitlab)).toContain('needs approval');
+    expect(mergeBlockerNotice({ mergeable: false })).toMatch(/Not mergeable yet/);
+    expect(mergeBlockerNotice({ mergeable: false, has_conflicts: true })).toBeNull();
+    expect(mergeBlockerNotice({ mergeable: true })).toBeNull();
+  });
+});
+
+describe('pull request form branches', () => {
+  const list = [
+    { name: 'main', is_local: true }, { name: 'feat/x', is_local: true },
+    { name: 'origin/main', is_local: false }, { name: 'origin/HEAD', is_local: false }, { name: 'origin/feat/y', is_local: false },
+  ];
+  it('offers local and remote names once, without the remote prefix', () => {
+    expect(prBranchChoices(list)).toEqual(['main', 'feat/x', 'feat/y']);
+  });
+  it('knows whether the head exists on a remote', () => {
+    expect(isBranchPushed(list, 'main')).toBe(true);
+    expect(isBranchPushed(list, 'feat/y')).toBe(true);
+    expect(isBranchPushed(list, 'feat/x')).toBe(false);
+    expect(isBranchPushed(list, '')).toBe(false);
   });
 });

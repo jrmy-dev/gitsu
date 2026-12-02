@@ -184,7 +184,11 @@ pub fn remove_remote(repo_path: &str, name: &str) -> GitResult<()> {
     let repo = Repository::open(repo_path)?;
     repo.find_remote(name).map_err(|_| git_err(format!("Remote '{}' not found", name)))?;
     refuse_if_nested(&repo, name, "remove")?;
+    let snapshot = super::undo_ops::snapshot_remote(&repo, name)?;
+    let neighbours = super::undo_ops::dotted_neighbour_entries(&repo, name)?;
     repo.remote_delete(name)?;
+    super::undo_ops::restore_missing_entries(&repo, &neighbours)?;
+    super::undo_ops::record_remote_remove(repo_path, snapshot);
     Ok(())
 }
 

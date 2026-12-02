@@ -5,7 +5,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 import { formatShortcut, matchShortcut, findShortcut, isEditableTarget } from '../shortcuts';
 import '../actions/appActions';
 import { validateRefName } from '../utils/refNames';
-import { describeReflogEntry, isMissingUpstreamError, syncSummary } from '../gitActions';
+import { describeReflogEntry, isMissingUpstreamError, syncSummary, undoMessage, undoSummary } from '../gitActions';
 
 const key = (k: string, mods: Partial<KeyboardEvent> = {}) => ({
   key: k, code: '', ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods,
@@ -94,5 +94,26 @@ describe('gitActions helpers', () => {
     expect(describeReflogEntry('commit (amend): fix')).toBe('Amend commit “fix”');
     expect(describeReflogEntry('checkout: moving from main to dev')).toBe('Checkout: main → dev');
     expect(describeReflogEntry('reset: moving to HEAD~1')).toBe('Reset (moving to HEAD~1)');
+  });
+});
+
+describe('undo wording', () => {
+  it('names HEAD operations from the reflog and the other kinds as the backend wrote them', () => {
+    expect(undoSummary({ kind: 'head', operation: 'commit: feat: x' })).toBe('Commit “feat: x”');
+    expect(undoSummary({ operation: 'commit: feat: x' })).toBe('Commit “feat: x”');
+    expect(undoSummary({ kind: 'discard', operation: 'Discard changes to 3 files' })).toBe('Discard changes to 3 files');
+    expect(undoSummary({ kind: 'delete-branch', operation: "Delete branch 'x'" })).toBe("Delete branch 'x'");
+  });
+  it('words the confirmation for each kind', () => {
+    expect(undoMessage({ kind: 'discard' }, 'main')).toContain('discarded changes back');
+    expect(undoMessage({ kind: 'delete-branch' }, 'main')).toContain('deleted branch back');
+    expect(undoMessage({ kind: 'remove-remote' }, 'main')).toContain('removed remote back');
+    expect(undoMessage({ kind: 'head' }, 'main')).toBe('This moves main back to the state before:');
+    expect(undoMessage({ kind: 'head' }, '')).toContain('HEAD');
+  });
+  it('says the local changes are stashed first when the undo would overwrite them', () => {
+    const msg = undoMessage({ kind: 'head', requires_stash: true }, 'main');
+    expect(msg).toContain('stashed first');
+    expect(msg).toContain('main');
   });
 });

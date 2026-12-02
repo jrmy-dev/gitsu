@@ -11,6 +11,9 @@
 }
 .terminal-tab:hover .terminal-tab-close, .terminal-tab.active .terminal-tab-close, .terminal-tab-close:focus-visible { opacity: 0.7; }
 .terminal-tab-close:hover { opacity: 1; background: var(--bg-3); }
+.terminal-tab.dragging { opacity: 0.55; }
+.terminal-tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+.terminal-tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
 .terminal-tab-rename { width: 120px; font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--accent); border-radius: 3px; padding: 0 4px; }
 .terminal-icon-btn {
   width: 24px; height: 24px; flex-shrink: 0; border: 0; background: transparent; color: var(--fg-3);
@@ -82,7 +85,7 @@
 .agents-panel .pr-body { min-height: 0; }
 .agents-hint { padding-top: 4px; line-height: 1.5; overflow-wrap: anywhere; }
 .agent-new { margin-bottom: 4px; }
-.agent-new ::placeholder { color: var(--fg-4); font-style: italic; }
-.agent-actions { display: flex; justify-content: flex-end; margin-top: 4px; }
+.agent-new ::placeholder { color: var(--fg-4); font-style: normal; opacity: 0.7; }
+.agent-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .agent-card-path { overflow-wrap: anywhere; }
 .terminal-icon-btn { margin: 0 1px; }

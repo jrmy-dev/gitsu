@@ -3,5 +3,6 @@
 
 pub mod cli;
 pub mod hooks;
+pub mod integrations;
 pub mod status;
 pub mod worktrees;

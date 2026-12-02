@@ -4,7 +4,7 @@
 import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import '../styles/terminal.css';
-import { appSettings } from '../stores/appStore';
+import { appSettings, openModal } from '../stores/appStore';
 import { getActiveRepo, notifyRepoChanged, openRepo, repoVersion } from '../stores/repoStore';
 import { createSession, terminalSessions, type TermSessionInfo } from '../stores/terminalStore';
 import {
@@ -19,6 +19,7 @@ import { errorMessage, toastError } from '../utils/errorHandler';
 import { setupDialogFocus } from '../utils/a11y';
 import { showToast } from './Toast';
 import { BranchPrPill } from './hosting/BranchPrPill';
+import { ErrorNotice } from './hosting/shared';
 
 interface WorktreeCard {
   path: string;
@@ -70,7 +71,7 @@ export function AgentsPanel(props: { repoId: string | null }) {
         <div class="pr-header">
           <span class="pr-header-title">Agents</span>
           <button class="btn-secondary" disabled={!props.repoId} onClick={() => setCreating(v => !v)} aria-expanded={creating()}>
-            {creating() ? 'Cancel' : 'New agent session'}
+            New agent session
           </button>
           <button class="pr-icon-btn" title="Refresh" aria-label="Refresh" onClick={() => setRefresh(n => n + 1)} disabled={cards.loading}>↻</button>
           <button class="modal-close-btn" aria-label="Close" onClick={() => setAgentsPanelOpen(false)}>×</button>
@@ -81,13 +82,15 @@ export function AgentsPanel(props: { repoId: string | null }) {
               <NewAgentSessionForm
                 repoId={props.repoId!}
                 onDone={() => { setCreating(false); setRefresh(n => n + 1); notifyRepoChanged(); }}
+                onCancel={() => setCreating(false)}
               />
             </Show>
             <Show when={cards.error}>
-              <p class="ai-error" role="alert">{errorMessage(cards.error, 'Could not list the worktrees')}</p>
+              <ErrorNotice heading="Could not list the worktrees" message={errorMessage(cards.error, 'Could not list the worktrees')} onRetry={() => setRefresh(n => n + 1)} />
             </Show>
             <div class="agents-cards">
-              <For each={cards() ?? []}>
+              {/* Reading an errored resource throws to the app error boundary: the error is shown above instead. */}
+              <For each={cards.error ? [] : (cards() ?? [])}>
                 {(card) => {
                   const agentSession = () => [...sessionsAt(card.path)].reverse().find(s => s.agent) ?? null;
                   const status = () => {
@@ -98,7 +101,7 @@ export function AgentsPanel(props: { repoId: string | null }) {
                     <div class="agent-card" classList={{ prunable: card.is_prunable }}>
                       <div class="agent-card-head">
                         <span class="agent-card-branch" title={card.branch || 'Detached HEAD'}>{card.branch || 'detached HEAD'}</span>
-                        <Show when={card.is_main}><span class="agent-badge">main</span></Show>
+                        <Show when={card.is_main}><span class="agent-badge" title="The repository's own working directory">Main worktree</span></Show>
                         <Show when={card.is_locked}><span class="agent-badge">locked</span></Show>
                         <Show when={card.is_prunable}><span class="agent-badge warn">missing</span></Show>
                         <span style="flex:1" />
@@ -124,9 +127,12 @@ export function AgentsPanel(props: { repoId: string | null }) {
                         <button class="btn-secondary" disabled={card.is_prunable} onClick={() => void openTerminal(card)}>
                           {agentSession() ? 'Show agent terminal' : 'Open terminal'}
                         </button>
-                        <Show when={!card.is_main && !card.is_prunable}>
-                          <button class="btn-secondary" onClick={() => openRepo(card.path).catch(e => toastError(e, 'Could not open the worktree'))}>Open as tab</button>
-                        </Show>
+                        <button
+                          class="btn-secondary"
+                          disabled={card.is_main || card.is_prunable}
+                          title={card.is_main ? 'This is the repository already open in this tab' : card.is_prunable ? 'The worktree folder is missing' : undefined}
+                          onClick={() => openRepo(card.path).catch(e => toastError(e, 'Could not open the worktree'))}
+                        >Open as tab</button>
                       </div>
                     </div>
                   );
@@ -134,8 +140,8 @@ export function AgentsPanel(props: { repoId: string | null }) {
               </For>
             </div>
             <p class="agents-hint">
-              Live status of Claude Code sessions needs its hooks: Settings › Agents › Install Claude Code hooks.
-              Other agents show as running until they exit.
+              Live status of Claude Code sessions needs its hooks. Other agents show as running until they exit.{' '}
+              <button class="hx-link" onClick={() => { setAgentsPanelOpen(false); openModal('settings', 'agents'); }}>Install Claude Code hooks…</button>
             </p>
           </Show>
         </div>
@@ -144,7 +150,7 @@ export function AgentsPanel(props: { repoId: string | null }) {
   );
 }
 
-function NewAgentSessionForm(props: { repoId: string; onDone: () => void }) {
+export function NewAgentSessionForm(props: { repoId: string; onDone: () => void; onCancel?: () => void; initialBranch?: string }) {
   const [agents] = createResource(() => invoke<AgentCli[]>('cmd_detect_agents').catch(() => [] as AgentCli[]));
   const [branches] = createResource(() => props.repoId, (id) =>
     invoke<{ name: string; is_local: boolean; is_head: boolean }[]>('cmd_list_branches', { repoId: id }).catch(() => []));
@@ -154,7 +160,7 @@ function NewAgentSessionForm(props: { repoId: string; onDone: () => void }) {
   const [customCommand, setCustomCommand] = createSignal(appSettings().agent_custom_command);
   const [customArgs, setCustomArgs] = createSignal(appSettings().agent_custom_args);
   const [base, setBase] = createSignal('');
-  const [branch, setBranch] = createSignal(defaultAgentBranch());
+  const [branch, setBranch] = createSignal(props.initialBranch ?? defaultAgentBranch());
   const [folder, setFolder] = createSignal('');
   const [setup, setSetup] = createSignal('');
   const [busy, setBusy] = createSignal(false);
@@ -224,7 +230,8 @@ function NewAgentSessionForm(props: { repoId: string; onDone: () => void }) {
         </div>
       </div>
       <label class="form-label" for="agent-folder">Worktree folder</label>
-      <input id="agent-folder" class="form-input mono" placeholder="Next to the repository: <repo>-<branch>" value={folder()} onInput={e => setFolder(e.currentTarget.value)} />
+      <input id="agent-folder" class="form-input mono" placeholder="Default location" value={folder()} onInput={e => setFolder(e.currentTarget.value)} aria-describedby="agent-folder-help" />
+      <p class="settings-hint" id="agent-folder-help">Leave empty to create it next to the repository, named after it and the branch.</p>
 
       <label class="form-label" for="agent-setup">Setup commands (this repository, one per line)</label>
       <textarea id="agent-setup" class="form-input mono" rows={3} placeholder="pnpm install" value={setup()} onInput={e => setSetup(e.currentTarget.value)} />
@@ -232,6 +239,7 @@ function NewAgentSessionForm(props: { repoId: string; onDone: () => void }) {
 
       <Show when={error()}>{(m) => <p class="ai-error" role="alert">{m()}</p>}</Show>
       <div class="agent-actions">
+        <Show when={props.onCancel}><button type="button" class="btn-secondary" disabled={busy()} onClick={props.onCancel}>Cancel</button></Show>
         <button type="submit" class="btn-primary" disabled={busy() || !branch().trim() || !base()}>
           {busy() ? 'Starting…' : 'Create worktree and start'}
         </button>

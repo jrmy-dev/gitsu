@@ -5,11 +5,12 @@ import type { ManagedRepo } from '../stores/repoStore';
 import { openModal } from '../stores/appStore';
 import { managementOpen, setManagementOpen } from '../stores/repoLibrary';
 import {
-  closeTab, closeTabs, copyRepoPath, recentlyClosed, renameTab, reopenClosedTab, setRepoAlias, tabLabel, tabLayout,
+  closeTab, closeTabs, copyGitsuLink, copyRepoPath, recentlyClosed, renameTab, reopenClosedTab, setRepoAlias, tabLabel, tabLayout,
 } from '../stores/tabStore';
 import { shortcutHint } from '../shortcuts';
 import { disambiguateRepoNames } from '../utils/shellUtils';
 import { tabsToClose, type TabGroup } from '../utils/tabs';
+import { branchLabel } from '../utils/refNames';
 import { isContextMenuKey, menuPointFor } from '../utils/a11y';
 import { Icon } from '../icons';
 import { MenuShell, MenuItem, MenuSep } from './graph/GraphMenu';
@@ -88,7 +89,7 @@ export function Titlebar(): JSX.Element {
                 </Show>
                 <Show when={repo.missing} fallback={
                   <Show when={repo.branch}>
-                    <span class="repo-tab-branch">{repo.branch}</span>
+                    <span class="repo-tab-branch">{branchLabel(repo.branch)}</span>
                   </Show>
                 }>
                   <span class="repo-tab-missing">missing</span>
@@ -134,7 +135,7 @@ export function Titlebar(): JSX.Element {
               {(repo) => (
                 <MenuItem
                   label={`${repo.id === activeRepoId() ? '✓ ' : ''}${tabLabel(repo)}${hintFor(repo) ? ` (${hintFor(repo)})` : ''}`}
-                  hint={repo.branch}
+                  hint={repo.branch ? branchLabel(repo.branch) : undefined}
                   onClick={() => { setListMenu(null); if (repo.id !== activeRepoId()) switchRepo(repo.id); }}
                 />
               )}
@@ -173,6 +174,7 @@ export function Titlebar(): JSX.Element {
                 <MenuItem label="Reset name" hint={repo.name} onClick={pick(() => { void setRepoAlias(id, null); })} />
               </Show>
               <MenuItem label="Copy path" onClick={pick(() => copyRepoPath(id))} />
+              <MenuItem label="Copy Gitsu link" onClick={pick(() => copyGitsuLink(id))} />
               <MenuItem label="Reveal in recent list" onClick={pick(() => openModal('repo-picker', { filter: repo.name }))} />
               <MenuSep />
               <MenuItem label="Repository settings…" onClick={pick(() => openModal('repo-settings', id))} />

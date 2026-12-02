@@ -14,7 +14,8 @@ import {
 import type { WorkdirEntry, WorkdirSnapshot } from '../stores/workdirStore';
 import type { FileDiff } from '../utils/diffParser';
 import { splitPath } from '../utils/diffParser';
-import { discardPrompt, statusCode, statusClass, statusTitle } from '../utils/fileStatus';
+import { discardPrompt, discardUndoNote, statusCode, statusClass, statusTitle } from '../utils/fileStatus';
+import { discardCoverage, reportUndoCoverage, type UndoCoverage } from '../utils/discardUndo';
 import { toastError, errorMessage } from '../utils/errorHandler';
 import { useConfirm } from './ConfirmDialog';
 import { Composer } from './Composer';
@@ -156,10 +157,10 @@ export function Staging(props: StagingProps) {
     const n = `${paths.length} file${paths.length > 1 ? 's' : ''}`;
     if (action !== 'resolved') {
       const ok = await confirmDestructive({
-        title: `Take ${action} for ${n}?`,
+        title: `Take the ${action === 'ours' ? 'current' : 'incoming'} version for ${n}?`,
         message: `Each file is replaced by ${action === 'ours' ? 'the current branch’s' : 'the incoming'} version and staged; edits made to the conflicted files are lost.`,
         detail: paths.slice(0, 20).join('\n'),
-        confirmLabel: action === 'ours' ? 'Take ours' : 'Take theirs',
+        confirmLabel: action === 'ours' ? 'Take current' : 'Take incoming',
       });
       if (!ok) return;
     }
@@ -167,7 +168,7 @@ export function Staging(props: StagingProps) {
       if (action === 'resolved') await invoke('cmd_mark_conflicts_resolved', { repoId: props.repoId, paths });
       else await invoke('cmd_resolve_conflicts', { repoId: props.repoId, paths, strategy: action });
       setConflictSel(new Set<string>());
-      showToast(action === 'resolved' ? `Marked ${n} as resolved` : `Took ${action} for ${n}`, 'success');
+      showToast(action === 'resolved' ? `Marked ${n} as resolved` : `Took the ${action === 'ours' ? 'current' : 'incoming'} version for ${n}`, 'success');
     }, 'Conflict action failed');
   }
   const unresolve = (path: string) => run(async () => {
@@ -205,12 +206,12 @@ export function Staging(props: StagingProps) {
     // Staged side: restore the file to HEAD in both the index and the working tree.
     const includeStaged = entry.side === 'staged';
     const ok = await confirm({
-      ...discardPrompt(entry.path, entry.status, includeStaged),
+      ...discardPrompt(entry.path, entry.status, includeStaged, await discardCoverage(props.repoId, [entry.path])),
       dangerConfirm: true,
     });
     if (!ok) return;
     await run(
-      () => invoke('cmd_discard_changes', { repoId: props.repoId, path: entry.path, includeStaged }),
+      async () => reportUndoCoverage(await invoke<UndoCoverage>('cmd_discard_changes', { repoId: props.repoId, path: entry.path, includeStaged })),
       `Failed to discard ${entry.path}`,
     );
   }
@@ -218,16 +219,19 @@ export function Staging(props: StagingProps) {
   async function discardAll() {
     const tracked = snap().unstaged.filter(e => e.status !== 'Untracked');
     if (!tracked.length) return;
+    const trackedPaths = tracked.map(e => e.path);
+    const uncovered = await discardCoverage(props.repoId, trackedPaths);
     const ok = await confirm({
       title: 'Discard all unstaged changes?',
-      message: `Unstaged changes in ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} will be lost. Untracked files are kept. This cannot be undone.`,
+      message: `Unstaged changes in ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} will be lost. Untracked files are kept. ${discardUndoNote(uncovered, tracked.length)}`,
       confirmLabel: 'Discard all',
       dangerConfirm: true,
     });
     if (!ok) return;
-    await run(async () => {
-      for (const e of tracked) await invoke('cmd_discard_changes', { repoId: props.repoId, path: e.path });
-    }, 'Failed to discard changes');
+    await run(
+      async () => reportUndoCoverage(await invoke<UndoCoverage>('cmd_discard_files', { repoId: props.repoId, paths: trackedPaths, includeStaged: false })),
+      'Failed to discard changes',
+    );
   }
 
   createEffect(() => {
@@ -288,15 +292,16 @@ export function Staging(props: StagingProps) {
     } else if (action === 'discard') {
       const includeStaged = side === 'staged';
       const untracked = files.filter(f => f.status === 'Untracked').length;
+      const undo = discardUndoNote(await discardCoverage(id, paths), paths.length);
       const ok = await confirmDestructive({
         title: `Discard ${folder.path}/?`,
         message: includeStaged
-          ? `The ${n} go back to their last committed state (staged and unstaged changes lost; new files deleted).`
-          : `Unstaged changes to ${n} are lost${untracked ? `, and ${untracked} untracked file${untracked === 1 ? ' is' : 's are'} deleted` : ''}. This cannot be undone.`,
+          ? `The ${n} go back to their last committed state (staged and unstaged changes lost; new files deleted). ${undo}`
+          : `Unstaged changes to ${n} are lost${untracked ? `, and ${untracked} untracked file${untracked === 1 ? ' is' : 's are'} deleted` : ''}. ${undo}`,
         confirmLabel: 'Discard',
       });
       if (!ok) return;
-      await run(() => invoke('cmd_discard_files', { repoId: id, paths, includeStaged }), `Failed to discard ${folder.path}`);
+      await run(async () => reportUndoCoverage(await invoke<UndoCoverage>('cmd_discard_files', { repoId: id, paths, includeStaged })), `Failed to discard ${folder.path}`);
     } else if (action === 'stash') {
       await stashPaths(id, paths);
     } else if (action === 'ignore' || action === 'ignore-untrack') {
@@ -409,8 +414,8 @@ export function Staging(props: StagingProps) {
                 onClick={() => setConflictSel(new Set(snap().conflicted.map(e => e.path)))}>Select all</button>
             }>
               <span class="wt-bulk-label">{conflictSel().size} selected</span>
-              <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('ours')} title="Take the current branch’s version of the selected files">Ours</button>
-              <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('theirs')} title="Take the incoming version of the selected files">Theirs</button>
+              <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('ours')} title="Take the current branch’s version of the selected files">Take current</button>
+              <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('theirs')} title="Take the incoming version of the selected files">Take incoming</button>
               <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('resolved')} title="Stage the selected files as they are on disk">Mark resolved</button>
               <button class="staging-action-btn" onClick={() => setConflictSel(new Set<string>())}>Clear</button>
             </Show>
@@ -434,12 +439,15 @@ export function Staging(props: StagingProps) {
           <span class="staging-label">STAGED</span>
           <span class="staging-count">{countLabel(snap().staged)}</span>
           <Show when={stagedCount() > 0}>
-            <button class="staging-action-btn" disabled={busy()} onClick={unstageAll}>Unstage all</button>
+            <button class="staging-action-btn" disabled={busy()} aria-label="Unstage all" onClick={unstageAll}><span class="lbl-full">Unstage all</span><span class="lbl-short" aria-hidden="true">Unstage</span></button>
           </Show>
         </div>
         <div class="staging-body" classList={{ empty: stagedCount() === 0 }}>
           <Show when={stagedCount() === 0}>
             <p class="staging-empty-hint">No staged files. Tick a file below or drag it here.</p>
+          </Show>
+          <Show when={filter() && snap().staged.length > 0 && filterFiles(snap().staged, filter()).length === 0}>
+            <p class="staging-empty-hint">No files match “{filter()}”. <button class="staging-action-btn accent" onClick={() => setFilter('')}>Clear filter</button></p>
           </Show>
           {renderEntries(() => snap().staged, 'staged', (e) => ({ onToggle: () => unstageFile(e.path) }))}
         </div>
@@ -454,17 +462,20 @@ export function Staging(props: StagingProps) {
           <span class="staging-label">UNSTAGED</span>
           <span class="staging-count">{countLabel(snap().unstaged)}</span>
           <Show when={snap().unstaged.some(e => e.status !== 'Untracked')}>
-            <button class="staging-action-btn wt-danger" disabled={busy()} onClick={discardAll} title="Discard all unstaged changes to tracked files">Discard all</button>
+            <button class="staging-action-btn wt-danger" disabled={busy()} aria-label="Discard all" onClick={discardAll} title="Discard all unstaged changes to tracked files"><span class="lbl-full">Discard all</span><span class="lbl-short" aria-hidden="true">Discard</span></button>
           </Show>
           <button class="staging-action-btn" disabled={busy() || !props.repoId} title="Create a new file" aria-label="New file"
             onClick={() => { if (props.repoId) void newFile(props.repoId); }}>+ File</button>
           <Show when={changesCount() > 0}>
-            <button class="staging-action-btn accent" disabled={busy()} onClick={stageAll}>Stage all</button>
+            <button class="staging-action-btn accent" disabled={busy()} aria-label="Stage all" onClick={stageAll}><span class="lbl-full">Stage all</span><span class="lbl-short" aria-hidden="true">Stage</span></button>
           </Show>
         </div>
         <div class="staging-body">
           <Show when={changesCount() === 0 && stagedCount() === 0 && !loadErr()}>
             <p class="staging-empty-hint">Working tree clean.</p>
+          </Show>
+          <Show when={filter() && snap().unstaged.length > 0 && filterFiles(snap().unstaged, filter()).length === 0}>
+            <p class="staging-empty-hint">No files match “{filter()}”. <button class="staging-action-btn accent" onClick={() => setFilter('')}>Clear filter</button></p>
           </Show>
           {renderEntries(() => snap().unstaged, 'unstaged', (e) => ({
             onToggle: () => stageFile(e.path),
@@ -582,7 +593,7 @@ function FileRow(props: FileRowProps) {
             class="file-row-check"
             checked={pk().checked}
             disabled={props.disabled}
-            title="Select for Ours / Theirs / Mark resolved"
+            title="Select for Take current / Take incoming / Mark resolved"
             aria-label={`Select ${name()}`}
             onMouseDown={e => e.stopPropagation()}
             onClick={e => e.stopPropagation()}

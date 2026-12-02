@@ -15,8 +15,8 @@ export function HostingHostsSettings(): JSX.Element {
 
   return (
     <div class="settings-section modal-form">
-      <h3>Web links for other servers</h3>
-      <p class="settings-hint">Self-hosted servers connected above already get "Copy link" / "Open on the web". Add here the servers you only need links for — Bitbucket Server / Data Center, or a GitHub / GitLab server without a token. Enter the host name as it appears in the remote URL.</p>
+      <h3 class="settings-section-title">Web links for other servers</h3>
+      <p class="settings-hint">Connected servers already get “Copy link” and “Open on the web”. List here the servers you only need links for, such as Bitbucket Data Center or a GitHub or GitLab server without a token, by the host name in the remote URL.</p>
       <For each={hosts()}>
         {(h, i) => (
           <div class="lc-row" style="margin-top:6px">
@@ -34,7 +34,7 @@ export function HostingHostsSettings(): JSX.Element {
           </div>
         )}
       </For>
-      <button class="btn-secondary" style="margin-top:8px" onClick={() => save([...hosts(), { host: '', provider: 'gitlab' }])}>Add server</button>
+      <button class="btn-secondary" style="margin-top:8px" onClick={() => save([...hosts(), { host: '', provider: 'gitlab' }])}>Add web link</button>
     </div>
   );
 }

@@ -64,14 +64,14 @@ export function findShortcut(
 
 /**
  * Combos the terminal lets through to the app: Ctrl+` (toggle), Ctrl+Tab / Ctrl+Shift+Tab,
- * Ctrl+digit (tabs), F-keys, Ctrl+Shift+letter off macOS and any ⌘ combo on macOS.
+ * Ctrl+digit (tabs), Ctrl+PageUp / PageDown (terminal tabs), F-keys, Ctrl+Shift+letter off macOS and any ⌘ combo on macOS.
  * Everything else (Ctrl+letter, Ctrl+/, Ctrl+-, Ctrl+, …) goes to the shell.
  */
 export function terminalAllows(mods: ReadonlySet<string>, key: string, mac: boolean = isMac): boolean {
   if (isFunctionKey(key)) return true;
   if (mac && mods.has('Mod')) return true;
   if (!mods.has('Mod') && !mods.has('Ctrl')) return false;
-  if (key === '`' || key === 'Tab' || /^[0-9]$/.test(key)) return true;
+  if (key === '`' || key === 'Tab' || /^[0-9]$/.test(key) || key === 'PageUp' || key === 'PageDown') return true;
   return !mac && /^[a-z]$/i.test(key) && mods.has('Shift');
 }
 

@@ -12,10 +12,15 @@ import { openExternal } from '../../utils/external';
 import { parseUnifiedDiff, splitPath, type FileDiff } from '../../utils/diffParser';
 import {
   MERGE_METHOD_LABEL, PROVIDER_LABEL, REVIEW_STATE_LABEL, canDeleteBranch, prNoun, prRef, repoTarget, statusLabel, type PrDetail,
-  mergeChecksWarning,
+  mergeChecksWarning, mergeBlockReason, mergeBlockerNotice, prActionPhrase,
 } from '../../utils/hosting';
-import { checkoutPullRequest, viewPullRequestInGraph, type PrViewProps } from '../../hosting/pullRequests';
+import { checkoutPullRequest, openPullRequest, viewPullRequestInGraph, type PrViewProps } from '../../hosting/pullRequests';
+import { accountArgs } from '../../utils/shellUtils';
+import { buildStack, dependentsOf, parentOf, stackMergeNotice, stackPositionLabel } from '../../utils/prStack';
+import type { PR } from '../../types';
+import type { BranchPr } from '../../utils/hosting';
 import { invalidateBranchPrs } from '../../stores/branchPrStore';
+import { SuggestionBlock } from './SuggestionBlock';
 import { Chips, CommentItem, ErrorNotice, MarkdownBody, ReplyBox, StatusDot } from './shared';
 import { exactDate, formatDate } from '../../utils/dateFormat';
 
@@ -39,6 +44,22 @@ export function PullRequestView(props: PrViewProps) {
     },
   );
   const d = () => detail()?.detail ?? null;
+
+  // Stacked pull requests: derived from the open list, with CI of the other members.
+  const [openPrs, { refetch: refetchOpen }] = createResource(
+    () => ({ ...accountArgs(props.remote), repoOwner: props.remote.owner, repoName: props.remote.name, state: 'open' }),
+    (args) => invoke<PR[]>('cmd_list_prs', args).catch(() => [] as PR[]),
+  );
+  const stack = createMemo(() => buildStack(openPrs() ?? [], props.number));
+  const [stackChecks] = createResource(
+    () => { const s = stack(); return s ? s.entries.map(e => e.pr.head_branch) : undefined; },
+    (branches) => invoke<BranchPr[]>('cmd_branch_prs', { target: target(), branches, refresh: false })
+      .then(list => new Map(list.map(b => [b.branch, b.checks])))
+      .catch(() => new Map<string, BranchPr['checks']>()),
+  );
+  const parent = () => { const det = d(); return det ? parentOf(openPrs() ?? [], det.pr) : null; };
+  const dependents = () => { const det = d(); return det ? dependentsOf(openPrs() ?? [], det.pr) : []; };
+  const [afterMerge, setAfterMerge] = createSignal<string | null>(null);
 
   const [files] = createResource(
     () => (tab() === 'files' ? { target: target(), number: props.number } : undefined),
@@ -86,21 +107,23 @@ export function PullRequestView(props: PrViewProps) {
     if (!det) return;
     const ok = await confirm({
       title: `Merge ${prRef(provider(), det.pr.number)}`,
-      message: `${MERGE_METHOD_LABEL[mergeMethod()] ?? mergeMethod()} ${det.pr.head_branch} into ${det.pr.base_branch}${deleteBranch() && canDeleteBranch(det) ? `, then delete ${det.pr.head_branch}` : ''}?${det.checks_state === 'Failure' ? ` ${mergeChecksWarning(det.checks_state)}` : ''}`,
+      message: `${MERGE_METHOD_LABEL[mergeMethod()] ?? mergeMethod()} ${det.pr.head_branch} into ${det.pr.base_branch}${deleteBranch() && canDeleteBranch(det) ? `, then delete ${det.pr.head_branch}` : ''}?${det.checks_state === 'Failure' ? ` ${mergeChecksWarning(det.checks_state)}` : ''}${stackMergeNotice(det.pr, dependents(), det.pr.base_branch) ? ` ${stackMergeNotice(det.pr, dependents(), det.pr.base_branch)}` : ''}`,
       confirmLabel: det.checks_state === 'Failure' ? 'Merge anyway' : 'Merge',
       dangerConfirm: det.checks_state === 'Failure',
     });
     if (!ok) return;
-    await act('merge', async () => {
+    const notice = stackMergeNotice(det.pr, dependents(), det.pr.base_branch, true);
+    const merged = await act('merge', async () => {
       const warning = await call('cmd_pr_merge', { method: mergeMethod(), deleteBranch: canDeleteBranch(det) && deleteBranch(), expectedSha: det.pr.head_sha });
       if (warning) showToast('Branch kept', 'warn', String(warning));
     }, `Merged ${prRef(provider(), det.pr.number)}`, 'Merge failed');
+    if (merged) { setAfterMerge(notice); refetchOpen(); }
   }
 
   async function setOpen(open: boolean) {
     const det = d();
     if (!det) return;
-    if (!open && !(await confirm({ title: `Close ${prRef(provider(), det.pr.number)}`, message: `Close this ${noun()} without merging?`, confirmLabel: 'Close' }))) return;
+    if (!open && !(await confirm({ title: `Close ${prRef(provider(), det.pr.number)}`, message: `Close this ${noun()} without merging?`, confirmLabel: `Close ${noun()}`, dangerConfirm: true }))) return;
     await act(open ? 'reopen' : 'close', () => call('cmd_pr_set_state', { open }), open ? 'Reopened' : 'Closed', open ? 'Could not reopen' : 'Could not close');
   }
 
@@ -126,14 +149,14 @@ export function PullRequestView(props: PrViewProps) {
             {(det) => (
               <>
                 <button class="btn-secondary" onClick={() => openExternal(det().pr.url)}>Open in browser ↗</button>
-                <button class="btn-secondary" disabled={!!busy()} onClick={() => void viewPullRequestInGraph(det(), provider(), false)} title="Select the head commit in the graph">View in graph</button>
-                <button class="btn-secondary" disabled={!!busy() || !det().base_sha} onClick={() => void viewPullRequestInGraph(det(), provider(), true)} title="Compare base and head locally">Compare</button>
+                <button class="btn-secondary" disabled={!!busy()} onClick={() => void viewPullRequestInGraph(props.repoId, props.remote, det(), false)} title="Fetch the head if needed and select it in the graph">View in graph</button>
+                <button class="btn-secondary" disabled={!!busy() || !det().base_sha} onClick={() => void viewPullRequestInGraph(props.repoId, props.remote, det(), true)} title={det().base_sha ? 'Fetch the head if needed and compare it with its base' : 'The base commit is unknown'}>View changes in graph</button>
                 <button class="btn-secondary" disabled={!!busy()} onClick={async () => { setBusy('checkout'); try { if (await checkoutPullRequest(props.repoId, props.remote, det(), true)) closeModal(); } finally { setBusy(null); } }}>Open in worktree</button>
                 <button class="btn-secondary" disabled={!!busy()} onClick={async () => { setBusy('checkout'); try { if (await checkoutPullRequest(props.repoId, props.remote, det(), false)) closeModal(); } finally { setBusy(null); } }}>Check out</button>
               </>
             )}
           </Show>
-          <button class="btn-secondary" onClick={closeModal} disabled={!!busy()}>Close</button>
+          <button class="btn-secondary" onClick={closeModal} disabled={!!busy()}>Done</button>
         </>
       }
     >
@@ -143,13 +166,14 @@ export function PullRequestView(props: PrViewProps) {
             <div class="hx-view">
               <div class="hx-meta">
                 <span class={`hx-state hx-state-${det().pr.state.toLowerCase()}`}>{det().pr.state}</span>
-                <span><b>{det().pr.author}</b> wants to merge <code>{det().pr.head_branch}</code> into <code>{det().pr.base_branch}</code></span>
+                <span><b>{det().pr.author}</b> {prActionPhrase(det().pr.state)} <code>{det().pr.head_branch}</code> into <code>{det().pr.base_branch}</code></span>
                 <Show when={det().is_fork}><span class="hx-chip">from {det().head_owner}</span></Show>
                 <span class="hx-dim" title={exactDate(det().pr.updated_at)}>updated {formatDate(det().pr.updated_at)}</span>
                 <span class="hx-spacer" />
                 <StatusDot state={det().checks_state} />
                 <span class="hx-dim">{statusLabel(det().checks_state)}</span>
               </div>
+              <Show when={afterMerge()}>{(n) => <p class="hx-hint hx-warn" role="status">{n()}</p>}</Show>
               <For each={det().warnings}>{(w) => <p class="hx-hint hx-warn" role="status">{w}</p>}</For>
               <div class="hx-tabs" role="tablist">
                 <button role="tab" aria-selected={tab() === 'overview'} classList={{ active: tab() === 'overview' }} onClick={() => setTab('overview')}>Overview</button>
@@ -171,7 +195,12 @@ export function PullRequestView(props: PrViewProps) {
                             <code>{t.path ?? 'file'}{t.line ? `:${t.line}` : ''}</code>
                             <Show when={t.resolved}><span class="hx-chip ok">Resolved</span></Show>
                           </div>
-                          <For each={t.comments}>{(c) => <CommentItem author={c.author} body={c.body} createdAt={c.created_at} />}</For>
+                          <For each={t.comments}>
+                            {(c) => (
+                              <CommentItem author={c.author} body={c.body} createdAt={c.created_at}
+                                suggestion={(s) => <SuggestionBlock repoId={props.repoId} provider={provider()} detail={det()} thread={t} suggestion={s} />} />
+                            )}
+                          </For>
                           <ReplyBox compact placeholder="Reply…" label="Reply"
                             onSend={(body) => act(`reply:${t.id}`, () => call('cmd_pr_reply', { threadId: t.id, body }), 'Reply posted', 'Reply failed')} />
                         </div>
@@ -186,7 +215,7 @@ export function PullRequestView(props: PrViewProps) {
                       <section class="hx-box">
                         <h4 class="hx-h">Review</h4>
                         <textarea class="form-input" rows={3} placeholder="Review comment (required to request changes)" value={reviewBody()} onInput={e => setReviewBody(e.currentTarget.value)} />
-                        <div class="hx-row">
+                        <div class="hx-row hx-review-actions">
                           <button class="btn-primary" disabled={!!busy()} onClick={() => review('approve')}>Approve</button>
                           <button class="btn-secondary" disabled={!!busy() || !reviewBody().trim()} onClick={() => review('request_changes')}>Request changes</button>
                           <button class="btn-secondary" disabled={!!busy() || !reviewBody().trim()} onClick={() => review('comment')}>Comment</button>
@@ -199,7 +228,10 @@ export function PullRequestView(props: PrViewProps) {
                           <p class="hx-hint">This {noun()} is a draft.</p>
                           <button class="btn-secondary" disabled={!!busy() || provider() === 'bitbucket'} onClick={() => act('ready', () => call('cmd_pr_mark_ready'), 'Marked ready for review', 'Could not mark ready')}>Ready for review</button>
                         </Show>
-                        <Show when={det().mergeable === false}><p class="hx-hint hx-warn">Cannot be merged as is (conflicts or blocked by rules).</p></Show>
+                        <Show when={parent()}>{(p) => <p class="hx-hint hx-warn" role="status">Stacked on {prRef(provider(), p().number)} ({p().head_branch}): merge it first, or this one lands in that branch instead of {det().pr.base_branch}.</p>}</Show>
+                        <Show when={stackMergeNotice(det().pr, dependents(), det().pr.base_branch)}>{(n) => <p class="hx-hint" role="status">{n()}</p>}</Show>
+                        <Show when={det().pr.state !== 'Draft' && mergeBlockReason(det().pr, det())}>{(why) => <p class="hx-hint hx-warn" role="status">{why()}</p>}</Show>
+                        <Show when={mergeBlockerNotice(det())}>{(n) => <p class="hx-hint hx-warn" role="status">{n()}</p>}</Show>
                         <Show when={mergeChecksWarning(det().checks_state)}>{(w) => <p class="hx-hint hx-warn" role="status">{w()}</p>}</Show>
                         <select class="form-input" value={mergeMethod()} onChange={e => setMethod(e.currentTarget.value)} aria-label="Merge method">
                           <For each={det().merge_methods}>{(m) => <option value={m}>{MERGE_METHOD_LABEL[m] ?? m}</option>}</For>
@@ -209,7 +241,7 @@ export function PullRequestView(props: PrViewProps) {
                           Delete {det().pr.head_branch} after merging
                         </label>
                         <div class="hx-row">
-                          <button class="btn-primary" disabled={!!busy() || det().pr.state === 'Draft'} onClick={merge}>{busy() === 'merge' ? 'Merging…' : 'Merge'}</button>
+                          <button class="btn-primary" disabled={!!busy() || !!mergeBlockReason(det().pr, det())} title={mergeBlockReason(det().pr, det()) ?? undefined} onClick={merge}>{busy() === 'merge' ? 'Merging…' : 'Merge'}</button>
                           <button class="btn-secondary danger" disabled={!!busy()} onClick={() => setOpen(false)}>Close {noun()}</button>
                         </div>
                       </section>
@@ -218,6 +250,28 @@ export function PullRequestView(props: PrViewProps) {
                       <section class="hx-box">
                         <button class="btn-secondary" disabled={!!busy() || provider() === 'bitbucket'} onClick={() => setOpen(true)}>Reopen</button>
                       </section>
+                    </Show>
+                    <Show when={stack()}>
+                      {(st) => (
+                        <section class="hx-box hx-stack" aria-label="Pull request stack">
+                          <h4 class="hx-h">Stack · {stackPositionLabel(st())}</h4>
+                          <ol class="hx-stack-list">
+                            <For each={st().entries}>
+                              {(e) => (
+                                <li classList={{ current: e.pr.number === props.number }}>
+                                  <StatusDot state={e.pr.number === props.number ? det().checks_state : (stackChecks()?.get(e.pr.head_branch) ?? 'Unknown')} />
+                                  <Show when={e.pr.number !== props.number} fallback={<span class="hx-stack-title" aria-current="step">{prRef(provider(), e.pr.number)} {e.pr.title}</span>}>
+                                    <button class="hx-link hx-stack-title" title={`Open ${prRef(provider(), e.pr.number)}`}
+                                      onClick={() => openPullRequest({ repoId: props.repoId, remote: props.remote, number: e.pr.number })}>{prRef(provider(), e.pr.number)} {e.pr.title}</button>
+                                  </Show>
+                                  <span class="hx-chip">{e.pr.state === 'Draft' ? 'Draft' : 'Open'}</span>
+                                </li>
+                              )}
+                            </For>
+                          </ol>
+                          <Show when={st().forked}><p class="hx-hint">Another {noun()} branches off this stack.</p></Show>
+                        </section>
+                      )}
                     </Show>
                     <section class="hx-box">
                       <h4 class="hx-h">Reviewers</h4>

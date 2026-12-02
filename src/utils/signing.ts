@@ -81,14 +81,18 @@ export function signatureTone(status: SignatureStatus): 'good' | 'warn' | 'bad' 
   }
 }
 
-/** Lines describing a signature (tooltip and details panel). */
-export function signatureDetails(info: SignatureInfo): string[] {
+/**
+ * Lines describing a signature (tooltip and details panel). For a verified signature the
+ * raw git output only repeats the fields above it, so it is added on request (`withRaw`);
+ * for any other status it is the reason and always shown.
+ */
+export function signatureDetails(info: SignatureInfo, withRaw = false): string[] {
   if (info.status === 'not_signed') return ['This commit is not signed.'];
   const lines = [`${SIGNATURE_LABELS[info.status]} ${formatLabel(info.format)} signature`];
   if (info.signer) lines.push(`Signer: ${info.signer}`);
   if (info.key_id) lines.push(`Key ID: ${info.key_id}`);
   if (info.fingerprint) lines.push(`Fingerprint: ${info.fingerprint}`);
-  if (info.detail) lines.push(info.detail);
+  if (info.detail && (withRaw || info.status !== 'verified')) lines.push(info.detail);
   return lines;
 }
 

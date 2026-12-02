@@ -6,6 +6,8 @@ import { listen } from '@tauri-apps/api/event';
 import { appSettings, setTerminalOpen } from './appStore';
 import { createSession, setActiveSession, terminalSessions, setTerminalPanelMode, terminalPanelMode, focusSession } from './terminalStore';
 import { reduceStatuses, splitArgs, type AgentState, type StatusMap, type StatusEvent } from '../utils/agentStatus';
+import { openRepos } from './repoStore';
+import { inheritWorktreeView } from '../utils/worktreeView';
 
 export const [agentsPanelOpen, setAgentsPanelOpen] = createSignal(false);
 
@@ -64,6 +66,7 @@ export async function startAgentSession(req: NewAgentSession): Promise<{ path: s
   const path = await invoke<string>('cmd_create_agent_worktree', {
     repoId: req.repoId, branch: req.branch.trim(), base: req.base, path: req.path.trim() || null,
   });
+  inheritWorktreeView(openRepos().find(r => r.id === req.repoId)?.path, path);
   const name = req.agent?.name ?? program.split(/[\\/]/).pop() ?? 'Agent';
   setTerminalOpen(true);
   if (terminalPanelMode() === 'minimized') setTerminalPanelMode('normal');

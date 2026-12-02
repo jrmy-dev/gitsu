@@ -14,9 +14,11 @@ export interface GraphRefPrefs {
   hideStashes: boolean;
   /** Full ref name whose first-parent chain takes lane 0. */
   pinned:      string | null;
+  /** Smart branch visibility: only the current branch, its upstream and its target branches. */
+  smart:       boolean;
 }
 
-export const DEFAULT_PREFS: GraphRefPrefs = { hidden: [], solo: [], hideStashes: false, pinned: null };
+export const DEFAULT_PREFS: GraphRefPrefs = { hidden: [], solo: [], hideStashes: false, pinned: null, smart: false };
 export const ALL_TAGS = 'refs/tags/';
 
 const KEY = 'gitsu_graph_refs';
@@ -32,6 +34,7 @@ export function parsePrefs(raw: unknown): GraphRefPrefs {
     solo: strings(o.solo),
     hideStashes: o.hideStashes === true,
     pinned: typeof o.pinned === 'string' && o.pinned ? o.pinned : null,
+    smart: o.smart === true,
   };
 }
 
@@ -56,13 +59,13 @@ export function updateGraphPrefs(repoPath: string, fn: (p: GraphRefPrefs) => Gra
   const key = pathKey(repoPath);
   const next = { ...allPrefs() };
   const value = fn(next[key] ?? DEFAULT_PREFS);
-  if (isDefault(value)) delete next[key]; else next[key] = value;
+  if (isDefaultPrefs(value)) delete next[key]; else next[key] = value;
   setAllPrefs(next);
   try { localStorage.setItem(KEY, JSON.stringify(next)); } catch {}
 }
 
-function isDefault(p: GraphRefPrefs): boolean {
-  return !p.hidden.length && !p.solo.length && !p.hideStashes && !p.pinned;
+export function isDefaultPrefs(p: GraphRefPrefs): boolean {
+  return !p.hidden.length && !p.solo.length && !p.hideStashes && !p.pinned && !p.smart;
 }
 
 // ── Pure helpers ────────────────────────────────────────────────────────────
@@ -115,7 +118,26 @@ export function withSolo(p: GraphRefPrefs, full: string, solo: boolean): GraphRe
 }
 
 export function showAllRefs(p: GraphRefPrefs): GraphRefPrefs {
-  return { ...p, hidden: [], solo: [], hideStashes: false };
+  return { ...p, hidden: [], solo: [], hideStashes: false, smart: false };
+}
+
+/**
+ * The prefs the graph is actually filtered with: with smart visibility on, the refs it keeps
+ * are soloed (next to any the user soloed). `smartRefs` is null while unknown or on a
+ * detached HEAD, where nothing can be computed and every branch stays shown.
+ */
+export function effectivePrefs(p: GraphRefPrefs, smartRefs: readonly string[] | null): GraphRefPrefs {
+  if (!p.smart || !smartRefs || !smartRefs.length) return p;
+  return { ...p, solo: [...new Set([...p.solo, ...smartRefs])] };
+}
+
+/** Why smart visibility shows every branch although it is on, or null when it is applied. */
+export function smartInactiveReason(p: GraphRefPrefs, smartRefs: readonly string[] | null, loaded: boolean, failed = false): string | null {
+  if (!p.smart) return null;
+  if (!loaded) return 'Computing the branches to show…';
+  if (failed) return 'Could not work out the branches to show: all branches are shown.';
+  if (!smartRefs || !smartRefs.length) return 'No branch is checked out (detached HEAD): all branches are shown.';
+  return null;
 }
 
 /** Full names of the refs a pill stands for (a local branch with its remote counterparts). */

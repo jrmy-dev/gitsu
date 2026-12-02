@@ -3,7 +3,7 @@
 import { createEffect, createResource, createSignal, For, on, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from '../modals/ModalFrame';
-import { appSettings, closeModal } from '../../stores/appStore';
+import { appSettings, closeModal, openModal } from '../../stores/appStore';
 import { openRepos } from '../../stores/repoStore';
 import { currentLogin } from '../../stores/hostingStore';
 import { runRepoAction } from '../../gitActions';
@@ -19,7 +19,7 @@ import {
 import type { IssuesViewProps } from '../../hosting/issues';
 import { exactDate, formatDate } from '../../utils/dateFormat';
 import type { BranchInfo } from '../../types';
-import { Chips, CommentItem, MarkdownBody, ReplyBox } from './shared';
+import { Chips, CommentItem, ErrorNotice, MarkdownBody, ReplyBox, StateNotice } from './shared';
 
 const SCOPES: { id: IssueScope; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -75,9 +75,9 @@ function IssueBranchForm(props: { repoId: string; issue: Issue; onDone: () => vo
       </select>
       <label class="hx-check"><input type="checkbox" checked={worktree()} onChange={e => setWorktree(e.currentTarget.checked)} /> Open it in a new worktree</label>
       <Show when={path()}>{(p) => <p class="hx-hint mono">{p()}</p>}</Show>
-      <div class="hx-row">
-        <button class="btn-primary" disabled={busy() || !name().trim() || !base().trim()} onClick={create}>{busy() ? 'Creating…' : worktree() ? 'Create worktree' : 'Create and check out'}</button>
+      <div class="pr-create-actions">
         <button class="btn-secondary" disabled={busy()} onClick={props.onDone}>Cancel</button>
+        <button class="btn-primary" disabled={busy() || !name().trim() || !base().trim()} onClick={create}>{busy() ? 'Creating…' : worktree() ? 'Create worktree' : 'Create and check out'}</button>
       </div>
     </div>
   );
@@ -138,9 +138,10 @@ function NewIssueForm(props: { target: ReturnType<typeof repoTarget>; provider: 
         </div>
       </Show>
       <Show when={error()}><div class="repo-picker-error" role="alert"><span>{error()}</span></div></Show>
-      <div class="hx-row">
-        <button class="btn-primary" disabled={busy() || !title().trim()} onClick={submit}>{busy() ? 'Creating…' : 'Create issue'}</button>
+      <div class="pr-create-actions">
+        <Show when={!busy() && !title().trim()}><span class="modal-why">Enter a title</span></Show>
         <button class="btn-secondary" disabled={busy()} onClick={props.onCancel}>Cancel</button>
+        <button class="btn-primary" disabled={busy() || !title().trim()} onClick={submit}>{busy() ? 'Creating…' : 'Create issue'}</button>
       </div>
     </div>
   );
@@ -219,26 +220,37 @@ export function IssuesView(props: IssuesViewProps) {
           <div class="hx-filters hx-filters-stacked">
             <input class="form-input" placeholder="Search…" value={search()} onInput={e => setSearch(e.currentTarget.value)} aria-label="Search issues" />
             <div class="hx-row">
-              <select class="form-input" value={scope()} onChange={e => setScope(e.currentTarget.value as IssueScope)} aria-label="Show">
-                <For each={SCOPES}>{(s) => <option value={s.id} disabled={!issueScopeSupported(provider(), s.id) || (s.id !== 'all' && !me())}>{s.label}</option>}</For>
-              </select>
-              <select class="form-input" value={state()} onChange={e => setState(e.currentTarget.value as 'open' | 'closed' | 'all')} aria-label="State">
-                <option value="open">Open</option>
-                <option value="closed">Closed</option>
-                <option value="all">All</option>
-              </select>
+              <label class="hx-select-label">
+                <span>Show</span>
+                <select class="form-input" value={scope()} onChange={e => setScope(e.currentTarget.value as IssueScope)} aria-label="Show">
+                  <For each={SCOPES}>{(s) => <option value={s.id} disabled={!issueScopeSupported(provider(), s.id) || (s.id !== 'all' && !me())}>{s.label}</option>}</For>
+                </select>
+              </label>
+              <label class="hx-select-label">
+                <span>State</span>
+                <select class="form-input" value={state()} onChange={e => setState(e.currentTarget.value as 'open' | 'closed' | 'all')} aria-label="State">
+                  <option value="open">Open</option>
+                  <option value="closed">Closed</option>
+                  <option value="all">All</option>
+                </select>
+              </label>
             </div>
             <Show when={provider() !== 'bitbucket'}>
               <input class="form-input" placeholder="Labels (comma separated)" value={labels()} onChange={e => setLabels(e.currentTarget.value)} aria-label="Labels" />
             </Show>
-            <button class="btn-secondary" onClick={() => { setCreating(true); setBranching(false); }}>New issue</button>
           </div>
+          <button class="btn-primary hx-new-issue-btn" onClick={() => { setCreating(true); setBranching(false); }}>New issue</button>
           <Show when={!list.loading || list()} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}>
-            <Show when={!list()?.error} fallback={<p class="hx-empty pr-error">{list()?.error}</p>}>
-              <For each={list()?.issues ?? []} fallback={<p class="hx-empty">No issues match.</p>}>
+            <Show when={!list()?.error} fallback={<ErrorNotice message={list()?.error ?? ''} onRetry={() => refetchList()} onReconnect={() => openModal('settings', 'accounts')} />}>
+              <For each={list()?.issues ?? []} fallback={
+                <StateNotice
+                  title={state() === 'open' && scope() === 'all' && !debounced().trim() && !labels().trim() ? 'No open issues' : 'No issues match'}
+                  text={state() === 'open' && scope() === 'all' && !debounced().trim() && !labels().trim() ? 'Create one to start tracking work.' : 'Try other filters or a different search.'}
+                />
+              }>
                 {(i) => (
                   <button class="hx-issue-row" classList={{ active: selected() === i.number && !creating() }} onClick={() => { setSelected(i.number); setCreating(false); setBranching(false); }}>
-                    <span class={`hx-issue-dot ${i.state}`} aria-label={i.state} />
+                    <span class={`hx-issue-dot ${i.state}`} role="img" title={i.state === 'open' ? 'Open' : 'Closed'} aria-label={i.state === 'open' ? 'Open' : 'Closed'} />
                     <span class="hx-issue-title">{i.title}</span>
                     <span class="hx-dim">#{i.number} · {i.author} · <span title={exactDate(i.updated_at)}>{formatDate(i.updated_at)}</span></span>
                     <Show when={i.labels.length}><Chips items={i.labels} kind="label" /></Show>
@@ -254,17 +266,21 @@ export function IssuesView(props: IssuesViewProps) {
               onCreated={(i) => { setCreating(false); setSelected(i.number); refetchList(); }} />
           </Show>
           <Show when={!creating()}>
-            <Show when={selected() !== null} fallback={<p class="hx-empty">Select an issue.</p>}>
-              <Show when={issue()} fallback={<Show when={detail()?.error} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}><p class="pr-error">{detail()?.error}</p></Show>}>
+            <Show when={selected() !== null} fallback={<StateNotice title="No issue selected" text="Pick an issue from the list to read it, or create a new one." />}>
+              <Show when={issue()} fallback={<Show when={detail()?.error} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}>
+                <ErrorNotice message={detail()?.error ?? ''} onRetry={() => refetchDetail()} onReconnect={() => openModal('settings', 'accounts')} />
+              </Show>}>
                 {(i) => (
                   <div class="hx-view">
                     <h3 class="hx-issue-heading">{i().title} <span class="hx-dim">#{i().number}</span></h3>
                     <div class="hx-meta">
                       <span class={`hx-state hx-state-${i().state === 'open' ? 'open' : 'closed'}`}>{i().state === 'open' ? 'Open' : 'Closed'}</span>
                       <span><b>{i().author}</b> opened <span title={exactDate(i().created_at)}>{formatDate(i().created_at)}</span></span>
-                      <Show when={i().assignees.length}><span class="hx-dim">Assignees</span><Chips items={i().assignees} /></Show>
-                      <Show when={i().labels.length}><Chips items={i().labels} kind="label" /></Show>
-                      <Show when={i().milestone}><span class="hx-chip">{i().milestone}</span></Show>
+                    </div>
+                    <div class="hx-meta hx-meta-groups">
+                      <Show when={i().assignees.length}><span class="hx-meta-group"><span class="hx-dim">Assignees</span><Chips items={i().assignees} /></span></Show>
+                      <Show when={i().labels.length}><span class="hx-meta-group"><span class="hx-dim">Labels</span><Chips items={i().labels} kind="label" /></span></Show>
+                      <Show when={i().milestone}><span class="hx-meta-group"><span class="hx-dim">Milestone</span><span class="hx-chip">{i().milestone}</span></span></Show>
                     </div>
                     <div class="hx-row">
                       <button class="btn-secondary" onClick={() => setBranching(v => !v)}>Create branch…</button>

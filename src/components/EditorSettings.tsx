@@ -3,6 +3,7 @@
 import { createSignal, For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { appSettings, updateAppSettings } from '../stores/appStore';
+import { diffPrefs, setDiffPrefs } from '../stores/diffPrefs';
 import type { EolSetting } from '../utils/textFile';
 
 export const MONO_FONTS = [
@@ -73,7 +74,7 @@ export function EditorSettings(): JSX.Element {
         </div>
         <div>
           <label class="form-label" for="settings-eol">Line endings for new files</label>
-          <select id="settings-eol" class="form-input" style="width:200px" value={s().editor_eol}
+          <select id="settings-eol" class="form-input" style="width:250px" value={s().editor_eol}
             onChange={e => void updateAppSettings({ editor_eol: e.currentTarget.value as EolSetting })}>
             <option value="auto">Automatic (CRLF on Windows)</option>
             <option value="lf">LF</option>
@@ -97,6 +98,11 @@ export function EditorSettings(): JSX.Element {
         <input type="checkbox" checked={s().syntax_highlighting}
           onChange={e => void updateAppSettings({ syntax_highlighting: e.currentTarget.checked })} />
         Syntax highlighting
+      </label>
+      <label class="form-checkbox" style="margin-top:8px">
+        <input type="checkbox" checked={diffPrefs().wordDiff}
+          onChange={e => setDiffPrefs({ wordDiff: e.currentTarget.checked })} />
+        Highlight changed words inside modified lines (diffs, file history and merge tool)
       </label>
     </div>
   );

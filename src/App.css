@@ -84,7 +84,9 @@
   display: flex;
   flex-direction: column;
   min-height: 0;
+  min-width: 0;
 }
+.app-right > * { min-width: 0; overflow-x: hidden; }
 
 .app-empty-state {
   flex: 1;
@@ -259,7 +261,9 @@
 }
 .sb-ctx-item:hover:not(:disabled) { background: var(--accent-soft); color: var(--fg); }
 .sb-ctx-item:disabled { color: var(--fg-3); opacity: 0.8; cursor: default; }
-.sb-ctx-item.danger { color: var(--removed); }
+.sb-ctx-item.danger { color: var(--danger); }
+.sb-ctx-item.danger:disabled { color: var(--fg-3); }
+.sb-ctx-item.danger:hover:not(:disabled) { background: var(--danger-soft); }
 .sb-ctx-sep { height: 1px; margin: 4px 6px; background: var(--border-strong); }
 .sb-ctx-heading { padding: 8px 10px 3px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--fg-3); }
 .sb-ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -335,9 +339,9 @@
 .pr-loading { display: flex; align-items: center; gap: 10px; padding: 14px 16px; font-size: 12px; color: var(--fg-3); }
 .pr-state-dot { background: var(--fg-3); }
 .pr-state-open { background: var(--feat); }
-.pr-state-merged { background: var(--accent-2); }
-.pr-state-closed { background: var(--removed); }
-.pr-state-draft { background: var(--fg-4); }
+.pr-state-merged { background: var(--hx-merged); }
+.pr-state-closed { background: var(--removed); border-radius: 1px; transform: rotate(45deg) scale(0.85); }
+.pr-state-draft { background: transparent; border: 2px solid var(--fg-4); box-sizing: border-box; }
 .pr-row-author { color: var(--fg-4); font-family: 'Geist', sans-serif; }
 .pr-error { color: var(--removed); }
 .pr-create { padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--border); }
@@ -416,6 +420,7 @@
 }
 .sb-predict:hover, .sb-predict[aria-expanded="true"] { background: color-mix(in oklch, var(--fix) 24%, transparent); }
 .cp-popover {
+  overflow-x: hidden; overflow-wrap: anywhere;
   position: fixed; z-index: 1100; width: 420px; max-width: calc(100vw - 16px); max-height: calc(100vh - 80px); overflow: auto; padding: 10px 12px;
   background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
   box-shadow: var(--shadow-pop); color: var(--fg-2); font-size: 12px; font-family: var(--font-ui);
@@ -428,7 +433,7 @@
 .cp-detail { color: var(--fg-3); white-space: nowrap; flex-shrink: 0; }
 .cp-actions { display: flex; gap: 6px; }
 .cp-btn { padding: 3px 10px; font-size: 12px; }
-.cp-note { margin: 10px 0 0; color: var(--fg-4); font-size: 11px; }
+.cp-note { white-space: normal; margin: 10px 0 0; color: var(--fg-4); font-size: 11px; }
 .merge-predict { margin: 6px 0 0; font-size: 12px; color: var(--fg-3); }
 .merge-predict.bad { color: var(--fix); }
 .sb-sync-btn {
@@ -512,14 +517,14 @@
 /* Effective widths: the user's size (or the responsive default), capped so the center
    column always keeps at least ~38% of the window. */
 .app-main {
-  --sb-eff: min(var(--sidebar-w, 252px), 28vw);
-  --rt-eff: min(var(--right-w, 340px), 34vw);
+  --sb-eff: min(var(--sidebar-w, 252px), max(28vw, 200px));
+  --rt-eff: min(var(--right-w, 340px), max(34vw, 300px));
   grid-template-columns: var(--sb-eff) minmax(0, 1fr) var(--rt-eff);
 }
 @media (max-width: 1279px) {
   .app-main {
-    --sb-eff: min(var(--sidebar-w, 220px), 28vw);
-    --rt-eff: min(var(--right-w, 300px), 34vw);
+    --sb-eff: min(var(--sidebar-w, 220px), max(28vw, 200px));
+    --rt-eff: min(var(--right-w, 300px), max(34vw, 300px));
     grid-template-columns: var(--sb-eff) minmax(0, 1fr) var(--rt-eff);
   }
 }
@@ -688,3 +693,6 @@
 .model-combobox::after { content: ''; position: absolute; right: 12px; top: 50%; width: 6px; height: 6px; margin-top: -5px; border-right: 1.5px solid var(--fg-3); border-bottom: 1.5px solid var(--fg-3); transform: rotate(45deg); pointer-events: none; }
 .model-combobox > .form-input { padding-right: 30px; }
 .model-list-status { font-size: 12px; color: var(--fg-3); }
+
+/* The centre column already draws the border: a second one beside the missing-repo card reads as a stray line. */
+.app-empty-state.missing-repo { border-left: none; }

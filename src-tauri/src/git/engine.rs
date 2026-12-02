@@ -643,6 +643,14 @@ fn start_rebase<'r>(
     })
 }
 
+/// pre-rebase `<upstream>` before a rebase libgit2 drives, like `git rebase` (`--no-verify` skips it).
+fn run_pre_rebase(repo: &Repository, upstream: &str, skip_hooks: bool) -> GitResult<()> {
+    if skip_hooks {
+        return Ok(());
+    }
+    hooks::run_pre(repo, "pre-rebase", &[upstream], None)
+}
+
 /// Runs the git CLI for operations libgit2 cannot drive (multi-commit sequencer states),
 /// never waiting for an editor.
 pub(crate) fn git_cli(repo: &Repository, args: &[&str]) -> GitResult<()> {
@@ -691,6 +699,14 @@ fn run_message_hooks(repo: &Repository, message: &str, source: &[&str], verify: 
         return Err(git_err("Aborting commit: the commit message is empty after the commit hooks ran"));
     }
     Ok(cleaned)
+}
+
+/// prepare-commit-msg for the commit a cherry-pick or revert is about to create, like Git (which
+/// runs neither pre-commit nor commit-msg there, so `--no-verify` changes nothing). A failing
+/// hook leaves the operation in progress, as Git does.
+fn run_pick_message_hooks(repo: &Repository, message: &str, what: &str) -> GitResult<String> {
+    run_message_hooks(repo, message, &["message"], false)
+        .map_err(|e| git_err(format!("{}\n\nThe {} is left in progress: commit it once fixed, or abort it.", e, what)))
 }
 
 /// `core.commentChar` as a byte (`#` by default, for `auto` and for multi-byte values).
@@ -1380,15 +1396,31 @@ fn tip_before_rebase(repo: &Repository, head_message: &str, head: Oid) -> Option
     (entry.message().unwrap_or("").contains("(finish)") && entry.id_new() == head).then(|| entry.id_old())
 }
 
+/// The HEAD-reflog undo, with whether its checkout would hit local changes.
 fn undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
+    let (mut plan, action) = head_undo_plan(repo)?;
+    if plan.can_undo {
+        let target = match &action {
+            UndoAction::CheckoutBranch(b) => repo.find_branch(b, BranchType::Local).ok().and_then(|b| b.get().target()),
+            UndoAction::CheckoutDetached(oid) | UndoAction::Restore(oid) => Some(*oid),
+            _ => None,
+        };
+        plan.requires_stash = target.is_some_and(|t| super::undo_ops::checkout_would_conflict(repo, t));
+    }
+    Ok((plan, action))
+}
+
+fn head_undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
     let refuse = |operation: &str, why: String| {
         Ok((
             UndoPlan {
                 can_undo: false,
                 action: "none".to_string(),
+                kind: "head".to_string(),
                 description: why,
                 operation: operation.to_string(),
                 target_sha: None,
+                requires_stash: false,
             },
             UndoAction::None,
         ))
@@ -1417,9 +1449,11 @@ fn undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
     let plan = |action: &str, description: String| UndoPlan {
         can_undo: true,
         action: action.to_string(),
+        kind: "head".to_string(),
         description,
         operation: message.clone(),
         target_sha: Some(prev.to_string()),
+        requires_stash: false,
     };
 
     if let Some(rest) = message.strip_prefix("checkout: moving from ") {
@@ -1999,6 +2033,10 @@ impl GitEngine {
     /// `discard_changes` for several files in one command. Every path is checked first, so a
     /// refused one (conflicted, a folder) leaves all the files untouched.
     pub fn discard_files(repo_path: &str, paths: &[String], include_staged: bool) -> GitResult<()> {
+        super::undo_ops::track_discard(repo_path, paths, || Self::discard_files_untracked(repo_path, paths, include_staged))
+    }
+
+    fn discard_files_untracked(repo_path: &str, paths: &[String], include_staged: bool) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
         let workdir = repo
             .workdir()
@@ -2116,6 +2154,10 @@ impl GitEngine {
     /// HEAD in both the index and the working tree (a file absent from HEAD is removed from
     /// both). Ignored files, folders and paths outside the working tree are refused.
     pub fn discard_changes(repo_path: &str, path: &str, include_staged: bool) -> GitResult<()> {
+        super::undo_ops::track_discard(repo_path, &[path.to_string()], || Self::discard_changes_untracked(repo_path, path, include_staged))
+    }
+
+    fn discard_changes_untracked(repo_path: &str, path: &str, include_staged: bool) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
         let workdir = repo
             .workdir()
@@ -2366,7 +2408,9 @@ impl GitEngine {
                 name
             )));
         }
+        let snapshot = super::undo_ops::snapshot_branch(&repo, name)?;
         branch.delete()?;
+        super::undo_ops::record_branch_delete(repo_path, snapshot);
         Ok(())
     }
 
@@ -2568,11 +2612,25 @@ impl GitEngine {
         Ok(SquashResult { message, commits: commits.len(), conflicts, up_to_date: false })
     }
 
+    #[cfg(test)]
     pub fn rebase(repo_path: &str, onto_branch: &str) -> GitResult<RebaseResult> {
+        Self::rebase_with(repo_path, onto_branch, false)
+    }
+
+    /// Rebases HEAD onto `onto_branch`; `skip_hooks` is `--no-verify` (pre-rebase is skipped).
+    pub fn rebase_with(repo_path: &str, onto_branch: &str, skip_hooks: bool) -> GitResult<RebaseResult> {
         let repo = Repository::open(repo_path)?;
         ensure_clean_state(&repo, "rebase")?;
-        let onto_ref = find_branch_ref(&repo, onto_branch)?;
-        let onto_annotated = repo.reference_to_annotated_commit(&onto_ref)?;
+        // A branch or tag name, or any commit (a SHA picked in the graph).
+        let onto_annotated = match find_branch_ref(&repo, onto_branch) {
+            Ok(r) => repo.reference_to_annotated_commit(&r)?,
+            Err(_) => {
+                let commit = resolve_commit(&repo, onto_branch)
+                    .map_err(|_| git_err(format!("'{}' is neither a branch nor a commit", onto_branch)))?;
+                repo.find_annotated_commit(commit.id())?
+            }
+        };
+        run_pre_rebase(&repo, onto_branch, skip_hooks)?;
         let mut rebase = start_rebase(&repo, &onto_annotated)?;
         drive_rebase(&repo, &mut rebase, false)
     }
@@ -2618,9 +2676,10 @@ impl GitEngine {
             )));
         }
         let sig = signature(&repo)?;
-        let msg = commit.message().unwrap_or("Cherry-pick commit").to_string();
+        let msg = run_pick_message_hooks(&repo, commit.message().unwrap_or("Cherry-pick commit"), "cherry-pick")?;
         commit_on_head(&repo, &commit.author(), &sig, &msg, &tree, &[&head], false)?;
         repo.cleanup_state()?;
+        hooks::run_post(&repo, "post-commit", &[], None);
         Ok(())
     }
 
@@ -2660,8 +2719,10 @@ impl GitEngine {
             commit.summary().unwrap_or("unknown"),
             commit.id()
         );
+        let msg = run_pick_message_hooks(&repo, &msg, "revert")?;
         let new_oid = commit_on_head(&repo, &sig, &sig, &msg, &tree, &[&head], false)?;
         repo.cleanup_state()?;
+        hooks::run_post(&repo, "post-commit", &[], None);
         Ok(new_oid.to_string())
     }
 
@@ -2977,6 +3038,17 @@ impl GitEngine {
         Self::push_refspecs(&repo, remote, &[format!("{0}:{0}", refname)])
     }
 
+    /// Overwrites `tag` on `remote` with the local tag, whatever the remote has.
+    pub fn push_tag_force(repo_path: &str, remote: &str, tag: &str) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
+        let tag = tag.trim().trim_start_matches("refs/tags/");
+        let refname = format!("refs/tags/{}", tag);
+        if repo.find_reference(&refname).is_err() {
+            return Err(git_err(format!("Tag '{}' not found", tag)));
+        }
+        Self::push_refspecs(&repo, remote, &[format!("+{0}:{0}", refname)])
+    }
+
     pub fn delete_remote_tag(repo_path: &str, remote: &str, tag: &str) -> GitResult<()> {
         let repo = Repository::open(repo_path)?;
         let tag = tag.trim().trim_start_matches("refs/tags/");
@@ -3006,6 +3078,7 @@ impl GitEngine {
         // Delete with a lease: only the commit we last fetched may go. A commit someone else
         // pushed since would be lost for everyone.
         let remote_ref = format!("refs/heads/{}", name);
+        let fetched_tip = repo.refname_to_id(&format!("refs/remotes/{}/{}", remote, name)).ok();
         let lease = Lease {
             expected: resolved.tracking_ref(&remote_ref).and_then(|t| repo.refname_to_id(&t).ok()),
             local: None,
@@ -3018,6 +3091,9 @@ impl GitEngine {
         Self::push_with(&repo, &mut resolved, &[format!(":{}", remote_ref)], Some(&lease))?;
         if let Ok(mut tracking) = repo.find_reference(&format!("refs/remotes/{}/{}", remote, name)) {
             let _ = tracking.delete();
+        }
+        if let Some(tip) = fetched_tip {
+            super::undo_ops::record_remote_branch_delete(repo_path, remote, &name, tip);
         }
         Ok(())
     }
@@ -3239,6 +3315,7 @@ impl GitEngine {
         }
 
         if rebase {
+            run_pre_rebase(&repo, &upstream_short, skip_hooks)?;
             let mut rb = start_rebase(&repo, &remote_annotated)?;
             let result = drive_rebase(&repo, &mut rb, false)?;
             if !result.success {
@@ -3526,6 +3603,12 @@ impl GitEngine {
     }
 
     pub fn walk_commits_range(repo_path: &str, base_sha: &str, head_sha: &str) -> GitResult<Vec<CommitInfo>> {
+        Self::walk_commits_range_limited(repo_path, base_sha, head_sha, None)
+    }
+
+    /// `walk_commits_range` that stops after `limit` commits instead of walking (and building
+    /// a `CommitInfo` for) the whole range.
+    pub fn walk_commits_range_limited(repo_path: &str, base_sha: &str, head_sha: &str, limit: Option<usize>) -> GitResult<Vec<CommitInfo>> {
         let repo = Repository::open(repo_path)?;
         let mut revwalk = repo.revwalk()?;
         revwalk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
@@ -3533,11 +3616,28 @@ impl GitEngine {
         revwalk.hide(resolve_commit(&repo, base_sha)?.id())?;
 
         let mut commits = Vec::new();
-        for oid_result in revwalk {
+        for oid_result in revwalk.take(limit.unwrap_or(usize::MAX)) {
             let commit = repo.find_commit(oid_result?)?;
             commits.push(commit_info(&commit, vec![]));
         }
         Ok(commits)
+    }
+
+    /// The `limit` oldest commits of the range, oldest first. Only oids are collected for the
+    /// whole range; a `CommitInfo` is built just for the kept ones.
+    pub fn walk_commits_range_oldest_first(repo_path: &str, base_sha: &str, head_sha: &str, limit: usize) -> GitResult<Vec<CommitInfo>> {
+        let repo = Repository::open(repo_path)?;
+        let mut revwalk = repo.revwalk()?;
+        revwalk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+        revwalk.push(resolve_commit(&repo, head_sha)?.id())?;
+        revwalk.hide(resolve_commit(&repo, base_sha)?.id())?;
+
+        let oids = revwalk.collect::<Result<Vec<_>, _>>()?;
+        oids.into_iter()
+            .rev()
+            .take(limit)
+            .map(|oid| Ok(commit_info(&repo.find_commit(oid)?, vec![])))
+            .collect()
     }
 
     pub fn get_reflog(repo_path: &str, limit: usize) -> GitResult<Vec<ReflogEntry>> {
@@ -3559,13 +3659,49 @@ impl GitEngine {
     /// A checkout is undone by checking out the previous branch; a commit (including
     /// amend and merge commits) with a soft reset so its changes stay staged; anything
     /// else (merge, pull, reset…) with a mixed reset, so working tree content is never lost.
+    #[cfg(test)]
     pub fn undo_last_operation(repo_path: &str) -> GitResult<()> {
+        Self::undo_last_operation_with(repo_path, false)
+    }
+
+    /// `undo_last_operation`; with `stash_first`, local changes the undo would overwrite are
+    /// stashed first (put back when the undo fails).
+    pub fn undo_last_operation_with(repo_path: &str, stash_first: bool) -> GitResult<()> {
+        Self::undo_with(repo_path, stash_first, Self::run_undo)
+    }
+
+    /// `undo_last_operation_with`, the HEAD undo itself being `run` (a test replaces it to make
+    /// the undo fail once the local changes are stashed).
+    fn undo_with(repo_path: &str, stash_first: bool, run: impl FnOnce(&str, UndoAction, &str) -> GitResult<()>) -> GitResult<()> {
+        if super::undo_ops::undo_newest(repo_path)? {
+            return Ok(());
+        }
         let repo = Repository::open(repo_path)?;
         let (plan, action) = undo_plan(&repo)?;
+        if matches!(action, UndoAction::None) {
+            return Err(git_err(plan.description));
+        }
+        let log_before = super::undo_ops::head_log_len(&repo);
+        let stashed = stash_first && plan.requires_stash;
+        if stashed {
+            Self::stash_create(repo_path, Some("Gitsu: local changes stashed before undo"), true, false)?;
+        }
+        if let Err(e) = run(repo_path, action, &plan.operation) {
+            if stashed && Self::stash_pop(repo_path, 0).is_err() {
+                return Err(git_err(format!("{} Your local changes are in the stash list (\"Gitsu: local changes stashed before undo\").", e)));
+            }
+            return Err(e);
+        }
+        super::undo_ops::restamp(repo_path, log_before);
+        Ok(())
+    }
+
+    fn run_undo(repo_path: &str, action: UndoAction, operation: &str) -> GitResult<()> {
+        let repo = Repository::open(repo_path)?;
         // What Redo needs to come back here.
         let (before_head, before_branch) = super::redo::head_state(&repo)?;
         let redo = match action {
-            UndoAction::None => return Err(git_err(plan.description)),
+            UndoAction::None => return Ok(()),
             UndoAction::CheckoutBranch(branch) => {
                 Self::checkout(repo_path, &branch)?;
                 super::redo::RedoStep::Checkout { branch: before_branch, oid: before_head }
@@ -3586,12 +3722,15 @@ impl GitEngine {
                 super::redo::RedoStep::Restore { oid: before_head }
             }
         };
-        super::redo::remember(repo_path, redo, &plan.operation);
+        super::redo::remember(repo_path, redo, operation);
         Ok(())
     }
 
     /// What `undo_last_operation` would do right now, without changing anything.
     pub fn describe_undo(repo_path: &str) -> GitResult<UndoPlan> {
+        if let Some(plan) = super::undo_ops::newest_plan(repo_path) {
+            return Ok(plan);
+        }
         let repo = Repository::open(repo_path)?;
         Ok(undo_plan(&repo)?.0)
     }
@@ -3651,6 +3790,34 @@ mod tests {
         };
         run(&["add", "."]);
         run(&["commit", "-m", &format!("add {}", filename)]);
+    }
+
+    #[test]
+    fn commits_range_limit_stops_the_walk() {
+        let (_dir, path) = init_test_repo();
+        for i in 0..5 {
+            make_commit(&path, &format!("f{i}.txt"), "x\n");
+        }
+        let all = GitEngine::walk_commits_range(&path, "HEAD~4", "HEAD").unwrap();
+        assert_eq!(all.len(), 4);
+        let limited = GitEngine::walk_commits_range_limited(&path, "HEAD~4", "HEAD", Some(2)).unwrap();
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0].sha, all[0].sha);
+        assert!(GitEngine::walk_commits_range_limited(&path, "HEAD~4", "HEAD", Some(0)).unwrap().is_empty());
+    }
+
+    #[test]
+    fn commits_range_oldest_first_keeps_the_oldest_in_order() {
+        let (_dir, path) = init_test_repo();
+        for i in 0..5 {
+            make_commit(&path, &format!("f{i}.txt"), "x\n");
+        }
+        let all = GitEngine::walk_commits_range(&path, "HEAD~4", "HEAD").unwrap();
+        let oldest = GitEngine::walk_commits_range_oldest_first(&path, "HEAD~4", "HEAD", 3).unwrap();
+        let expected: Vec<_> = all.iter().rev().take(3).map(|c| c.sha.clone()).collect();
+        assert_eq!(oldest.iter().map(|c| c.sha.clone()).collect::<Vec<_>>(), expected);
+        assert_eq!(GitEngine::walk_commits_range_oldest_first(&path, "HEAD~4", "HEAD", 99).unwrap().len(), 4);
+        assert!(GitEngine::walk_commits_range_oldest_first(&path, "HEAD~4", "HEAD", 0).unwrap().is_empty());
     }
 
     #[test]
@@ -3814,6 +3981,32 @@ mod tests {
         let status2 = GitEngine::get_status(&path).unwrap();
         assert!(!status2.staged.iter().any(|f| f.path == "b.txt"), "b.txt should not be staged");
         assert!(status2.untracked.contains(&"b.txt".to_string()), "b.txt should be untracked");
+    }
+
+    #[test]
+    fn a_failed_head_undo_after_stashing_puts_the_local_changes_back() {
+        let (_dir, path) = init_test_repo();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").args(["-c", "user.name=T", "-c", "user.email=t@t.com"]).args(args).current_dir(&path).output().unwrap();
+            assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+        };
+        make_commit(&path, "a.txt", "main version\n");
+        git(&["checkout", "-q", "-b", "topic"]);
+        std::fs::write(format!("{}/a.txt", path), "topic version\n").unwrap();
+        git(&["commit", "-q", "-am", "topic"]);
+        git(&["checkout", "-q", "-"]);
+        git(&["checkout", "-q", "topic"]);
+        std::fs::write(format!("{}/a.txt", path), "local edit\n").unwrap();
+        assert!(GitEngine::describe_undo(&path).unwrap().requires_stash, "the undo would overwrite the local edit");
+
+        // The HEAD undo itself fails once the changes are stashed (simulated): they must come back.
+        let err = GitEngine::undo_with(&path, true, |_, _, _| Err(git_err("simulated failure"))).unwrap_err().to_string();
+        assert!(err.contains("simulated failure"), "{err}");
+        assert_eq!(std::fs::read_to_string(format!("{}/a.txt", path)).unwrap().replace("\r\n", "\n"), "local edit\n");
+        let stashes = std::process::Command::new("git").args(["stash", "list"]).current_dir(&path).output().unwrap();
+        assert!(stashes.stdout.is_empty(), "nothing is left in the stash list");
+        let head = std::process::Command::new("git").args(["rev-parse", "--abbrev-ref", "HEAD"]).current_dir(&path).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&head.stdout).trim(), "topic", "the failed undo moved nothing");
     }
 
     #[test]
@@ -4518,6 +4711,32 @@ mod tests {
         let repo = Repository::open(&path).unwrap();
         let head = repo.head().unwrap().peel_to_commit().unwrap();
         assert_eq!(head.parent_id(0).unwrap().to_string(), main_sha);
+    }
+
+    #[test]
+    fn test_rebase_onto_commit_sha() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        git(&path, &["checkout", "-b", "topic"]);
+        make_commit(&path, "t.txt", "t");
+        git(&path, &["checkout", "main"]);
+        make_commit(&path, "m.txt", "m");
+        let target = head_sha(&path);
+        make_commit(&path, "n.txt", "n");
+        git(&path, &["checkout", "topic"]);
+        let result = GitEngine::rebase(&path, &target).unwrap();
+        assert!(result.success);
+        let repo = Repository::open(&path).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(head.parent_id(0).unwrap().to_string(), target);
+        assert_eq!(repo.head().unwrap().name(), Some("refs/heads/topic"));
+    }
+
+    #[test]
+    fn test_rebase_onto_unknown_revision_fails() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        assert!(GitEngine::rebase(&path, "no-such-thing").is_err());
     }
 
     #[test]
@@ -5615,6 +5834,70 @@ tag requested
         GitEngine::pull(&a, None, true, false).unwrap();
         assert_eq!(read(&a, ".git/kind.txt").trim(), "rebase");
         assert_eq!(read(&a, ".git/pairs.txt").trim(), format!("{} {}", old, head_sha(&a)));
+    }
+
+    #[test]
+    fn test_pre_rebase_hook_gates_rebase_and_pull_rebase_unless_skipped() {
+        let (_dir, path) = mergeable_repo();
+        git(&path, &["checkout", "feature"]);
+        write_hook(&hooks_dir(&path), "pre-rebase", "echo \"$1\" > .git/pre-rebase.txt\necho 'no rebasing today' >&2\nexit 1");
+        let before = head_sha(&path);
+        let err = GitEngine::rebase(&path, "main").unwrap_err().to_string();
+        assert!(err.starts_with("The pre-rebase hook failed (exit code 1)"), "{err}");
+        assert!(err.contains("no rebasing today"), "{err}");
+        assert_eq!(read(&path, ".git/pre-rebase.txt").trim(), "main", "upstream is the first argument");
+        assert_eq!(head_sha(&path), before, "nothing was rebased");
+        assert_eq!(Repository::open(&path).unwrap().state(), RepositoryState::Clean);
+
+        assert!(GitEngine::rebase_with(&path, "main", true).unwrap().success, "skip hooks is --no-verify");
+        assert_ne!(head_sha(&path), before);
+
+        let (_root, _remote, a, b) = remote_setup();
+        make_commit(&b, "b.txt", "b\n");
+        git(&b, &["push", "origin", "main"]);
+        make_commit(&a, "x.txt", "x\n");
+        write_hook(&hooks_dir(&a), "pre-rebase", "echo \"$1\" > .git/pre-rebase.txt\nexit 1");
+        let before = head_sha(&a);
+        let err = GitEngine::pull(&a, None, true, false).unwrap_err().to_string();
+        assert!(err.contains("pre-rebase hook failed"), "{err}");
+        assert_eq!(read(&a, ".git/pre-rebase.txt").trim(), "origin/main");
+        assert_eq!(head_sha(&a), before);
+        GitEngine::pull(&a, None, true, true).unwrap();
+        assert_ne!(head_sha(&a), before);
+    }
+
+    #[test]
+    fn test_clean_cherry_pick_and_revert_run_prepare_commit_msg_and_post_commit() {
+        let (_dir, path) = mergeable_repo();
+        let dir = hooks_dir(&path);
+        write_hook(&dir, "prepare-commit-msg", "echo \"$2\" > .git/source.txt\nprintf '\\nSigned-off-by: hook\\n' >> \"$1\"");
+        write_hook(&dir, "post-commit", "git rev-parse HEAD > .git/post-commit.txt");
+        write_hook(&dir, "pre-commit", "echo ran > .git/pre-commit.txt");
+
+        GitEngine::cherry_pick(&path, "feature").unwrap();
+        let msg = |p: &str| git(p, &["log", "-1", "--format=%B"]);
+        assert!(msg(&path).contains("Signed-off-by: hook"), "{}", msg(&path));
+        assert_eq!(read(&path, ".git/source.txt").trim(), "message");
+        assert_eq!(read(&path, ".git/post-commit.txt").trim(), head_sha(&path));
+        assert!(!std::path::Path::new(&path).join(".git/pre-commit.txt").exists(), "git runs no pre-commit for a pick");
+        assert_eq!(Repository::open(&path).unwrap().state(), RepositoryState::Clean);
+
+        let picked = head_sha(&path);
+        GitEngine::revert(&path, &picked).unwrap();
+        assert!(msg(&path).starts_with("Revert"), "{}", msg(&path));
+        assert!(msg(&path).contains("Signed-off-by: hook"));
+        assert_eq!(read(&path, ".git/post-commit.txt").trim(), head_sha(&path));
+    }
+
+    #[test]
+    fn test_failing_prepare_commit_msg_leaves_the_cherry_pick_in_progress() {
+        let (_dir, path) = mergeable_repo();
+        write_hook(&hooks_dir(&path), "prepare-commit-msg", "echo 'rejected' >&2\nexit 1");
+        let before = head_sha(&path);
+        let err = GitEngine::cherry_pick(&path, "feature").unwrap_err().to_string();
+        assert!(err.contains("prepare-commit-msg hook failed") && err.contains("left in progress"), "{err}");
+        assert_eq!(head_sha(&path), before);
+        assert_eq!(Repository::open(&path).unwrap().state(), RepositoryState::CherryPick);
     }
 
     #[test]

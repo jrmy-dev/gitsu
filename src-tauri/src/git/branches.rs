@@ -344,6 +344,34 @@ pub fn reset_branch_to_remote(repo_path: &str, remote_branch: &str, allow_unpush
     Ok(ResetToRemote { local, backup })
 }
 
+/// Which of the local branches `candidates` are ancestors of `head` (their tip is strictly behind
+/// it), nearest first: the branch a stacked pull request is built on.
+pub fn ancestor_branches(repo_path: &str, head: &str, candidates: &[String]) -> GitResult<Vec<String>> {
+    let repo = Repository::open(repo_path).map_err(|e| git_err(e.message().to_string()))?;
+    let remotes: Vec<String> = repo.remotes().map(|r| r.iter().flatten().map(str::to_string).collect()).unwrap_or_default();
+    // A pull request branch of a teammate may only exist as a remote-tracking branch.
+    let tip = |name: &str| {
+        let peel = |b: git2::Branch| b.get().peel_to_commit().ok().map(|c| c.id());
+        repo.find_branch(name, BranchType::Local).ok().and_then(peel).or_else(|| remotes.iter().find_map(|r| repo.find_branch(&format!("{}/{}", r, name), BranchType::Remote).ok().and_then(peel)))
+    };
+    let Some(head_tip) = tip(head) else { return Ok(Vec::new()) };
+    let mut found: Vec<(usize, &String)> = candidates
+        .iter()
+        .take(500)
+        .filter(|c| c.as_str() != head)
+        .filter_map(|name| {
+            let t = tip(name)?;
+            if t == head_tip || !repo.graph_descendant_of(head_tip, t).unwrap_or(false) {
+                return None;
+            }
+            let distance = repo.graph_ahead_behind(head_tip, t).map(|(ahead, _)| ahead).unwrap_or(usize::MAX);
+            Some((distance, name))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    Ok(found.into_iter().map(|(_, n)| n.clone()).collect())
+}
+
 /// Upstream of `branch` as configured ("origin/main"), even when not fetched.
 #[cfg(test)]
 pub fn upstream_of(repo: &Repository, branch: &str) -> Option<String> {
@@ -399,6 +427,28 @@ pub(crate) mod tests {
 
     fn rev(path: &str, r: &str) -> String {
         git(path, &["rev-parse", r])
+    }
+
+    #[test]
+    fn ancestor_branches_are_listed_nearest_first() {
+        let (_root, _remote, a, _b) = remote_setup();
+        git(&a, &["checkout", "-q", "-b", "one"]);
+        commit_file(&a, "one.txt", "1\n");
+        git(&a, &["checkout", "-q", "-b", "two"]);
+        commit_file(&a, "two.txt", "2\n");
+        git(&a, &["checkout", "-q", "-b", "three"]);
+        commit_file(&a, "three.txt", "3\n");
+        git(&a, &["checkout", "-q", "-b", "side", "main"]);
+        commit_file(&a, "side.txt", "s\n");
+        let candidates: Vec<String> = ["main", "one", "two", "three", "side", "missing"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(ancestor_branches(&a, "three", &candidates).unwrap(), vec!["two", "one", "main"]);
+        assert_eq!(ancestor_branches(&a, "side", &candidates).unwrap(), vec!["main"]);
+        assert!(ancestor_branches(&a, "nope", &candidates).unwrap().is_empty());
+        // `feature` exists only as origin/feature here: it is not an ancestor of `side`, but it resolves.
+        git(&a, &["checkout", "-q", "-b", "on-feature", "origin/feature"]);
+        commit_file(&a, "x.txt", "x\n");
+        let with_remote: Vec<String> = ["feature", "main"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(ancestor_branches(&a, "on-feature", &with_remote).unwrap(), vec!["feature", "main"]);
     }
 
     #[test]

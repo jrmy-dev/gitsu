@@ -39,11 +39,17 @@ fn api_for(provider: &str, host: Option<&str>) -> Result<providers::api::Api, St
     providers::api::Account::resolve(provider, host)?.api()
 }
 
-/// Creates an empty repository on the connected GitHub or GitLab account.
+/// Creates an empty repository on the connected GitHub, GitLab or Bitbucket account.
 #[tauri::command]
-pub async fn cmd_create_remote_repo(provider: String, name: String, description: Option<String>, private: bool, host: Option<String>) -> Result<HostedRepo, String> {
+pub async fn cmd_create_remote_repo(provider: String, name: String, description: Option<String>, private: bool, host: Option<String>, workspace: Option<String>) -> Result<HostedRepo, String> {
     let api = api_for(&provider, host.as_deref())?;
-    providers::repos::create(&api, name.trim(), description.as_deref(), private).await
+    providers::repos::create(&api, name.trim(), description.as_deref(), private, workspace.as_deref()).await
+}
+
+/// The Bitbucket workspaces the connected account can access (repository creation and fork).
+#[tauri::command]
+pub async fn cmd_list_bitbucket_workspaces() -> Result<Vec<providers::bitbucket::Workspace>, String> {
+    providers::bitbucket::list_workspaces(&api_for("bitbucket", None)?).await
 }
 
 /// Page `page` of the repositories of a connected account (clone dialog).
@@ -86,9 +92,9 @@ pub async fn cmd_publish_repo(state: tauri::State<'_, AppState>, repo_id: String
 /// Forks `fullName` (`owner/name`) into the connected account. The fork may still be being
 /// created: poll `cmd_fork_ready`.
 #[tauri::command]
-pub async fn cmd_fork_repo(provider: String, full_name: String) -> Result<HostedRepo, String> {
+pub async fn cmd_fork_repo(provider: String, full_name: String, workspace: Option<String>) -> Result<HostedRepo, String> {
     let (p, token) = token_for(&provider)?;
-    providers::forks::fork(&p, &token, &full_name).await
+    providers::forks::fork(&p, &token, &full_name, workspace.as_deref()).await
 }
 
 /// Pending, ready (its branches can be fetched) or failed (the service gave up).

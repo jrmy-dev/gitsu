@@ -50,6 +50,8 @@ export function createGraphData() {
   const [loadingMore, setLoadingMore] = createSignal(false);
   const [loadErr,     setLoadErr]     = createSignal<string | null>(null);
   const [loadedId,    setLoadedId]    = createSignal<string | null>(null);
+  // The history never loaded (no rows to show): unlike loadErr, a failed refresh or loadMore does not set it.
+  const [initialFailed, setInitialFailed] = createSignal(false);
   const [showAll,     setShowAll]     = createSignal(false);
 
   let seq = 0;
@@ -64,7 +66,7 @@ export function createGraphData() {
     seq++;
     current = null;
     walkId = '';
-    setCommits([]); setStashes([]); setTotal(0); setHeadSha(null); setLoadedId(null); setLoadErr(null);
+    setCommits([]); setStashes([]); setTotal(0); setHeadSha(null); setLoadedId(null); setLoadErr(null); setInitialFailed(false);
   }
 
   /**
@@ -81,7 +83,7 @@ export function createGraphData() {
     current = req;
     more = null;
     setLoadingMore(false);
-    if (opts.switching) { setLoading(true); setCommits([]); setStashes([]); setTotal(0); setShowAll(false); }
+    if (opts.switching) { setInitialFailed(false); setLoading(true); setCommits([]); setStashes([]); setTotal(0); setShowAll(false); }
     try {
       const [page, st] = await Promise.all([
         invoke<CommitPage>('cmd_graph_commits', { repoId: req.repoId, filter: req.filter, skip: 0, limit: req.count, knownWalk }),
@@ -95,6 +97,7 @@ export function createGraphData() {
         setStashes(st);
         setTotal(page.total);
         setLoadErr(null);
+        setInitialFailed(false);
         setLoadedId(req.repoId);
         return;
       }
@@ -111,11 +114,13 @@ export function createGraphData() {
       setTotal(page.total);
       setHeadSha(head);
       setLoadErr(null);
+      setInitialFailed(false);
       setLoadedId(req.repoId);
     } catch (e) {
       if (id !== seq) return;
       setLoadErr(errorMessage(e, 'Could not load history'));
       if (opts.switching) setCommits([]);
+      setInitialFailed(untrack(commits).length === 0);
     } finally {
       if (id === seq) setLoading(false);
     }
@@ -180,7 +185,7 @@ export function createGraphData() {
   }
 
   return {
-    commits, stashes, total, headSha, loading, loadingMore, loadErr, loadedId, showAll,
+    commits, stashes, total, headSha, loading, loadingMore, loadErr, initialFailed, loadedId, showAll,
     loaded, hasMore, clear, reload, loadMore, ensureLoaded, loadAll,
   };
 }

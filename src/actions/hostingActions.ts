@@ -26,6 +26,7 @@ function openBranchPr(): void {
 
 export const HOSTING_ACTIONS: AppAction[] = [
   { id: 'hosting.launchpad', title: 'Launchpad…', category: 'Remote', keywords: ['launchpad', 'my pull requests', 'my issues', 'review', 'inbox', 'dashboard'], run: () => { setPrPanelOpen(false); openModal('launchpad'); } },
+  { id: 'hosting.launchpad.wip', title: 'Launchpad: work in progress…', category: 'Remote', keywords: ['work in progress', 'wip', 'uncommitted', 'unpushed', 'launchpad', 'repositories'], run: () => { setPrPanelOpen(false); openModal('launchpad', { tab: 'wip' }); } },
   { id: 'hosting.issues', title: 'Issues…', category: 'Remote', keywords: ['issue', 'bug', 'ticket', 'github', 'gitlab', 'bitbucket'], needsRepo: true, enabled: ready, run: () => openIssues() },
   { id: 'hosting.newIssue', title: 'New issue…', category: 'Remote', keywords: ['issue', 'create', 'bug', 'report'], needsRepo: true, enabled: ready, run: () => openIssues({ create: true }) },
   { id: 'hosting.branchPr', title: "Open the current branch's pull request", category: 'Remote', keywords: ['pull request', 'merge request', 'pr', 'mr', 'review'], needsRepo: true, enabled: ready, run: openBranchPr },

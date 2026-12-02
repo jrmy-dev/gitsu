@@ -74,6 +74,18 @@ pub async fn cmd_reveal_path(path: String) -> Result<(), String> {
     blocking(move || crate::library::reveal(&path)).await
 }
 
+/// The README of the repository folder at `path` (repository management preview).
+#[tauri::command]
+pub async fn cmd_read_readme(path: String) -> Result<Option<crate::repo_docs::Readme>, String> {
+    blocking(move || crate::repo_docs::read_readme(&path)).await
+}
+
+/// The Git repositories listed by a VS Code `.code-workspace` file.
+#[tauri::command]
+pub async fn cmd_parse_code_workspace(file: String) -> Result<crate::repo_docs::CodeWorkspace, String> {
+    blocking(move || crate::repo_docs::parse_code_workspace(&file)).await
+}
+
 /// Renames a workspace and sets its color and icon.
 #[tauri::command]
 pub async fn cmd_update_workspace(id: String, name: String, color: Option<String>, icon: Option<String>) -> Result<(), String> {

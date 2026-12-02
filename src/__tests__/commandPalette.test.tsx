@@ -216,11 +216,14 @@ describe('CommandPalette', () => {
     const input = mount();
     input.value = 'fetch';
     input.dispatchEvent(new InputEvent('input', { bubbles: true }));
-    const first = host.querySelector('.palette-option')!;
-    expect(first.textContent).toContain('Fetch');
-    expect(first.querySelector('mark')).not.toBeNull();
-    expect(first.getAttribute('aria-disabled')).toBe('true');
-    expect(first.textContent).toContain('Open a repository first');
+    const options = [...host.querySelectorAll('.palette-option')];
+    const first = options[0];
+    const fetchRow = options.find(o => o.textContent?.includes('Fetch') && o.getAttribute('aria-disabled') === 'true')!;
+    expect(fetchRow.querySelector('mark')).not.toBeNull();
+    expect(fetchRow.textContent).toContain('Open a repository first');
+    // Unavailable rows sort after the usable ones, and the default selection is the first row.
+    const flags = options.map(o => o.getAttribute('aria-disabled') === 'true');
+    expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
     expect(input.getAttribute('aria-activedescendant')).toBe(first.id);
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
@@ -229,6 +232,15 @@ describe('CommandPalette', () => {
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(activeModal()).toBeNull();
+  });
+
+  it('opens on a usable row when no query is typed', () => {
+    const input = mount();
+    const options = [...host.querySelectorAll('.palette-option')];
+    const flags = options.map(o => o.getAttribute('aria-disabled') === 'true');
+    expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
+    if (flags.includes(false)) expect(options[0].getAttribute('aria-disabled')).not.toBe('true');
+    expect(input.getAttribute('aria-activedescendant')).toBe(options[0].id);
   });
 
   it('enters a picker and goes back with Backspace', async () => {

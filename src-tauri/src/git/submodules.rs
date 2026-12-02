@@ -9,6 +9,31 @@ pub struct SubmoduleInfo {
     pub sha: String,
     pub is_initialized: bool,
     pub has_changes: bool,
+    /// Commit the superproject records for it (the index entry).
+    pub recorded_sha: String,
+    /// The checked-out commit differs from the recorded one: the pointer is modified, unstaged.
+    pub pointer_changed: bool,
+    /// The recorded commit differs from HEAD's: a pointer change is staged.
+    pub pointer_staged: bool,
+    /// The submodule's own working tree has uncommitted changes.
+    pub dirty: bool,
+}
+
+/// What `git submodule update` (or discarding) would leave behind for one submodule.
+#[derive(Debug, Clone, Serialize)]
+pub struct PointerLoss {
+    pub path: String,
+    pub recorded_sha: String,
+    pub current_sha: String,
+    pub details: Vec<String>,
+}
+
+/// A staged pointer change and the commit message suggested for it.
+#[derive(Debug, Clone, Serialize)]
+pub struct StagedPointer {
+    pub path: String,
+    pub sha: String,
+    pub message: String,
 }
 
 pub struct SubmoduleEngine;
@@ -38,6 +63,12 @@ impl SubmoduleEngine {
                     | git2::SubmoduleStatus::WD_INDEX_MODIFIED
                     | git2::SubmoduleStatus::WD_WD_MODIFIED,
             );
+            let recorded_sha = sm.index_id().or_else(|| sm.head_id()).map(|id| id.to_string()).unwrap_or_default();
+            let pointer_changed = is_initialized && status.contains(git2::SubmoduleStatus::WD_MODIFIED);
+            let pointer_staged = status.contains(git2::SubmoduleStatus::INDEX_MODIFIED);
+            let dirty = status.intersects(
+                git2::SubmoduleStatus::WD_INDEX_MODIFIED | git2::SubmoduleStatus::WD_WD_MODIFIED | git2::SubmoduleStatus::WD_UNTRACKED,
+            );
             let sha = sm
                 .workdir_id()
                 .or_else(|| sm.index_id())
@@ -53,6 +84,10 @@ impl SubmoduleEngine {
                 sha,
                 is_initialized,
                 has_changes,
+                recorded_sha,
+                pointer_changed,
+                pointer_staged,
+                dirty,
             });
         }
 
@@ -162,6 +197,92 @@ impl SubmoduleEngine {
                 .map_err(|e| format!("Submodule removed, but {} could not be deleted: {}", modules.display(), e))?;
         }
         Ok(())
+    }
+
+    /// Submodules whose checked-out commit is not the recorded one (an unstaged pointer change),
+    /// with what moving them back to the recorded commit would leave behind. With `discard`,
+    /// submodules with only uncommitted changes are listed too. `path` limits it to one.
+    pub fn pointer_loss(repo_path: &str, path: Option<&str>, discard: bool) -> Result<Vec<PointerLoss>, String> {
+        let wanted = path.map(clean_path).transpose()?;
+        let mut out = Vec::new();
+        for sm in Self::list_submodules(repo_path)? {
+            if !sm.is_initialized || wanted.as_ref().is_some_and(|w| *w != sm.path) {
+                continue;
+            }
+            if !(sm.pointer_changed || (discard && sm.dirty)) {
+                continue;
+            }
+            let dir = std::path::Path::new(repo_path).join(&sm.path).to_string_lossy().to_string();
+            let mut details = Vec::new();
+            if sm.pointer_changed {
+                details.push(format!("The checked-out commit {} goes back to the recorded commit {}", short(&sm.sha), short(&sm.recorded_sha)));
+            }
+            if discard {
+                match git_count(&dir, &["status", "--porcelain", "--ignore-submodules=none"]) {
+                    Ok(0) => {}
+                    Ok(n) => details.push(format!("{} uncommitted {}", n, if n == 1 { "change" } else { "changes" })),
+                    Err(e) => details.push(format!("Uncommitted changes could not be checked ({})", e)),
+                }
+            }
+            // A detached HEAD (the usual state of a submodule) with its own commits loses them.
+            if sm.pointer_changed {
+                match git_count(&dir, &["log", "--oneline", "HEAD", "--not", "--remotes", "--branches"]) {
+                    Ok(0) => {}
+                    Ok(n) => details.push(format!("{} at HEAD that no branch or remote has", plural_commits(n))),
+                    Err(e) => details.push(format!("Commits at HEAD could not be checked ({})", e)),
+                }
+            }
+            out.push(PointerLoss { path: sm.path, recorded_sha: sm.recorded_sha, current_sha: sm.sha, details });
+        }
+        Ok(out)
+    }
+
+    /// Stages the submodule's checked-out commit as the new pointer (`git add <path>`) and
+    /// suggests a commit message listing the commits it brings in.
+    pub fn stage_pointer(repo_path: &str, path: &str) -> Result<StagedPointer, String> {
+        let path = clean_path(path)?;
+        let sm = Self::find(repo_path, &path)?;
+        if !sm.is_initialized {
+            return Err(format!("'{}' is not initialized: update it first", path));
+        }
+        if !sm.pointer_changed {
+            return Err(format!("'{}' already points at the commit the repository records", path));
+        }
+        run_git(repo_path, &["add", "--", &path]).map_err(|e| format!("Failed to stage the submodule pointer: {}", e))?;
+        let dir = std::path::Path::new(repo_path).join(&path).to_string_lossy().to_string();
+        let range = format!("{}..{}", sm.recorded_sha, sm.sha);
+        let log = run_git(&dir, &["log", "--format=%h %s", "--max-count=10", &range]).unwrap_or_default();
+        Ok(StagedPointer { message: pointer_message(&path, &sm.sha, &log), path, sha: sm.sha })
+    }
+
+    /// Puts the submodule back at the commit the repository records and drops its uncommitted
+    /// changes and untracked files. A submodule already at that commit stays on its branch.
+    pub fn discard_changes(repo_path: &str, path: &str) -> Result<(), String> {
+        let path = clean_path(path)?;
+        let sm = Self::find(repo_path, &path)?;
+        if !sm.is_initialized {
+            return Err(format!("'{}' is not initialized: there is nothing to discard", path));
+        }
+        if !sm.pointer_changed && !sm.dirty {
+            return Err(format!("'{}' has no changes to discard", path));
+        }
+        let dir = std::path::Path::new(repo_path).join(&path).to_string_lossy().to_string();
+        ensure_own_repository(&dir, &path)?;
+        if sm.pointer_changed {
+            // `--checkout` whatever `submodule.<name>.update` says: this is a reset, not a merge.
+            run_git(repo_path, &["submodule", "update", "--init", "--force", "--checkout", "--", &path])
+                .map_err(|e| format!("Failed to move the submodule back to the recorded commit: {}", e))?;
+        } else {
+            run_git(&dir, &["reset", "--hard"]).map_err(|e| format!("Failed to reset the submodule: {}", e))?;
+        }
+        run_git(&dir, &["clean", "-fd"]).map(|_| ()).map_err(|e| format!("Failed to remove untracked files of the submodule: {}", e))
+    }
+
+    fn find(repo_path: &str, path: &str) -> Result<SubmoduleInfo, String> {
+        Self::list_submodules(repo_path)?
+            .into_iter()
+            .find(|s| s.path == path)
+            .ok_or_else(|| format!("'{}' is not a submodule", path))
     }
 
     /// Changes the URL in `.gitmodules` (staged) and copies it to `.git/config`.
@@ -289,6 +410,42 @@ fn submodule_git_dir(repo: &git2::Repository, path: &str, name: &str) -> Option<
     let safe_name = !name.split(['/', '\\']).any(|c| c == ".." || c.is_empty());
     let by_name = if safe_name { canonical(&modules.join(name)) } else { None };
     from_checkout.or(by_name).filter(|dir| dir.starts_with(&root) && dir != &root)
+}
+
+/// `reset --hard` and `clean -fd` act on whatever repository Git finds from `dir`. When the
+/// submodule's `.git` link is broken that is the parent repository: refuse unless `dir` is the
+/// top level of a repository of its own.
+fn ensure_own_repository(dir: &str, label: &str) -> Result<(), String> {
+    let top = run_git(dir, &["rev-parse", "--show-toplevel"]).map_err(|_| refuse_foreign(label))?;
+    let same = std::fs::canonicalize(top.trim()).ok().zip(std::fs::canonicalize(dir).ok()).is_some_and(|(a, b)| a == b);
+    if same { Ok(()) } else { Err(refuse_foreign(label)) }
+}
+
+fn refuse_foreign(label: &str) -> String {
+    format!("'{}' is not a working repository of its own (its .git link is broken). Nothing was reset or deleted: update the submodule again first.", label)
+}
+
+fn short(sha: &str) -> &str {
+    &sha[..sha.len().min(7)]
+}
+
+fn plural_commits(n: usize) -> String {
+    format!("{} {}", n, if n == 1 { "commit" } else { "commits" })
+}
+
+fn git_count(dir: &str, args: &[&str]) -> Result<usize, String> {
+    run_git(dir, args).map(|out| out.lines().filter(|l| !l.trim().is_empty()).count())
+}
+
+/// "Update submodule libs/lib to abc1234", then the commits it brings in (`log` lines).
+fn pointer_message(path: &str, sha: &str, log: &str) -> String {
+    let head = format!("Update submodule {} to {}", path, short(sha));
+    let lines: Vec<String> = log.lines().map(str::trim).filter(|l| !l.is_empty()).map(|l| format!("- {}", l)).collect();
+    if lines.is_empty() {
+        head
+    } else {
+        format!("{}\n\n{}", head, lines.join("\n"))
+    }
 }
 
 /// Submodule edits change `.gitmodules`: staged like `git submodule add` does, ready to commit.
@@ -491,6 +648,157 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = new_repo(dir.path(), "app");
         assert!(update_after(&app).is_none());
+    }
+
+    /// An application repository with `libs/lib` committed as a submodule; returns (app, sub).
+    fn app_with_lib(dir: &std::path::Path) -> (String, String) {
+        let lib = new_repo(dir, "lib");
+        let app = new_repo(dir, "app");
+        add_submodule_with(&app, &ALLOW_FILE, &lib, "libs/lib", None).unwrap();
+        git(&app, &["commit", "-m", "add lib"]);
+        let sub = format!("{}/libs/lib", app);
+        git(&sub, &["config", "user.email", "t@t.com"]);
+        git(&sub, &["config", "user.name", "T"]);
+        (app, sub)
+    }
+
+    fn commit_in(sub: &str, file: &str, subject: &str) -> String {
+        std::fs::write(format!("{}/{}", sub, file), format!("{}\n", subject)).unwrap();
+        git(sub, &["add", "-A"]);
+        git(sub, &["commit", "-m", subject]);
+        git(sub, &["rev-parse", "HEAD"])
+    }
+
+    fn info(app: &str) -> SubmoduleInfo {
+        SubmoduleEngine::list_submodules(app).unwrap().remove(0)
+    }
+
+    #[test]
+    fn the_pointer_message_lists_the_commits_brought_in() {
+        assert_eq!(pointer_message("libs/lib", "abcdef0123456", ""), "Update submodule libs/lib to abcdef0");
+        assert_eq!(
+            pointer_message("libs/lib", "abcdef0123456", "abc1234 Second\n\n def5678 First \n"),
+            "Update submodule libs/lib to abcdef0\n\n- abc1234 Second\n- def5678 First"
+        );
+    }
+
+    #[test]
+    fn a_moved_submodule_is_a_pointer_change_until_it_is_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sub) = app_with_lib(dir.path());
+        let clean = info(&app);
+        assert!(!clean.pointer_changed && !clean.pointer_staged && !clean.dirty, "{clean:?}");
+        let recorded = clean.sha.clone();
+        assert_eq!(clean.recorded_sha, recorded);
+
+        let new_sha = commit_in(&sub, "more.txt", "Add more");
+        let moved = info(&app);
+        assert!(moved.pointer_changed && !moved.pointer_staged, "{moved:?}");
+        assert_eq!((moved.sha.as_str(), moved.recorded_sha.as_str()), (new_sha.as_str(), recorded.as_str()));
+
+        let staged = SubmoduleEngine::stage_pointer(&app, "libs/lib").unwrap();
+        assert_eq!(staged.sha, new_sha);
+        assert!(staged.message.starts_with(&format!("Update submodule libs/lib to {}", &new_sha[..7])), "{}", staged.message);
+        assert!(staged.message.contains("Add more"), "{}", staged.message);
+        assert_eq!(git(&app, &["diff", "--cached", "--name-only"]), "libs/lib");
+        let after = info(&app);
+        assert!(after.pointer_staged && !after.pointer_changed, "{after:?}");
+        assert!(SubmoduleEngine::stage_pointer(&app, "libs/lib").unwrap_err().contains("already points"));
+    }
+
+    #[test]
+    fn staging_a_pointer_needs_an_initialized_moved_submodule() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, _sub) = app_with_lib(dir.path());
+        assert!(SubmoduleEngine::stage_pointer(&app, "libs/lib").unwrap_err().contains("already points"));
+        assert!(SubmoduleEngine::stage_pointer(&app, "nope").unwrap_err().contains("not a submodule"));
+        git(&app, &["submodule", "deinit", "-f", "--", "libs/lib"]);
+        assert!(SubmoduleEngine::stage_pointer(&app, "libs/lib").unwrap_err().contains("not initialized"));
+    }
+
+    #[test]
+    fn updating_over_a_moved_pointer_is_reported_with_what_it_leaves_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sub) = app_with_lib(dir.path());
+        assert!(SubmoduleEngine::pointer_loss(&app, None, false).unwrap().is_empty());
+        // A dirty file alone is not lost by an update.
+        std::fs::write(format!("{}/lib.txt", sub), "dirty\n").unwrap();
+        assert!(SubmoduleEngine::pointer_loss(&app, None, false).unwrap().is_empty());
+
+        git(&sub, &["checkout", "--", "lib.txt"]);
+        git(&sub, &["checkout", "--detach"]);
+        let new_sha = commit_in(&sub, "more.txt", "Detached work");
+        let loss = SubmoduleEngine::pointer_loss(&app, None, false).unwrap();
+        assert_eq!(loss.len(), 1);
+        assert_eq!((loss[0].path.as_str(), loss[0].current_sha.as_str()), ("libs/lib", new_sha.as_str()));
+        assert!(loss[0].details[0].contains("goes back to the recorded commit"), "{:?}", loss[0].details);
+        assert!(loss[0].details.iter().any(|d| d.contains("1 commit at HEAD that no branch or remote has")), "{:?}", loss[0].details);
+        assert_eq!(SubmoduleEngine::pointer_loss(&app, Some("libs/lib"), false).unwrap().len(), 1);
+        assert!(SubmoduleEngine::pointer_loss(&app, Some("other"), false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn discarding_puts_the_submodule_back_on_the_recorded_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sub) = app_with_lib(dir.path());
+        let recorded = info(&app).sha;
+        git(&sub, &["checkout", "--detach"]);
+        commit_in(&sub, "more.txt", "Detached work");
+        std::fs::write(format!("{}/lib.txt", sub), "dirty\n").unwrap();
+        std::fs::write(format!("{}/scratch.txt", sub), "untracked\n").unwrap();
+
+        let loss = SubmoduleEngine::pointer_loss(&app, Some("libs/lib"), true).unwrap();
+        let details = loss[0].details.join(" | ");
+        assert!(details.contains("uncommitted change") && details.contains("1 commit at HEAD"), "{details}");
+
+        SubmoduleEngine::discard_changes(&app, "libs/lib").unwrap();
+        assert_eq!(git(&sub, &["rev-parse", "HEAD"]), recorded);
+        assert!(git(&sub, &["status", "--porcelain"]).is_empty(), "clean afterwards");
+        assert!(!std::path::Path::new(&sub).join("scratch.txt").exists());
+        assert!(!std::path::Path::new(&sub).join("more.txt").exists());
+        let after = info(&app);
+        assert!(!after.pointer_changed && !after.dirty, "{after:?}");
+        assert!(SubmoduleEngine::discard_changes(&app, "libs/lib").unwrap_err().contains("no changes"));
+    }
+
+    #[test]
+    fn discarding_uncommitted_changes_keeps_the_submodule_on_its_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sub) = app_with_lib(dir.path());
+        git(&sub, &["checkout", "-B", "work"]);
+        std::fs::write(format!("{}/lib.txt", sub), "dirty\n").unwrap();
+        let loss = SubmoduleEngine::pointer_loss(&app, Some("libs/lib"), true).unwrap();
+        assert_eq!(loss[0].details, vec!["1 uncommitted change".to_string()]);
+
+        SubmoduleEngine::discard_changes(&app, "libs/lib").unwrap();
+        assert_eq!(git(&sub, &["rev-parse", "--abbrev-ref", "HEAD"]), "work");
+        assert_eq!(std::fs::read_to_string(format!("{}/lib.txt", sub)).unwrap().replace("\r\n", "\n"), "x\n");
+    }
+
+    #[test]
+    fn discarding_refuses_a_submodule_whose_git_link_is_broken() {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, sub) = app_with_lib(dir.path());
+        std::fs::write(format!("{}/lib.txt", sub), "dirty\n").unwrap();
+        std::fs::write(format!("{}/app.txt", app), "parent edit\n").unwrap();
+        ensure_own_repository(&sub, "libs/lib").unwrap();
+
+        // The link points nowhere: Git cannot open the submodule at all.
+        let link = std::fs::read_to_string(format!("{}/.git", sub)).unwrap();
+        std::fs::write(format!("{}/.git", sub), "gitdir: ../../nowhere\n").unwrap();
+        let err = SubmoduleEngine::discard_changes(&app, "libs/lib").unwrap_err();
+        // Whichever check stops it first, nothing may be touched.
+        assert!(["not a working repository of its own", "not initialized", "no changes", "not a submodule"].iter().any(|m| err.contains(m)), "{err}");
+        assert!(ensure_own_repository(&sub, "libs/lib").unwrap_err().contains("not a working repository of its own"));
+        assert_eq!(std::fs::read_to_string(format!("{}/lib.txt", sub)).unwrap().replace("\r\n", "\n"), "dirty\n");
+
+        // No link at all: Git falls back to the parent repository, which must stay untouched.
+        std::fs::remove_file(format!("{}/.git", sub)).unwrap();
+        assert!(ensure_own_repository(&sub, "libs/lib").unwrap_err().contains("not a working repository of its own"));
+        let _ = SubmoduleEngine::discard_changes(&app, "libs/lib");
+        assert_eq!(std::fs::read_to_string(format!("{}/app.txt", app)).unwrap().replace("\r\n", "\n"), "parent edit\n", "the parent repository was not reset");
+        assert!(std::path::Path::new(&app).join("app.txt").exists());
+        std::fs::write(format!("{}/.git", sub), link).unwrap();
     }
 
     #[test]

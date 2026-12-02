@@ -1,6 +1,6 @@
-import { createSignal, createResource, createEffect, createMemo, on, Show, For } from 'solid-js';
+import { createSignal, createResource, createEffect, createMemo, on, onCleanup, Show, For } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { commitDraft, setCommitDraft, openRepos } from '../stores/repoStore';
+import { commitDraft, setCommitDraft, openRepos, unreadableRepoId } from '../stores/repoStore';
 import { openModal, activeModal, appSettings } from '../stores/appStore';
 import { effectiveSettings } from '../stores/repoSettings';
 import type { CommitDraft, CommitTemplate } from '../stores/repoStore';
@@ -11,6 +11,7 @@ import { toastError } from '../utils/errorHandler';
 import { showToast } from './Toast';
 import { ensureAiConsent } from '../actions/aiActions';
 import { CoAuthorPicker } from './CoAuthorPicker';
+import { commitButtonLabel, commitDisabledReason } from '../utils/composerState';
 
 const CONVENTIONAL_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor', 'test', 'style', 'perf', 'ci', 'build', 'revert'];
 
@@ -21,6 +22,8 @@ const PROVIDER_LABELS: Record<string, string> = {
   anthropic:  'Anthropic',
   openai:     'OpenAI',
   ollama:     'Ollama',
+  gemini:     'Google Gemini',
+  azure:      'Azure OpenAI',
 };
 
 // Unsent drafts per repository, so switching tabs neither loses nor leaks a message.
@@ -47,6 +50,27 @@ export function Composer(props: ComposerProps) {
   const [amend,      setAmend]      = createSignal(false);
   const [skipHooks,  setSkipHooks]  = createSignal(effectiveSettings(props.repoId).skip_hooks_by_default);
   let amendSource: AmendSource | null = null;
+  let emojiWrap: HTMLDivElement | undefined;
+  let emojiBtn: HTMLButtonElement | undefined;
+
+  // The popover closes on Escape and outside clicks; Escape returns focus to its trigger.
+  createEffect(() => {
+    if (!showEmojis()) return;
+    const onDown = (e: MouseEvent) => { if (!emojiWrap?.contains(e.target as Node)) setShowEmojis(false); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      setShowEmojis(false);
+      emojiBtn?.focus();
+    };
+    document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    onCleanup(() => {
+      document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+    });
+  });
 
   // Follows the setting (repository's, else global; also once it has loaded); the toggle then
   // overrides it until that setting changes. The memo keeps saving any other setting from
@@ -95,21 +119,14 @@ export function Composer(props: ComposerProps) {
 
   const willStageAll = () => !amend() && props.stagedCount === 0 && props.changesCount > 0;
 
-  const disabledReason = (): string | null => {
-    if (!props.repoId) return 'No repository open';
-    if (busy()) return 'Working…';
-    if (!draft().subject.trim()) return amend() ? 'Enter the amended commit message' : 'Enter a commit message';
-    if (!amend() && props.stagedCount === 0 && props.changesCount === 0) return 'Nothing to commit';
-    return null;
-  };
+  const disabledReason = (): string | null => commitDisabledReason({
+    hasRepo: !!props.repoId, unreadable: !!props.repoId && unreadableRepoId() === props.repoId, busy: busy(), amend: amend(), subject: draft().subject,
+    stagedCount: props.stagedCount, changesCount: props.changesCount,
+  });
 
-  const commitLabel = () => {
-    const suffix = (draft().push ? ' & push' : '') + (skipHooks() ? ' (skip hooks)' : '');
-    if (amend()) return `Amend last commit${suffix}`;
-    if (willStageAll()) return `Stage all & commit (${props.changesCount})${suffix}`;
-    if (props.stagedCount > 0) return `Commit ${props.stagedCount} file${props.stagedCount > 1 ? 's' : ''}${suffix}`;
-    return `Commit${suffix}`;
-  };
+  const commitLabel = () => commitButtonLabel({
+    amend: amend(), push: draft().push, stagedCount: props.stagedCount, changesCount: props.changesCount,
+  });
 
   function applyMessage(message: string) {
     const d = draft();
@@ -292,7 +309,7 @@ export function Composer(props: ComposerProps) {
       </Show>
 
       {/* Subject row */}
-      <div class="composer-subject-row">
+      <div class="composer-subject-row" classList={{ 'is-generating': streaming() }}>
         <Show when={draft().template === 'conventional'}>
           <div class="composer-prefix">
             <select
@@ -332,9 +349,13 @@ export function Composer(props: ComposerProps) {
         </Show>
 
         <Show when={draft().template === 'gitmoji'}>
-          <div style="position:relative">
+          <div style="position:relative" ref={emojiWrap}>
             <button
               class="composer-emoji-btn"
+              ref={emojiBtn}
+              aria-label="Choose an emoji"
+              aria-haspopup="true"
+              aria-expanded={showEmojis()}
               onClick={() => setShowEmojis(v => !v)}
             >{draft().emoji}</button>
             <Show when={showEmojis()}>
@@ -343,6 +364,7 @@ export function Composer(props: ComposerProps) {
                   {(emoji) => (
                     <button
                       class="emoji-option"
+                      aria-label={`Use ${emoji}`}
                       onClick={() => { setCommitDraft(d => ({ ...d, emoji })); setShowEmojis(false); }}
                     >{emoji}</button>
                   )}
@@ -361,9 +383,6 @@ export function Composer(props: ComposerProps) {
           onInput={e => setCommitDraft(d => ({ ...d, subject: e.currentTarget.value }))}
           onBlur={e => { e.currentTarget.scrollLeft = 0; }}
         />
-        <Show when={streaming()}>
-          <div class="composer-stream-indicator" />
-        </Show>
       </div>
 
       {/* Ruler */}
@@ -416,9 +435,9 @@ export function Composer(props: ComposerProps) {
         <button
           class="composer-ai-btn"
           classList={{ 'is-generating': streaming() }}
-          disabled={streaming() || !props.repoId}
+          disabled={streaming() || !props.repoId || unreadableRepoId() === props.repoId}
           onClick={suggestWithAI}
-          title={props.stagedCount === 0 ? 'AI suggestions are based on staged changes' : `Generate with ${providerLabel()}`}
+          title={unreadableRepoId() === props.repoId ? 'This repository cannot be read' : props.stagedCount === 0 ? 'AI suggestions are based on staged changes' : `Generate with ${providerLabel()}`}
         >
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
             <path d="M6 1l.9 2.7L9.5 4l-2.6.9L6 7.5l-.9-2.6L2.5 4l2.6-.9L6 1Z" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
@@ -432,7 +451,7 @@ export function Composer(props: ComposerProps) {
             checked={draft().push}
             onChange={e => setCommitDraft(d => ({ ...d, push: e.currentTarget.checked }))}
           />
-          push after
+          Push after
         </label>
         <label class="composer-push-toggle" title="Commit without running the pre-commit and commit-msg hooks (like git commit --no-verify)">
           <input
@@ -440,7 +459,7 @@ export function Composer(props: ComposerProps) {
             checked={skipHooks()}
             onChange={e => setSkipHooks(e.currentTarget.checked)}
           />
-          skip hooks
+          Skip hooks
         </label>
       </div>
 
@@ -457,7 +476,7 @@ export function Composer(props: ComposerProps) {
             classList={{ disabled: !!disabledReason(), 'is-amend': amend() }}
             disabled={!!disabledReason()}
             onClick={doCommit}
-            title={disabledReason() ?? 'Commit (Ctrl+Enter)'}
+            title={disabledReason() ?? `Commit${skipHooks() ? ' without running hooks' : ''} (Ctrl+Enter)`}
           >
             {busy() ? 'Committing…' : commitLabel()}
           </button>

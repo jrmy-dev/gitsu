@@ -23,3 +23,17 @@ export function validateRefName(raw: string, kind: 'branch' | 'tag' = 'branch'):
   if (kind === 'branch' && name === 'HEAD') return '"HEAD" is not a valid branch name';
   return null;
 }
+
+/** The backend names a detached HEAD "HEAD"; an empty name only means the repository is not loaded yet. */
+export function isDetachedBranch(branch: string | null | undefined): boolean {
+  return branch === 'HEAD';
+}
+
+/**
+ * Label of the checked-out branch. On a detached HEAD it says so, or names the operation stopped
+ * on it (`opState` as read by `repoStateLabel`: "rebasing" -> "Rebasing") when that is known.
+ */
+export function branchLabel(branch: string | null | undefined, opState?: string | null): string {
+  if (!isDetachedBranch(branch)) return branch ?? '';
+  return opState ? `${opState[0].toUpperCase()}${opState.slice(1)}` : 'Detached HEAD';
+}

@@ -39,6 +39,13 @@ export function statusClass(status: WorkdirStatus | null | undefined): string {
   return code === '!' ? 'X' : code === '?' ? 'Q' : code;
 }
 
+/** The sentence ending a discard confirmation: what Undo can do, or that it cannot. */
+export function discardUndoNote(uncovered: readonly string[], total = 1): string {
+  if (uncovered.length === 0) return 'Undo can bring it back until you quit Gitsu.';
+  if (total <= 1 || uncovered.length >= total) return `This cannot be undone (${uncovered.join(', ')}).`;
+  return `Undo cannot bring back ${uncovered.join(', ')}; the other files can be restored until you quit Gitsu.`;
+}
+
 export interface DiscardPrompt {
   title: string;
   message: string;
@@ -49,31 +56,33 @@ export interface DiscardPrompt {
  * Wording for discarding one working-tree entry. Discarding the staged side restores
  * HEAD, which for a file that HEAD doesn't have means deleting it — say so.
  */
-export function discardPrompt(path: string, status: WorkdirStatus, staged: boolean): DiscardPrompt {
+export function discardPrompt(path: string, status: WorkdirStatus, staged: boolean, uncovered: readonly string[] = []): DiscardPrompt {
+  const name = path.split('/').pop() || path;
+  const undo = discardUndoNote(uncovered);
   if (status === 'Untracked') {
     return {
-      title: 'Delete untracked file?',
-      message: `${path} is not tracked by Git and will be deleted. This cannot be undone.`,
-      confirmLabel: 'Delete',
+      title: `Delete ${name}?`,
+      message: `${path} is not tracked by Git and is deleted from disk, not moved to the trash. ${undo}`,
+      confirmLabel: 'Delete permanently',
     };
   }
   if (staged && statusCode(status) === 'A') {
     return {
-      title: 'Delete new file?',
-      message: `${path} is not in the last commit, so discarding it removes it from the index and deletes it from disk. This cannot be undone.`,
-      confirmLabel: 'Delete',
+      title: `Delete ${name}?`,
+      message: `${path} is not in the last commit, so discarding it removes it from the index and deletes it from disk. ${undo}`,
+      confirmLabel: 'Delete permanently',
     };
   }
   if (staged) {
     return {
-      title: 'Discard all changes?',
-      message: `Staged and unstaged changes to ${path} will be lost; the file goes back to its last committed state. This cannot be undone.`,
+      title: `Discard all changes to ${name}?`,
+      message: `Staged and unstaged changes to ${path} will be lost; the file goes back to its last committed state. ${undo}`,
       confirmLabel: 'Discard',
     };
   }
   return {
-    title: 'Discard changes?',
-    message: `Unstaged changes to ${path} will be lost. This cannot be undone.`,
+    title: `Discard changes to ${name}?`,
+    message: `Unstaged changes to ${path} will be lost. ${undo}`,
     confirmLabel: 'Discard',
   };
 }

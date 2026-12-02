@@ -165,6 +165,8 @@ pub struct Prepared {
     pub index_copy: Option<PathBuf>,
     /// `conflict_fingerprint` when the tool started: a resolution is only adopted for that conflict.
     pub fingerprint: Option<String>,
+    /// Merge: delete the `.orig` backup the tool leaves once the file is resolved (Settings).
+    pub delete_backup: bool,
 }
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -250,7 +252,7 @@ pub fn prepare_diff(settings: &Settings, repo_path: &str, rel: &str, source: &Di
             }
         }
         cmd.arg("--").arg(&rel);
-        return Ok(Prepared { command: cmd, temp: None, index_copy: None, fingerprint: None });
+        return Ok(Prepared { command: cmd, temp: None, index_copy: None, fingerprint: None, delete_backup: false });
     }
     let dir = temp_dir()?;
     let head = repo.head().ok().and_then(|h| h.peel_to_tree().ok());
@@ -286,7 +288,7 @@ pub fn prepare_diff(settings: &Settings, repo_path: &str, rel: &str, source: &Di
     let launch = from_template(&settings.diff_tool_command, &vars)?;
     let mut command = command_for(&launch, Path::new(repo_path), false);
     command.stdout(Stdio::null()).stderr(Stdio::piped());
-    Ok(Prepared { command, temp: Some(dir), index_copy: None, fingerprint: None })
+    Ok(Prepared { command, temp: Some(dir), index_copy: None, fingerprint: None, delete_backup: false })
 }
 
 /// The merge tool run for conflicted `rel`: Git's `mergetool` (which stages the file when the
@@ -312,13 +314,13 @@ pub fn prepare_merge(settings: &Settings, repo_path: &str, rel: &str) -> Result<
         cmd.env("GIT_INDEX_FILE", &index_copy);
         cmd.arg("--").arg(&rel);
         let fingerprint = Some(conflict_fingerprint(&repo, &rel));
-        return Ok(Prepared { command: cmd, temp: Some(dir), index_copy: Some(index_copy), fingerprint });
+        return Ok(Prepared { command: cmd, temp: Some(dir), index_copy: Some(index_copy), fingerprint, delete_backup: settings.delete_orig_after_merge });
     }
     let (dir, vars) = materialize_merge(&repo, repo_path, &rel)?;
     let launch = from_template(&settings.merge_tool_command, &vars)?;
     let mut command = command_for(&launch, Path::new(repo_path), false);
     command.stdout(Stdio::null()).stderr(Stdio::piped());
-    Ok(Prepared { command, temp: Some(dir), index_copy: None, fingerprint: None })
+    Ok(Prepared { command, temp: Some(dir), index_copy: None, fingerprint: None, delete_backup: settings.delete_orig_after_merge })
 }
 
 /// Git inside WSL would get Windows tool paths and run Linux tools without a display.
@@ -413,6 +415,31 @@ pub fn merge_state(repo_path: &str, rel: &str) -> (bool, bool) {
     (conflicted, markers)
 }
 
+/// `mergetool.keepBackup` set to true in the Git config: the user asked Git to keep the backups.
+fn keep_backup_configured(repo_path: &str) -> bool {
+    Repository::open(repo_path).and_then(|r| r.config()).and_then(|c| c.get_bool("mergetool.keepBackup")).unwrap_or(false)
+}
+
+/// The `.orig` backup is deleted only when the setting is on, this run created it, Git was not
+/// told to keep backups, and the tool succeeded with the file fully resolved.
+fn should_remove_backup(setting: bool, existed_before: bool, keep_configured: bool, success: bool, conflicted: bool, markers: bool) -> bool {
+    setting && !existed_before && !keep_configured && success && !conflicted && !markers
+}
+
+/// Deletes `<rel>.orig`, the backup `git mergetool` and some tools leave next to a resolved file.
+/// A file Git tracks under that name is the user's own and stays.
+pub fn remove_merge_backup(repo_path: &str, rel: &str) -> bool {
+    let backup = format!("{}.orig", rel);
+    let Ok(repo) = Repository::open(repo_path) else { return false };
+    let tracked = repo.index().ok().is_some_and(|i| i.get_path(Path::new(&backup), 0).is_some())
+        || repo.head().ok().and_then(|h| h.peel_to_tree().ok()).is_some_and(|t| t.get_path(Path::new(&backup)).is_ok());
+    if tracked {
+        return false;
+    }
+    let path = absolute(repo_path, &backup);
+    std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) && std::fs::remove_file(path).is_ok()
+}
+
 /// Starts the prepared tool and returns at once; `done` gets the outcome when it exits.
 pub fn start(
     mut prepared: Prepared,
@@ -423,6 +450,9 @@ pub fn start(
 ) -> Result<String, String> {
     let id = uuid::Uuid::new_v4().simple().to_string();
     prepared.command.stdin(Stdio::null());
+    // Only a backup created by this run is ours to delete: one that was already there is the user's.
+    let backup_existed = std::fs::symlink_metadata(absolute(&repo_path, &format!("{}.orig", rel))).is_ok();
+    let keep_configured = keep_backup_configured(&repo_path);
     let child = prepared.command.spawn().map_err(|e| format!("Cannot start the {} tool: {}", kind, e))?;
     let run_id = id.clone();
     std::thread::spawn(move || {
@@ -450,6 +480,9 @@ pub fn start(
             None => (success, error),
         };
         let (conflicted, markers) = if kind == "merge" { merge_state(&repo_path, &rel) } else { (false, false) };
+        if kind == "merge" && should_remove_backup(prepared.delete_backup, backup_existed, keep_configured, success, conflicted, markers) {
+            remove_merge_backup(&repo_path, &rel);
+        }
         done(ToolExit { id: run_id, kind: kind.to_string(), path: rel, success, error, conflicted, markers });
     });
     Ok(id)
@@ -482,6 +515,57 @@ mod tests {
         git(&p, &["commit", "-q", "-am", "ours"]);
         git(&p, &["merge", "-q", "topic"]);
         (dir, p)
+    }
+
+    #[test]
+    fn the_orig_backup_of_a_resolved_file_is_deleted_unless_git_tracks_it() {
+        let (_d, p) = conflicted_repo();
+        let backup = Path::new(&p).join("f.txt.orig");
+        std::fs::write(&backup, "backup").unwrap();
+        assert!(remove_merge_backup(&p, "f.txt"));
+        assert!(!backup.exists());
+        assert!(!remove_merge_backup(&p, "f.txt"), "nothing left to delete");
+
+        std::fs::write(&backup, "the user's own file").unwrap();
+        git(&p, &["add", "f.txt.orig"]);
+        assert!(!remove_merge_backup(&p, "f.txt"));
+        assert!(backup.exists(), "a tracked file with that name stays");
+    }
+
+    #[test]
+    fn the_backup_is_deleted_only_after_a_clean_successful_run() {
+        // (setting, existed before, keepBackup, success, conflicted, markers)
+        assert!(should_remove_backup(true, false, false, true, false, false));
+        assert!(!should_remove_backup(false, false, false, true, false, false), "setting off");
+        assert!(!should_remove_backup(true, true, false, true, false, false), "the user's own file");
+        assert!(!should_remove_backup(true, false, true, true, false, false), "mergetool.keepBackup=true");
+        assert!(!should_remove_backup(true, false, false, false, false, false), "the tool failed or was closed");
+        assert!(!should_remove_backup(true, false, false, true, true, false), "still conflicted");
+        assert!(!should_remove_backup(true, false, false, true, false, true), "conflict markers left");
+    }
+
+    #[test]
+    fn an_explicit_keep_backup_setting_is_detected() {
+        let (_d, p) = conflicted_repo();
+        assert!(!keep_backup_configured(&p), "unset: Gitsu's setting decides");
+        git(&p, &["config", "mergetool.keepBackup", "true"]);
+        assert!(keep_backup_configured(&p));
+        git(&p, &["config", "mergetool.keepBackup", "false"]);
+        assert!(!keep_backup_configured(&p));
+    }
+
+    #[test]
+    fn the_backup_cleanup_follows_the_setting() {
+        let (_d, p) = conflicted_repo();
+        let custom = |on: bool| Settings {
+            merge_tool: Some("custom".into()),
+            merge_tool_command: "git --no-pager status".into(),
+            delete_orig_after_merge: on,
+            ..Settings::default()
+        };
+        assert!(prepare_merge(&custom(true), &p, "f.txt").unwrap().delete_backup);
+        assert!(!prepare_merge(&custom(false), &p, "f.txt").unwrap().delete_backup);
+        assert!(Settings::default().delete_orig_after_merge, "on by default");
     }
 
     #[test]

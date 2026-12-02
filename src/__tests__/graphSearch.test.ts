@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createRoot } from 'solid-js';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve(null)) }));
+// The date setting decides the real format: pin it so the picker line can be asserted exactly.
+vi.mock('../utils/dateFormat', async (orig) => ({ ...(await orig<typeof import('../utils/dateFormat')>()), formatDate: () => 'PINNED' }));
 
 import { invoke } from '@tauri-apps/api/core';
 import {
@@ -150,7 +152,7 @@ describe('author filter and commit picker', () => {
   it('commit picker items search by SHA and author', () => {
     const item = commitItem(commit('0123456789abcdef', 'feat: x', 'Ann', 'ann@x.com', [{ name: 'main', kind: 'branch', is_head: true }]));
     expect(item.label).toBe('feat: x');
-    expect(item.detail).toBe('0123456 · Ann · 2023-11-14');
+    expect(item.detail).toBe('0123456 · Ann · PINNED');
     expect(item.search).toContain('0123456789abcdef');
     expect(item.hint).toBe('HEAD');
   });

@@ -17,6 +17,14 @@ const SCOPE_TITLES: Record<CommitScope, string> = {
   current: 'Only commits reachable from HEAD',
 };
 
+/** Total shown next to the filters; with only an author filter applied it also says how many commits match. */
+export function commitCountLabel(total: number, match: { count: number; partial?: boolean } | null, hasQuery: boolean): string {
+  const noun = `commit${total === 1 ? '' : 's'}`;
+  if (match && !hasQuery && match.count === 0) return `0 of ${total} ${noun}`;
+  if (match && !hasQuery) return `${match.count}${match.partial ? '+' : ''} of ${total} ${noun}`;
+  return `${total} ${noun}`;
+}
+
 export function CommitFilter(props: CommitFilterProps) {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Enter') {
@@ -44,14 +52,14 @@ export function CommitFilter(props: CommitFilterProps) {
           onInput={e => setCommitFilter(e.currentTarget.value)}
           onKeyDown={onKeyDown}
         />
-        <Show when={matchInfo()}>
+        <Show when={commitFilter().trim() ? matchInfo() : null}>
           {(m) => (
             <span class="filter-matches" classList={{ none: m().count === 0 && !m().partial }} title={m().partial ? 'Still searching the history… Enter: next match · Shift+Enter: previous' : 'Enter: next match · Shift+Enter: previous'}>
               {m().count === 0 ? (m().partial ? 'Searching…' : 'No matches') : `${m().position || '–'} / ${m().count}${m().partial ? '+' : ''}`}
             </span>
           )}
         </Show>
-        <Show when={matchInfo() && matchInfo()!.count > 0}>
+        <Show when={commitFilter().trim() && matchInfo() && matchInfo()!.count > 0}>
           <button class="filter-nav" title="Previous match (Shift+Enter)" onClick={() => jumpToMatch(-1)}>
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>
           </button>
@@ -90,7 +98,7 @@ export function CommitFilter(props: CommitFilterProps) {
         ))}
       </div>
 
-      <Show when={props.count !== null}><span class="filter-count">{props.count} commit{props.count === 1 ? '' : 's'}</span></Show>
+      <Show when={props.count !== null}><span class="filter-count">{commitCountLabel(props.count!, matchInfo(), !!commitFilter().trim())}</span></Show>
     </div>
   );
 }

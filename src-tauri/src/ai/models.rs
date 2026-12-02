@@ -51,7 +51,12 @@ pub fn fallback_models(provider: &AIProvider) -> Vec<ModelInfo> {
             model("claude-haiku-5-5", "Claude Haiku 5.5", false),
             model("claude-opus-5-5", "Claude Opus 5.5", false),
         ],
-        AIProvider::OpenAI | AIProvider::Ollama => Vec::new(),
+        // Aliases that Google keeps pointing at the current model of each tier.
+        AIProvider::Gemini => vec![
+            model("gemini-flash-latest", "Gemini Flash (latest)", false),
+            model("gemini-pro-latest", "Gemini Pro (latest)", false),
+        ],
+        AIProvider::OpenAI | AIProvider::Ollama | AIProvider::Azure => Vec::new(),
     }
 }
 
@@ -99,7 +104,7 @@ pub fn parse_openrouter(json: &Value) -> Vec<ModelInfo> {
 
 /// Models an OpenAI account lists that cannot write text.
 fn non_chat(id: &str) -> bool {
-    const NON_CHAT: [&str; 9] = ["embedding", "whisper", "tts", "dall-e", "moderation", "image", "transcribe", "realtime", "audio"];
+    const NON_CHAT: [&str; 12] = ["embedding", "whisper", "tts", "dall-e", "moderation", "image", "transcribe", "realtime", "audio", "imagen", "veo", "aqa"];
     let id = id.to_ascii_lowercase();
     NON_CHAT.iter().any(|k| id.contains(k))
 }
@@ -118,6 +123,19 @@ pub fn parse_openai(json: &Value) -> Vec<ModelInfo> {
             free: false,
             id,
         })
+    })
+}
+
+/// `GET {base}/models` on Gemini's OpenAI-compatible endpoint: ids come prefixed with `models/`,
+/// which the chat endpoint does not need.
+pub fn parse_gemini(json: &Value) -> Vec<ModelInfo> {
+    collect(json["data"].as_array(), |m| {
+        let raw = m["id"].as_str()?.trim();
+        let id = raw.strip_prefix("models/").unwrap_or(raw).to_string();
+        if non_chat(&id) {
+            return None;
+        }
+        Some(ModelInfo { name: m["display_name"].as_str().unwrap_or(&id).to_string(), context_length: None, free: false, id })
     })
 }
 
@@ -154,6 +172,9 @@ pub fn parse(provider: &AIProvider, json: &Value) -> Vec<ModelInfo> {
         AIProvider::OpenAI => parse_openai(json),
         AIProvider::Anthropic => parse_anthropic(json),
         AIProvider::Ollama => parse_ollama(json),
+        AIProvider::Gemini => parse_gemini(json),
+        // Deployments cannot be listed with an API key.
+        AIProvider::Azure => Vec::new(),
     }
 }
 
@@ -232,7 +253,7 @@ async fn fetch(provider: &AIProvider, base: &str, key: &str) -> Result<Vec<Model
     let req = match provider {
         // Public list: never send the key.
         AIProvider::OpenRouter => http.get(format!("{base}/models")),
-        AIProvider::OpenAI => {
+        AIProvider::OpenAI | AIProvider::Gemini | AIProvider::Azure => {
             let req = http.get(format!("{base}/models"));
             if key.is_empty() { req } else { req.bearer_auth(key) }
         }
@@ -391,7 +412,28 @@ mod tests {
     }
 
     fn saved(provider: AIProvider, base_url: Option<&str>) -> AIConfigFile {
-        AIConfigFile { provider, model: "m".into(), base_url: base_url.map(str::to_string), template: String::new() }
+        AIConfigFile { provider, model: "m".into(), base_url: base_url.map(str::to_string), template: String::new(), api_version: None }
+    }
+
+    #[test]
+    fn gemini_list_strips_the_models_prefix_and_drops_non_chat() {
+        let json = json!({"object": "list", "data": [
+            {"id": "models/gemini-2.5-flash", "object": "model", "owned_by": "google"},
+            {"id": "models/text-embedding-004", "object": "model"},
+            {"id": "models/imagen-4.0-generate-001", "object": "model"},
+            {"id": "gemini-2.5-pro"}
+        ]});
+        let models = parse_gemini(&json);
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["gemini-2.5-flash", "gemini-2.5-pro"]);
+        let (base, key) = list_target(&AIProvider::Gemini, None, None, None, || Ok("K".into())).unwrap();
+        assert_eq!((base.as_str(), key.as_str()), ("https://generativelanguage.googleapis.com/v1beta/openai", "K"));
+        assert!(!fallback_models(&AIProvider::Gemini).is_empty());
+    }
+
+    #[test]
+    fn azure_has_no_model_list() {
+        assert!(parse(&AIProvider::Azure, &json!({"data": [{"id": "x"}]})).is_empty());
+        assert!(fallback_models(&AIProvider::Azure).is_empty());
     }
 
     #[test]

@@ -21,6 +21,10 @@ export function MenuShell(props: MenuShellProps) {
 
   onMount(() => {
     fitMenu(el, props.x, props.y);
+    // Content can change after mount (remotes load, sections expand): keep it inside the window.
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => fitMenu(el, props.x, props.y));
+    ro?.observe(el);
+    onCleanup(() => ro?.disconnect());
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); props.onClose(); }
       else if (e.key === 'Tab') { e.preventDefault(); props.onClose(); }
@@ -51,7 +55,7 @@ export function MenuHeader(props: { kind: string; title: string; sub?: string })
   );
 }
 
-export function MenuItem(props: { label: string; hint?: string; onClick: () => void; disabled?: boolean; danger?: boolean; checked?: boolean; title?: string }) {
+export function MenuItem(props: { label: string; hint?: string; onClick: () => void; disabled?: boolean; danger?: boolean; checked?: boolean; title?: string; shortReason?: string; hideReason?: boolean }) {
   return (
     <button
       class="gmenu-item"
@@ -64,7 +68,7 @@ export function MenuItem(props: { label: string; hint?: string; onClick: () => v
     >
       <Show when={props.checked !== undefined}><span class="gmenu-check" aria-hidden="true">{props.checked ? '✓' : ''}</span></Show>
       <span class="gmenu-label">{props.label}</span>
-      <Show when={props.hint ?? (props.disabled ? props.title : undefined)}>
+      <Show when={props.hint ?? (props.disabled && !props.hideReason ? props.shortReason ?? props.title : undefined)}>
         {(hint) => <span class="gmenu-hint" classList={{ reason: !props.hint }} title={hint()}>{hint()}</span>}
       </Show>
     </button>
@@ -78,4 +82,9 @@ export function MenuSep() {
 /** Labelled group heading inside a long menu. */
 export function MenuSection(props: { label: string }) {
   return <div class="gmenu-section" role="presentation">{props.label}</div>;
+}
+
+/** One explanation shared by the disabled rows of a group, instead of the same line under each. */
+export function MenuNote(props: { text: string }) {
+  return <div class="gmenu-note" role="presentation">{props.text}</div>;
 }

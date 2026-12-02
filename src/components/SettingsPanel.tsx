@@ -5,7 +5,7 @@ import { SyncSettings } from './SyncSettings';
 import { HostingHostsSettings } from './HostingHostsSettings';
 import { UiPreferences } from './UiPreferences';
 import { sendNotification } from '../utils/notifications';
-import { setBackgroundNotifications } from '../actions/settingsActions';
+import { forgetSavedCredentials, setBackgroundNotifications } from '../actions/settingsActions';
 import { checkForUpdates } from '../stores/updateStore';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
@@ -43,7 +43,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'gitconfig',  label: 'Git config' },
   { id: 'signing',    label: 'Signing' },
   { id: 'tools',      label: 'Tools' },
-  { id: 'ssh',        label: 'SSH' },
+  { id: 'ssh',        label: 'Authentication' },
   { id: 'ai',         label: 'AI' },
   { id: 'accounts',   label: 'Accounts' },
   { id: 'shortcuts',  label: 'Shortcuts' },
@@ -291,35 +291,39 @@ export function SettingsPanel() {
           <Show when={activeTab() === 'git'}>
             <div class="settings-section modal-form" style="padding-top:8px">
               <p class="settings-hint">Used for commits when the repository has no <code>user.name</code> / <code>user.email</code> in its Git config.</p>
-              <label class="form-label">Author name</label>
+              <label class="form-label" for="settings-author-name">Author name</label>
               <input
+                id="settings-author-name"
                 class="form-input"
                 value={s().author_name}
                 placeholder="Your Name"
                 onInput={e => updateAppSettings({ author_name: e.currentTarget.value })}
               />
-              <label class="form-label" style="margin-top:12px">Author email</label>
+              <label class="form-label" for="settings-author-email" style="margin-top:12px">Author email</label>
               <input
+                id="settings-author-email"
                 class="form-input"
                 type="email"
                 value={s().author_email}
                 placeholder="you@example.com"
                 onInput={e => updateAppSettings({ author_email: e.currentTarget.value })}
               />
-              <label class="form-label" style="margin-top:12px">Default base branch</label>
+              <label class="form-label" for="settings-default-branch" style="margin-top:12px">Default base branch</label>
               <input
+                id="settings-default-branch"
                 class="form-input mono"
                 style="width:200px"
                 value={s().default_branch}
                 placeholder="main"
                 classList={{ invalid: !!(s().default_branch && branchError()) }}
                 aria-invalid={!!(s().default_branch && branchError())}
+                aria-describedby="settings-default-branch-hint"
                 onInput={e => updateAppSettings({ default_branch: e.currentTarget.value.trim() })}
               />
               <Show when={s().default_branch && branchError()} fallback={
-                <p class="settings-hint">Proposed as the pull request base when the remote does not advertise its default branch.</p>
+                <p class="settings-hint" id="settings-default-branch-hint">Proposed as the pull request base when the remote does not advertise its default branch.</p>
               }>
-                <p class="settings-hint error" role="alert">{branchError()}</p>
+                <p class="settings-hint error" id="settings-default-branch-hint" role="alert">{branchError()}</p>
               </Show>
               <p class="settings-hint" style="margin-top:12px">Commit and tag signing is configured in the <button class="link-btn" type="button" onClick={() => setActiveTab('signing')}>Signing</button> tab.</p>
               <label class="form-checkbox" style="margin-top:12px">
@@ -330,6 +334,7 @@ export function SettingsPanel() {
                 />
                 Skip the pre-commit, commit-msg and pre-merge-commit hooks by default (--no-verify)
               </label>
+              <p class="settings-hint">Gitsu runs the repository's hooks (pre-commit, commit-msg, pre-push…) like the Git CLI, which needs Git 2.36 or later. This only sets the initial state of the composer's “Skip hooks” option; pushes always run pre-push.</p>
               <label class="form-checkbox" style="margin-top:12px">
                 <input
                   type="checkbox"
@@ -338,7 +343,6 @@ export function SettingsPanel() {
                 />
                 Strip comment lines from commit messages when the repository has a commit template
               </label>
-              <p class="settings-hint">Gitsu runs the repository's hooks (pre-commit, commit-msg, pre-push…) like the Git CLI, which needs Git 2.36 or later. This only sets the initial state of the composer's "Skip hooks" option; pushes always run pre-push.</p>
               <label class="form-checkbox" style="margin-top:16px">
                 <input
                   type="checkbox"
@@ -371,6 +375,7 @@ export function SettingsPanel() {
 
           <Show when={activeTab() === 'ssh'}>
             <div class="settings-section modal-form" style="padding-top:8px">
+              <p class="settings-hint">How Gitsu signs in to remotes. Tokens for GitHub, GitLab and Bitbucket are in the <button class="link-btn" type="button" onClick={() => setActiveTab('accounts')}>Accounts</button> tab.</p>
               <label class="form-label" for="settings-ssh-key">SSH private key</label>
               <input
                 id="settings-ssh-key"
@@ -417,6 +422,10 @@ export function SettingsPanel() {
                 "Remember" stores them through the credential helper. Unknown SSH hosts and untrusted certificates are shown for confirmation.
                 Auto-fetch never asks. Worktree, submodule and Git LFS commands run by the Git CLI cannot prompt.
               </p>
+              <div class="lc-row" style="margin-top:12px">
+                <button class="btn-secondary" onClick={() => void forgetSavedCredentials()}>Forget saved credentials…</button>
+                <span class="lc-dim">Logins remembered by Gitsu and connected account tokens. SSH keys and AI keys are kept.</span>
+              </div>
             </div>
           </Show>
 
@@ -473,6 +482,7 @@ export function SettingsPanel() {
               </div>
               <div class="lc-row" style="margin-top:8px">
                 <button class="btn-secondary" onClick={() => openModal('whats-new')}>What's new</button>
+                <button class="btn-secondary" onClick={() => openModal('logs')}>View logs</button>
                 <button class="btn-secondary" disabled={checking()} onClick={() => void checkNow()}>{checking() ? 'Checking…' : 'Check for updates'}</button>
               </div>
               <Show when={checkResult()}><p class="settings-hint notice" role="status">{checkResult()}</p></Show>

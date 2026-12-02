@@ -4,7 +4,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve(nul
 
 import { invoke } from '@tauri-apps/api/core';
 import {
-  clickSelect, compareTarget, EMPTY_SELECTION, extendSelection, newestFirst, oldestFirst, rangeBetween,
+  clickSelect, compareTarget, consecutiveRange, EMPTY_SELECTION, extendSelection, newestFirst, oldestFirst, rangeBetween,
 } from '../components/graph/selection';
 import { cherryPickMany } from '../components/graph/MultiCommitMenu';
 import { reachableRows, WIP_SHA, type GraphRow } from '../components/graph/graphModel';
@@ -128,5 +128,28 @@ describe('ref hover highlight', () => {
     const r = reachableRows(rows, idx, 0, 3);
     expect(shas(r.all)).toEqual(['m3', 't2', 'm2']);
     expect(reachableRows(rows, idx, 99, 3).all.size).toBe(0);
+  });
+});
+
+describe('consecutiveRange', () => {
+  // display order, newest first: e <- d <- c <- b <- a (a is the root)
+  const order = ['e', 'd', 'c', 'b', 'a'];
+  const parents: Record<string, string[]> = { e: ['d'], d: ['c'], c: ['b'], b: ['a'], a: [] };
+  const parentsOf = (s: string) => parents[s];
+
+  it('accepts a run of first-parent commits and bases it on the oldest parent', () => {
+    expect(consecutiveRange(['d', 'b', 'c'], order, parentsOf)).toEqual({ shas: ['b', 'c', 'd'], oldest: 'b', newest: 'd', base: 'a' });
+  });
+
+  it('uses an empty base for a root commit', () => {
+    expect(consecutiveRange(['a', 'b'], order, parentsOf)?.base).toBe('');
+  });
+
+  it('refuses gaps, single commits, merges and the working copy', () => {
+    expect(consecutiveRange(['e', 'c'], order, parentsOf)).toBeNull();
+    expect(consecutiveRange(['c'], order, parentsOf)).toBeNull();
+    expect(consecutiveRange(['b', 'c'], order, s => (s === 'c' ? ['b', 'x'] : parents[s]))).toBeNull();
+    expect(consecutiveRange([WIP_SHA, 'c'], order, parentsOf)).toBeNull();
+    expect(consecutiveRange(['c', 'zzz'], order, parentsOf)).toBeNull();
   });
 });

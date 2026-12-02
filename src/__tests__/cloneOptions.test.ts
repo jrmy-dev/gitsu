@@ -7,10 +7,10 @@ import {
 describe('clone options', () => {
   it('builds the payload from the form', () => {
     expect(toClonePayload(EMPTY_CLONE_OPTIONS)).toEqual({
-      depth: null, since: null, branch: null, single_branch: false, sparse: [], recurse_submodules: false,
+      depth: null, since: null, branch: null, single_branch: false, sparse: [], recurse_submodules: false, blobless: false, extra_flags: [],
     });
-    const p = toClonePayload({ depth: '0', since: ' 2026-01-01 ', branch: ' dev ', singleBranch: true, sparse: '/src/\r\n\n docs ', recurseSubmodules: true });
-    expect(p).toEqual({ depth: null, since: '2026-01-01', branch: 'dev', single_branch: true, sparse: ['src', 'docs'], recurse_submodules: true });
+    const p = toClonePayload({ depth: '0', since: ' 2026-01-01 ', branch: ' dev ', singleBranch: true, sparse: '/src/\r\n\n docs ', recurseSubmodules: true, blobless: true, extraFlags: ' --no-tags  --jobs=4 ' });
+    expect(p).toEqual({ depth: null, since: '2026-01-01', branch: 'dev', single_branch: true, sparse: ['src', 'docs'], recurse_submodules: true, blobless: true, extra_flags: ['--no-tags', '--jobs=4'] });
     expect(toClonePayload({ ...EMPTY_CLONE_OPTIONS, depth: '5' }).depth).toBe(5);
   });
 
@@ -20,6 +20,19 @@ describe('clone options', () => {
     expect(cloneOptionsError({ ...base, depth: 1, since: '2026-01-01' })).toMatch(/either/);
     expect(cloneOptionsError({ ...base, sparse: ['../x'] })).toMatch(/not a folder/);
     expect(cloneOptionsError({ ...base, sparse: ['src/*.rs'] })).toMatch(/not a folder/);
+  });
+
+  it('only allows listed extra flags', () => {
+    const base = toClonePayload(EMPTY_CLONE_OPTIONS);
+    for (const ok of ['--no-tags', '--jobs=8', '--filter=tree:0', '--filter=blob:limit=1m']) {
+      expect(cloneOptionsError({ ...base, extra_flags: [ok] })).toBeNull();
+    }
+    for (const bad of ['--upload-pack=x', '-c', '--config=a=b', '--jobs=0', '--jobs=65', '--filter=blob:limit=1mm', '--origin=x']) {
+      expect(cloneOptionsError({ ...base, extra_flags: [bad] })).toMatch(/not an allowed/);
+    }
+    expect(cloneOptionsError({ ...base, blobless: true, extra_flags: ['--filter=tree:0'] })).toMatch(/Only one/);
+    expect(cloneUsesCli({ ...base, blobless: true }, 'https://h/r.git')).toBe(true);
+    expect(cloneUsesCli({ ...base, extra_flags: ['--no-tags'] }, 'https://h/r.git')).toBe(true);
   });
 
   it('knows which clones need the Git CLI', () => {

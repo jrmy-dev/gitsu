@@ -273,9 +273,78 @@ fn sign_with_ssh(program: &str, key: &str, payload: &str) -> GitResult<String> {
     cmd.args(["-Y", "sign", "-n", "git", "-f"]).arg(&key_path).arg(&payload_file.0);
     let out = run_program(program, cmd, None, SIGN_TIMEOUT)?;
     if !out.status.success() {
-        return Err(failure(program, &out.stderr));
+        return Err(with_ssh_support_note(failure(program, &out.stderr)));
     }
-    std::fs::read_to_string(&sig_file.0).map_err(|_| failure(program, &out.stderr))
+    std::fs::read_to_string(&sig_file.0).map_err(|_| with_ssh_support_note(failure(program, &out.stderr)))
+}
+
+/// Git 2.34 added `gpg.format = ssh`.
+const MIN_GIT_FOR_SSH_SIGNING: (u32, u32) = (2, 34);
+
+/// What the `ssh-keygen` that signs can do (it is the program Git and Gitsu run, not `ssh`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum KeygenSupport {
+    /// Could not be probed (timeout, odd failure): no verdict.
+    Unknown,
+    Missing,
+    /// `-Y` is not an option: OpenSSH older than 8.0.
+    TooOld,
+    Signs,
+}
+
+/// `ssh-keygen -Y` options exist from OpenSSH 8.0; older ones answer "unknown option".
+pub(crate) fn keygen_support_from_output(output: &str) -> KeygenSupport {
+    let lower = output.to_ascii_lowercase();
+    if lower.contains("unknown option") || lower.contains("illegal option") || lower.contains("invalid option") {
+        KeygenSupport::TooOld
+    } else {
+        KeygenSupport::Signs
+    }
+}
+
+/// Why SSH commit signing cannot work with this Git and `ssh-keygen` (`None`: fine, or unknown).
+pub(crate) fn ssh_signing_warning(git: Option<(u32, u32)>, keygen: &KeygenSupport, program: &str) -> Option<String> {
+    let show = |v: (u32, u32)| format!("{}.{}", v.0, v.1);
+    let mut problems = Vec::new();
+    if let Some(v) = git.filter(|v| *v < MIN_GIT_FOR_SSH_SIGNING) {
+        problems.push(format!("Git {} is too old (SSH signing needs Git {} or later)", show(v), show(MIN_GIT_FOR_SSH_SIGNING)));
+    }
+    match keygen {
+        KeygenSupport::Missing => problems.push(format!("'{}' was not found (SSH signing needs OpenSSH 8.0 or later)", program)),
+        KeygenSupport::TooOld => problems.push(format!("'{}' is too old: it has no -Y signing support (SSH signing needs OpenSSH 8.0 or later)", program)),
+        KeygenSupport::Unknown | KeygenSupport::Signs => {}
+    }
+    if problems.is_empty() {
+        None
+    } else {
+        Some(format!("{}. Update it, or sign with OpenPGP instead.", problems.join("; ")))
+    }
+}
+
+fn probe_keygen(program: &str) -> KeygenSupport {
+    let mut cmd = program_command(program);
+    // No subcommand: an old ssh-keygen rejects the option itself, a recent one prints the usage of -Y.
+    cmd.arg("-Y");
+    match run_program(program, cmd, None, Duration::from_secs(10)) {
+        Ok(out) => keygen_support_from_output(&format!("{}\n{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout))),
+        Err(e) if e.to_string().contains("was not found") => KeygenSupport::Missing,
+        Err(_) => KeygenSupport::Unknown,
+    }
+}
+
+/// Checks the installed Git and the `ssh-keygen` that signs against what SSH commit signing needs.
+pub fn check_ssh_signing_support() -> Option<String> {
+    let git = crate::util::run_git(".", &["--version"]).ok().and_then(|t| super::hooks::parse_git_version(&t));
+    let program = Config::open_default().map(|cfg| program_for(&cfg, SignFormat::Ssh)).unwrap_or_else(|_| resolve_program(None, "ssh-keygen"));
+    ssh_signing_warning(git, &probe_keygen(&program), &program)
+}
+
+/// A failed SSH signature explains an outdated Git or OpenSSH, the likely cause on old systems.
+fn with_ssh_support_note(e: GitError) -> GitError {
+    match check_ssh_signing_support() {
+        Some(note) => git_err(format!("{} ({})", e, note)),
+        None => e,
+    }
 }
 
 fn committer_ident(sig: &Signature<'_>) -> String {
@@ -465,6 +534,36 @@ pub(crate) mod tests {
         let payload = tag_payload("v1", &head, &sig, "Release 1  \n\n\n").unwrap();
         assert_eq!(payload, format!("object {}\ntype commit\ntag v1\ntagger T <t@example.com> 10 +0000\n\nRelease 1\n", head.id()));
         assert!(tag_payload("v1", &head, &sig, "  \n").is_err());
+    }
+
+    #[test]
+    fn ssh_keygen_support_is_read_from_its_answer_to_dash_y() {
+        let old = "ssh-keygen: unknown option -- Y\nusage: ssh-keygen [-q] [-b bits] [-C comment]\n";
+        assert_eq!(keygen_support_from_output(old), KeygenSupport::TooOld);
+        assert_eq!(keygen_support_from_output("ssh-keygen: illegal option -- Y\n"), KeygenSupport::TooOld);
+        let recent = "option requires an argument -- Y\nusage: ssh-keygen -Y find-principals -s signature_file -f allowed_signers_file\n       ssh-keygen -Y sign -f key_file -n namespace file ...\n";
+        assert_eq!(keygen_support_from_output(recent), KeygenSupport::Signs);
+    }
+
+    #[test]
+    fn the_signing_probe_runs_the_program_it_is_given() {
+        assert_eq!(probe_keygen("gitsu-no-such-ssh-keygen"), KeygenSupport::Missing);
+    }
+
+    #[test]
+    fn old_git_or_ssh_keygen_is_flagged_for_ssh_signing() {
+        let keygen = "ssh-keygen";
+        assert_eq!(ssh_signing_warning(Some((2, 43)), &KeygenSupport::Signs, keygen), None);
+        assert_eq!(ssh_signing_warning(Some((2, 34)), &KeygenSupport::Signs, keygen), None, "the minimum itself is fine");
+        assert_eq!(ssh_signing_warning(None, &KeygenSupport::Unknown, keygen), None, "unknown is not a warning");
+        let git = ssh_signing_warning(Some((2, 30)), &KeygenSupport::Signs, keygen).unwrap();
+        assert!(git.contains("Git 2.30 is too old") && git.contains("2.34") && !git.contains("ssh-keygen"), "{git}");
+        let old = ssh_signing_warning(Some((2, 40)), &KeygenSupport::TooOld, keygen).unwrap();
+        assert!(old.contains("'ssh-keygen' is too old") && old.contains("8.0") && !old.contains("Git "), "{old}");
+        let missing = ssh_signing_warning(Some((2, 40)), &KeygenSupport::Missing, "/opt/ssh-keygen").unwrap();
+        assert!(missing.contains("'/opt/ssh-keygen' was not found"), "{missing}");
+        let both = ssh_signing_warning(Some((2, 20)), &KeygenSupport::TooOld, keygen).unwrap();
+        assert!(both.contains("Git 2.20") && both.contains("ssh-keygen") && both.ends_with("sign with OpenPGP instead."), "{both}");
     }
 
     #[test]

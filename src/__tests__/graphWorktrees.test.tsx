@@ -6,7 +6,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve(nul
 import { invoke } from '@tauri-apps/api/core';
 import { computeLaneLayout } from '../components/graph/laneLayout';
 import {
-  buildGraphRows, isWorktreeWipSha, worktreeLabel, worktreeSummary, WIP_SHA, type WorktreeWip,
+  buildGraphRows, isWorktreeWipSha, changeSummary, worktreeLabel, worktreeSummary, WIP_SHA, type WorktreeWip,
 } from '../components/graph/graphModel';
 import { asCommitSha } from '../components/graph/graphStore';
 import { compareTarget, oldestFirst } from '../components/graph/selection';
@@ -50,7 +50,9 @@ describe('worktree WIP rows', () => {
   it('labels, summary and ids', () => {
     expect(worktreeLabel(wip('C:\\repos\\gitsu-laneb\\', 'x'))).toBe('gitsu-laneb (feature)');
     expect(worktreeLabel(wip('/r/wt', 'x', { branch: '' }))).toBe('wt (detached)');
-    expect(worktreeSummary(wip('/r', 'x', { untracked: 3, conflicted: 1 }))).toBe('1 staged · 2 changed · 3 untracked · 1 conflicted');
+    expect(changeSummary({ staged: 1, unstaged: 2 })).toBe('1 staged · 2 modified');
+    expect(changeSummary({})).toBe('');
+    expect(worktreeSummary(wip('/r', 'x', { untracked: 3, conflicted: 1 }))).toBe('1 staged · 2 modified · 3 untracked · 1 conflicted');
     expect(isWorktreeWipSha('WT:/r')).toBe(true);
     expect(asCommitSha('WT:/r')).toBeNull();
     expect(compareTarget(['WT:/r', 'c1'], ['WT:/r', 'c1'])).toBeNull();
@@ -71,7 +73,7 @@ describe('worktree WIP panel', () => {
         : Promise.resolve(null));
     dispose = render(() => <WorktreeWipPanel wip={wip('C:/w/feat', 'c2')} />, host);
     expect(host.textContent).toContain('feat (feature)');
-    expect(host.textContent).toContain('1 staged · 2 changed');
+    expect(host.textContent).toContain('1 staged · 2 modified');
     [...host.querySelectorAll('button')].find(b => b.textContent === 'Open worktree')!.click();
     await new Promise(r => setTimeout(r, 0));
     expect(mockInvoke).toHaveBeenCalledWith('cmd_register_repo', { path: 'C:/w/feat' });

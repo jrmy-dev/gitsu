@@ -93,8 +93,9 @@ export function NewBranch() {
       }
     >
       <div class="modal-form">
-        <label class="form-label">Branch name</label>
+        <label class="form-label" for="newbranch-name">Branch name</label>
         <input
+          id="newbranch-name"
           class="form-input mono"
           classList={{ invalid: touched() && !!error() }}
           aria-invalid={touched() && !!error()}
@@ -116,7 +117,7 @@ export function NewBranch() {
           <label class="form-checkbox" style="margin-top:4px">
             <input type="radio" name="branch-base" checked={base() === 'commit'} onChange={() => setBase('commit')} />
             Commit <span class="mono">{startSha!.slice(0, 7)}</span>
-            <Show when={startCommit()}>{(c) => <span class="form-checkbox-note">{commitSubject(c().message_short ?? c().message, 48)}</span>}</Show>
+            <Show when={startCommit()}>{(c) => <span class="form-checkbox-note" title={c().message_short ?? c().message}>{commitSubject(c().message_short ?? c().message, 48)}</span>}</Show>
           </label>
         </Show>
 

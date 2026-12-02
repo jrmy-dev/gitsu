@@ -2,13 +2,16 @@
 
 mod activity;
 mod agents;
+mod applog;
 mod ai;
 mod commands;
+mod deeplink;
 mod error;
 mod git;
 mod launcher;
 mod library;
 mod providers;
+mod repo_docs;
 pub mod repo_manager;
 mod repo_prefs;
 mod settings;
@@ -69,13 +72,33 @@ fn configure_git_timeouts() {
     }
 }
 
+/// Registers the `gitsu://` scheme for this user (installers do it too) and routes links the
+/// system hands to the running app (macOS; Windows and Linux pass them as arguments).
+fn register_deep_links(app: &tauri::App) {
+    use tauri_plugin_deep_link::DeepLinkExt;
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Err(e) = app.deep_link().register_all() {
+        tracing::warn!(error = %e, "cannot register the gitsu:// scheme");
+    }
+    let handle = app.handle().clone();
+    app.deep_link().on_open_url(move |event| {
+        for url in event.urls() {
+            launcher::handle_link(&handle, url.as_str());
+        }
+    });
+}
+
 fn main() {
     // Quiet by default; `RUST_LOG=gitsu_app=debug` turns on diagnostics.
+    // Warnings and errors go to stderr and to the log file shown by "View logs".
+    let log_writer = applog::LogWriter::open();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
         )
+        .with_ansi(false)
+        .with_writer(move || log_writer.clone())
         .init();
 
     settings_manager::migrate_legacy_config();
@@ -99,6 +122,7 @@ fn main() {
         .manage(updates::Updates { can_install: updater_key.is_some(), pending: Mutex::new(None) })
         .setup(|app| {
             refresh_restored_repos(app.handle().clone());
+            register_deep_links(app);
             let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
             launcher::handle(app.handle(), std::env::args().collect(), cwd);
             let handle = app.handle().clone();
@@ -117,6 +141,7 @@ fn main() {
             }));
             Ok(())
         })
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
@@ -142,6 +167,9 @@ fn main() {
             cmd_delete_tag_remotes,
             cmd_tag_details,
             cmd_edit_tag_message,
+            cmd_move_tag,
+            cmd_probe_remote_tags,
+            cmd_force_push_tag,
             cmd_hosting_link,
             cmd_list_stashes,
             cmd_get_commit_details,
@@ -204,6 +232,7 @@ fn main() {
             // Pilier 2 — Reflog
             cmd_get_reflog,
             cmd_undo_last_operation,
+            cmd_discard_coverage,
             cmd_describe_undo,
             cmd_describe_redo,
             cmd_redo,
@@ -212,6 +241,7 @@ fn main() {
             cmd_get_conflict_details,
             cmd_predict_conflicts,
             cmd_predict_branch_conflicts,
+            cmd_smart_branch_refs,
             cmd_resolve_conflict,
             cmd_mark_conflict_resolved,
             cmd_complete_merge,
@@ -230,6 +260,8 @@ fn main() {
             cmd_is_provider_authenticated,
             cmd_provider_logout,
             cmd_get_provider_settings_url,
+            cmd_forget_credentials,
+            cmd_count_saved_credentials,
             cmd_list_provider_hosts,
             cmd_list_prs,
             cmd_create_pr,
@@ -244,6 +276,9 @@ fn main() {
             cmd_pr_set_state,
             cmd_pr_mark_ready,
             cmd_checkout_pr,
+            cmd_fetch_pr_head,
+            cmd_stack_ancestors,
+            cmd_list_bitbucket_workspaces,
             cmd_issue_branch_name,
             cmd_pr_metadata,
             cmd_pr_templates,
@@ -336,6 +371,14 @@ fn main() {
             cmd_fetch_path,
             cmd_pull_ff_path,
             cmd_reveal_path,
+            cmd_read_readme,
+            cmd_read_logs,
+            cmd_open_logs_folder,
+            cmd_read_commit_template_file,
+            cmd_write_commit_template_file,
+            cmd_allowed_signers_info,
+            cmd_add_allowed_signer,
+            cmd_parse_code_workspace,
             cmd_update_workspace,
             cmd_repo_maintenance,
             cmd_get_git_config,
@@ -344,6 +387,7 @@ fn main() {
             // Signing and keys
             cmd_list_signing_keys,
             cmd_test_signing,
+            cmd_ssh_signing_check,
             cmd_generate_gpg_key,
             cmd_suggest_ssh_key_path,
             cmd_generate_ssh_key,
@@ -371,6 +415,9 @@ fn main() {
             cmd_claude_hooks_state,
             cmd_install_claude_hooks,
             cmd_uninstall_claude_hooks,
+            cmd_agent_integrations,
+            cmd_install_agent_integration,
+            cmd_uninstall_agent_integration,
             cmd_agent_statuses,
             // Worktrees
             cmd_list_worktrees,
@@ -388,6 +435,9 @@ fn main() {
             cmd_add_submodule,
             cmd_remove_submodule,
             cmd_submodule_removal_risks,
+            cmd_submodule_pointer_loss,
+            cmd_stage_submodule_pointer,
+            cmd_discard_submodule_changes,
             cmd_edit_submodule,
             cmd_get_submodule_settings,
             cmd_set_submodule_settings,

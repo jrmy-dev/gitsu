@@ -3,7 +3,7 @@ import { createSignal, createEffect, createMemo, For, Index, Match, Show, Switch
 import { invoke } from '@tauri-apps/api/core';
 import {
   selectedCommitSha, setSelectedCommitSha, commitFilter, commitScope, setCommitCount,
-  repoVersion, notifyRepoChanged, openRepos,
+  repoVersion, notifyRepoChanged, openRepos, trackUnreadableRepo,
 } from '../stores/repoStore';
 import { openModal, appSettings } from '../stores/appStore';
 import type { BranchInfo, CommitType, TagInfo } from '../types';
@@ -18,7 +18,7 @@ import { runRepoAction } from '../gitActions';
 import { LaneAllocator, type GraphLayout } from './graph/laneLayout';
 import {
   buildGraphRows, commitDescription, filterByScope, firstChildIndex, firstParentIndex, groupRefs, reachableRows, refSubject,
-  WIP_SHA, worktreeLabel, worktreeSummary, type GraphRow, type RefGroup, type WorktreeWip,
+  WIP_SHA, changeSummary, worktreeLabel, worktreeSummary, type GraphRow, type RefGroup, type WorktreeWip,
 } from './graph/graphModel';
 import { GraphCanvas, DENSITY_GEOMETRY, laneVar } from './graph/GraphCanvas';
 import { RefPills } from './graph/RefPills';
@@ -29,9 +29,10 @@ import {
 } from './graph/graphStore';
 import { createHistorySearch, isEmptyQuery, mergeMatches, parseSearchQuery, stepMerged } from './graph/historySearch';
 import { createGraphData, PAGE_SIZE, reloadCount } from './graph/graphData';
+import { effectiveSettings } from '../stores/repoSettings';
 import {
-  ALL_TAGS, existingRefNames, filterKey, graphFilterOf, graphPrefsFor, hiddenCount, pruneMissingRefs, refDisplayName,
-  refTipSha, showAllRefs, updateGraphPrefs, withHidden, withSolo, type GraphRefPrefs,
+  ALL_TAGS, effectivePrefs, existingRefNames, filterKey, graphFilterOf, graphPrefsFor, hiddenCount, pruneMissingRefs, refDisplayName,
+  refTipSha, showAllRefs, smartInactiveReason, updateGraphPrefs, withHidden, withSolo, type GraphRefPrefs,
 } from './graph/graphPrefs';
 import { GraphOptionsMenu, HiddenRefsMenu, type GraphOption } from './graph/GraphHeaderMenus';
 import { MenuHeader, MenuItem, MenuShell } from './graph/GraphMenu';
@@ -43,7 +44,7 @@ import { commitShasIn, SIGNATURE_SETTLE_MS } from './graph/signatureMarks';
 import { requestSignatures, signatureGeneration } from '../stores/signatures';
 import { SignatureMark } from './SignatureBadge';
 import {
-  clickSelect, compareTarget, EMPTY_SELECTION, extendSelection, multiSelected, newestFirst, oldestFirst, selection, setSelection,
+  clickSelect, compareTarget, consecutiveRange, EMPTY_SELECTION, extendSelection, multiSelected, newestFirst, oldestFirst, selection, setSelection, setSelectedRange,
   type Selection,
 } from './graph/selection';
 import { cherryPickMany, MultiCommitMenu, openCompare, revertMany } from './graph/MultiCommitMenu';
@@ -55,6 +56,7 @@ import { isContextMenuKey, menuPointFor } from '../utils/a11y';
 import { exactDate, formatDate } from '../utils/dateFormat';
 
 const MAX_GRAPH_LANES = 14;   // deeper lanes fold onto the last one; keeps the message column readable
+const MIN_GRAPH_COL_W = 56;
 const NO_ROWS = new Set<number>();
 /** Rows from the end at which lazy loading asks for the next page. */
 const LAZY_MARGIN = 150;
@@ -131,12 +133,35 @@ export function Graph(props: GraphProps) {
     }, () => {});
   }));
 
+  // Smart branch visibility: the refs of the current branch, its upstream and its targets,
+  // recomputed whenever the repository changes (a checkout moves the current branch).
+  const [smartRefs, setSmartRefs] = createSignal<string[] | null>(null);
+  const [smartLoaded, setSmartLoaded] = createSignal(false);
+  const [smartFailed, setSmartFailed] = createSignal(false);
+  let smartSeq = 0;
+  createEffect(on(() => props.repoId, () => { setSmartRefs(null); setSmartLoaded(false); setSmartFailed(false); }, { defer: true }));
+  createEffect(on([() => props.repoId, repoVersion, () => prefs().smart, () => effectiveSettings(props.repoId).conflict_targets.join(',')], ([id, , smart]) => {
+    const seq = ++smartSeq;
+    if (!id || !smart) { setSmartRefs(null); setSmartLoaded(false); setSmartFailed(false); return; }
+    // The previous refs belong to the previous repository state: the graph waits for the new set.
+    setSmartLoaded(false);
+    const current = () => seq === smartSeq && props.repoId === id && untrack(prefs).smart;
+    invoke<string[]>('cmd_smart_branch_refs', { repoId: id, targets: effectiveSettings(id).conflict_targets }).then(
+      list => { if (current()) { setSmartRefs(list); setSmartFailed(false); setSmartLoaded(true); } },
+      () => { if (current()) { setSmartRefs(null); setSmartFailed(true); setSmartLoaded(true); } },
+    );
+  }));
+  const filterPrefs = createMemo(() => effectivePrefs(prefs(), smartRefs()));
+  const smartNote = createMemo(() => smartInactiveReason(prefs(), smartRefs(), smartLoaded(), smartFailed()));
+
   // ── Data loading ────────────────────────────────────────────────────────────
-  const visibleFilter = createMemo(() => filterKey(prefs()));
-  createEffect(on([() => props.repoId, repoVersion, visibleFilter, () => prefs().hideStashes], ([id], prev) => {
+  const visibleFilter = createMemo(() => filterKey(filterPrefs()));
+  createEffect(on([() => props.repoId, repoVersion, visibleFilter, () => prefs().hideStashes, smartLoaded], ([id], prev) => {
     if (!id) { data.clear(); return; }
+    // The first load waits for the smart set so the graph does not flash every branch.
+    if (untrack(prefs).smart && !untrack(smartLoaded)) return;
     const switching = untrack(loadedId) !== id || prev?.[0] !== id;
-    const p = untrack(prefs);
+    const p = untrack(filterPrefs);
     const count = switching
       ? appSettings().graph_initial_commits
       : reloadCount(appSettings().graph_initial_commits, untrack(data.loaded), untrack(data.showAll));
@@ -207,7 +232,7 @@ export function Graph(props: GraphProps) {
     // Hits of the previous query must not be merged with the new one during the debounce.
     search.reset();
     if (!id || !untrack(searchActive)) { search.run(id ?? '', null, '', []); return; }
-    const filter = graphFilterOf(untrack(prefs));
+    const filter = graphFilterOf(untrack(filterPrefs));
     // Debounced: each keystroke would restart the scan.
     searchTimer = setTimeout(() => { void search.run(id, filter, text, authors); }, 250);
   }));
@@ -254,6 +279,12 @@ export function Graph(props: GraphProps) {
     const order = selectable();
     return { shas, compare: compareTarget(shas, order), oldestFirst: oldestFirst(shas, order), newestFirst: newestFirst(shas, order) };
   });
+  createEffect(() => {
+    const shas = multiSelected();
+    const parents = new Map(rows().map(r => [r.sha, r.parents] as const));
+    setSelectedRange(shas.length > 1 ? consecutiveRange(shas, selectable(), sha => parents.get(sha)) : null);
+  });
+  onCleanup(() => setSelectedRange(null));
   const commitName = (sha: string) => {
     const subject = rows()[indexBySha().get(sha) ?? -1]?.commit.message_short;
     return subject ? `${sha.slice(0, 7)} ${subject}` : sha.slice(0, 7);
@@ -286,6 +317,7 @@ export function Graph(props: GraphProps) {
   });
 
   // null while the history is not there yet: "0 commits" would be wrong.
+  trackUnreadableRepo(() => props.repoId, data.initialFailed);
   createEffect(() => setCommitCount(!rows().length && (loading() || loadErr()) ? null : rows().reduce((n, r) => n + (r.kind === 'commit' ? 1 : 0), 0)));
   createEffect(() => {
     const m = merged();
@@ -302,7 +334,8 @@ export function Graph(props: GraphProps) {
   const laneCount = () => Math.max(1, layout().laneCount);
   const graphW = () => {
     const g = geo();
-    return g.pad * 2 + Math.min(laneCount(), MAX_GRAPH_LANES) * g.laneW;
+    // Never narrower than the column header's label, also while no lanes are drawn (loading, error).
+    return Math.max(MIN_GRAPH_COL_W, g.pad * 2 + Math.min(laneCount(), MAX_GRAPH_LANES) * g.laneW);
   };
 
   // ── Columns ─────────────────────────────────────────────────────────────────
@@ -388,7 +421,7 @@ export function Graph(props: GraphProps) {
     const repoId = props.repoId;
     if (!repoId) return -1;
     try {
-      const hit = await invoke<{ sha: string; index: number } | null>('cmd_graph_locate', { repoId, filter: graphFilterOf(prefs()), rev });
+      const hit = await invoke<{ sha: string; index: number } | null>('cmd_graph_locate', { repoId, filter: graphFilterOf(filterPrefs()), rev });
       if (!hit || props.repoId !== repoId) return -1;
       await data.ensureLoaded(hit.index);
       return props.repoId === repoId ? indexBySha().get(hit.sha) ?? -1 : -1;
@@ -567,27 +600,16 @@ export function Graph(props: GraphProps) {
     await runRepoAction(id, () => invoke('cmd_cherry_pick', { repoId: id, commitSha: sha }), `Cherry-picked ${sha.slice(0, 7)}`, 'Cherry-pick failed');
   }
 
-  async function quickCreateBranch(sha: string) {
-    const id = props.repoId;
-    if (!id) return;
-    const name = await promptText({
-      title: 'Create branch', message: `New branch at ${sha.slice(0, 7)}`, label: 'Branch name',
-      placeholder: 'feature/my-branch', confirmLabel: 'Create branch',
-      validate: v => /\s/.test(v) ? 'Branch names cannot contain spaces' : null,
-    });
-    if (!name) return;
-    await runRepoAction(id, () => invoke('cmd_create_branch', { repoId: id, name, fromSha: sha }), `Branch "${name}" created`, 'Create branch failed');
+  function quickCreateBranch(sha: string) {
+    openModal('new-branch', { sha });
   }
 
   const wipSummary = () => {
     const repo = openRepos().find(r => r.id === props.repoId);
     if (!repo) return '';
-    const parts: string[] = [];
-    if (repo.staged_count) parts.push(`${repo.staged_count} staged`);
-    if (repo.unstaged_count) parts.push(`${repo.unstaged_count} changed`);
-    if (repo.untracked_count) parts.push(`${repo.untracked_count} untracked`);
-    if (repo.conflicted_count) parts.push(`${repo.conflicted_count} conflicted`);
-    return parts.join(' · ');
+    return changeSummary({
+      staged: repo.staged_count, unstaged: repo.unstaged_count, untracked: repo.untracked_count, conflicted: repo.conflicted_count,
+    });
   };
 
   const pointBelow = (e: MouseEvent): PointMenu => {
@@ -596,6 +618,8 @@ export function Graph(props: GraphProps) {
   };
 
   const graphOptions = (): GraphOption[][] => {
+    // Read now: the menu clears its position before an item runs.
+    const at = optionsMenu();
     const p = prefs();
     const pinned = p.pinned;
     const tagsHidden = p.hidden.includes(ALL_TAGS);
@@ -603,7 +627,8 @@ export function Graph(props: GraphProps) {
       [
         { label: 'Show all commits', hint: data.hasMore() ? `${data.total().toLocaleString('en')} in total` : 'All loaded',
           disabled: !data.hasMore() || data.loadingMore(), run: () => void data.loadAll() },
-        { label: `Load ${PAGE_SIZE.toLocaleString('en')} more commits`, disabled: !data.hasMore() || data.loadingMore(), run: () => void data.loadMore(PAGE_SIZE) },
+        { label: `Load ${PAGE_SIZE.toLocaleString('en')} more commits`, hint: data.hasMore() ? (data.loadingMore() ? 'Loading…' : undefined) : 'All loaded',
+          disabled: !data.hasMore() || data.loadingMore(), run: () => void data.loadMore(PAGE_SIZE) },
       ],
       [
         { label: 'Jump to HEAD', run: jumpHead },
@@ -613,12 +638,16 @@ export function Graph(props: GraphProps) {
         ] : []),
       ],
       [
-        { label: 'Columns…', run: () => { const m = optionsMenu(); setColumnsMenu(m ?? { x: 200, y: 120 }); } },
+        { label: 'Columns…', run: () => setColumnsMenu(at ?? { x: 200, y: 120 }) },
       ],
       [
-        { label: tagsHidden ? 'Show tags' : 'Hide all tags', run: () => setPrefs(x => withHidden(x, ALL_TAGS, !tagsHidden)) },
-        { label: p.hideStashes ? 'Show stashes' : 'Hide stashes', run: () => setPrefs(x => ({ ...x, hideStashes: !x.hideStashes })) },
-        { label: 'Show all refs', disabled: hiddenCount(p) === 0, run: () => setPrefs(showAllRefs) },
+        { label: 'Hide all tags', checked: tagsHidden, run: () => setPrefs(x => withHidden(x, ALL_TAGS, !tagsHidden)) },
+        { label: 'Hide stashes', checked: p.hideStashes, run: () => setPrefs(x => ({ ...x, hideStashes: !x.hideStashes })) },
+        { label: 'Show all refs', hint: hiddenCount(p) === 0 && !p.smart ? 'Nothing hidden' : undefined, disabled: hiddenCount(p) === 0 && !p.smart, run: () => setPrefs(showAllRefs) },
+      ],
+      [
+        { label: 'Smart view', checked: p.smart, title: 'Show only the current, upstream and target branches',
+          run: () => setPrefs(x => ({ ...x, smart: !x.smart })) },
       ],
     ];
   };
@@ -637,6 +666,13 @@ export function Graph(props: GraphProps) {
             <Show when={hiddenCount(prefs()) > 0}>
               <button class="gr-h-btn" title="Hidden refs" aria-label={`${hiddenCount(prefs())} hidden ref${hiddenCount(prefs()) === 1 ? '' : 's'}`} onClick={(e) => setHiddenMenu(pointBelow(e))}>
                 {Icon.eyeOff(12)}<span>{hiddenCount(prefs())}</span>
+              </button>
+            </Show>
+            <Show when={prefs().smart}>
+              <button class="gr-h-btn gr-smart-chip" classList={{ pending: !!smartNote() }} aria-label="Smart branch visibility is on: show all branches"
+                title={smartNote() ?? 'Smart branch visibility: only the current branch, its upstream and its target branches are shown. Click to show all branches.'}
+                onClick={() => setPrefs(x => ({ ...x, smart: false }))}>
+                {Icon.eyeOff(12)}<span>Smart view</span><span aria-hidden="true">×</span>
               </button>
             </Show>
             <Show when={prefs().pinned}>
@@ -663,7 +699,14 @@ export function Graph(props: GraphProps) {
         <Show when={loadErr() && !rows().length}>
           <div class="gr-empty">
             <div class="gr-empty-title">Could not load history</div>
-            <div class="gr-empty-sub gr-empty-error" role="alert">{(loadErr() ?? '').replace(/^could not load history:?\s*/i, '')}</div>
+            <div class="gr-empty-sub">
+              Gitsu could not read <strong>{openRepos().find(r => r.id === props.repoId)?.name ?? 'this repository'}</strong>
+              <Show when={repoPath()}> (<span class="gr-empty-path">{repoPath()}</span>)</Show>. Check that you have read access to its .git folder, then retry.
+            </div>
+            <details class="gr-empty-details">
+              <summary>Technical details</summary>
+              <div class="gr-empty-sub gr-empty-error" role="alert">{(loadErr() ?? '').replace(/^could not load history:?\s*/i, '')}</div>
+            </details>
             <button class="btn-secondary" onClick={() => notifyRepoChanged()}>Retry</button>
           </div>
         </Show>
@@ -786,7 +829,7 @@ export function Graph(props: GraphProps) {
                           <div class="gr-msg">
                             <Show when={kind() === 'wip'}>
                               <span class="gr-wip-label">WIP</span>
-                              <span class="gr-subject gr-subject-muted">{wipSummary() || 'Uncommitted changes'}</span>
+                              <span class="gr-subject gr-subject-muted" title={wipSummary() || undefined}>{wipSummary() || 'Uncommitted changes'}</span>
                             </Show>
                             <Show when={kind() === 'stash'}>
                               <span class="gr-subject gr-subject-stash">{row()?.commit.message_short}</span>
@@ -795,7 +838,7 @@ export function Graph(props: GraphProps) {
                               {(w) => (
                                 <>
                                   <span class="gr-wip-label" title={w().path}>WIP · {worktreeLabel(w())}</span>
-                                  <span class="gr-subject gr-subject-muted">{worktreeSummary(w())}</span>
+                                  <span class="gr-subject gr-subject-muted" title={worktreeSummary(w())}>{worktreeSummary(w())}</span>
                                 </>
                               )}
                             </Show>
@@ -929,6 +972,7 @@ export function Graph(props: GraphProps) {
             oldestFirst={m.oldestFirst}
             newestFirst={m.newestFirst}
             rewrite={(kind) => rewriteCan(kind, m.oldestFirst)}
+            commitName={commitName}
             onRewrite={(kind) => startRewrite(kind, m.oldestFirst)}
             onPickInteractive={() => pickInteractive(m.oldestFirst)}
             x={multiMenu()!.x}

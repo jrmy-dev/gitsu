@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { suggestRemoteName, urlProtocol, validateRemoteName, validateRemoteUrl } from '../utils/remotes';
+import { linkUnavailableReason, suggestRemoteName, urlProtocol, validateRemoteName, validateRemoteUrl } from '../utils/remotes';
 
 describe('remote validation', () => {
   it('accepts usual names and refuses invalid or taken ones', () => {
@@ -36,5 +36,27 @@ describe('summarizeOutcomes', () => {
     expect(s.ok).toBe(false);
     expect(s.title).toBe('1 of 2 remotes failed');
     expect(s.detail).toBe('Pushed to origin\nfork: rejected');
+  });
+});
+
+describe('linkUnavailableReason', () => {
+  const origin = { name: 'origin', url: 'x', push_url: null, hosted: false };
+  it('reads as a plain sentence when no remote is hosted', () => {
+    expect(linkUnavailableReason([origin], null)).toBe('No GitHub, GitLab or Bitbucket remote (other servers: Settings › Accounts)');
+  });
+  it('names the remote that cannot be linked', () => {
+    expect(linkUnavailableReason([origin], 'origin')).toBe('origin is not on GitHub, GitLab or Bitbucket (other servers: Settings › Accounts)');
+  });
+  it('stays available when any remote is hosted', () => {
+    expect(linkUnavailableReason([origin, { ...origin, name: 'fork', hosted: true }], null)).toBeNull();
+  });
+});
+
+describe('shortLinkReason', () => {
+  it('shortens the hosted-remote sentence for the menu hint and leaves other reasons alone', async () => {
+    const { shortLinkReason } = await import('../utils/remotes');
+    expect(shortLinkReason('No GitHub, GitLab or Bitbucket remote (other servers: Settings › Accounts)')).toBe('No hosted remote');
+    expect(shortLinkReason('No remote')).toBe('No remote');
+    expect(shortLinkReason(undefined)).toBeUndefined();
   });
 });

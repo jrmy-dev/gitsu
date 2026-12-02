@@ -19,16 +19,6 @@ function newProfile(): GitProfile {
   };
 }
 
-const inp = {
-  background: 'var(--bg-2)',
-  border: '1px solid var(--border-strong)',
-  'border-radius': '4px',
-  padding: '5px 8px',
-  color: 'var(--fg)',
-  'font-size': '12px',
-  width: '100%',
-} as const;
-
 export function GitProfileManager(props: Props) {
   const [editing, setEditing] = createSignal<GitProfile | null>(null);
   const [applying, setApplying] = createSignal<string | null>(null);
@@ -60,7 +50,7 @@ export function GitProfileManager(props: Props) {
   };
 
   const remove = async (p: GitProfile) => {
-    const ok = await confirm({ title: 'Delete profile', message: `Delete the Git profile “${p.name} <${p.email}>”?`, confirmLabel: 'Delete', dangerConfirm: true });
+    const ok = await confirm({ title: `Delete Git profile “${p.name}”?`, message: `${p.name} <${p.email}> is removed from your profiles. Repositories already set to it keep their Git config. This cannot be undone.`, confirmLabel: 'Delete profile', dangerConfirm: true });
     if (!ok) return;
     try {
       await invoke('cmd_delete_profile', { id: p.id });
@@ -86,24 +76,29 @@ export function GitProfileManager(props: Props) {
   return (
     <div style={{ display: 'flex', 'flex-direction': 'column', gap: '10px', padding: '12px' }}>
       <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between' }}>
-        <span style={{ 'font-size': '12px', 'font-weight': 600, color: 'var(--fg-2)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em' }}>Git profiles</span>
-        <button class="btn-primary provider-btn" onClick={() => setEditing(newProfile())}>+ New</button>
+        <h3 class="settings-section-title">Git profiles</h3>
+        <button class="btn-secondary provider-btn" onClick={() => setEditing(newProfile())}>New profile</button>
       </div>
 
       <Show when={editing()}>
         {(p) => (
           <div style={{ border: '1px solid var(--accent)', 'border-radius': '6px', padding: '10px', display: 'flex', 'flex-direction': 'column', gap: '8px', background: 'var(--bg-2)' }}>
+            <label class="form-label" for="profile-name">Name (user.name)</label>
             <input
-              placeholder="Git user.name"
+              id="profile-name"
+              class="form-input"
+              placeholder="Your Name"
               value={p().name}
               onInput={(e) => setEditing({ ...p(), name: e.currentTarget.value })}
-              style={inp}
             />
+            <label class="form-label" for="profile-email">Email (user.email)</label>
             <input
-              placeholder="Git user.email"
+              id="profile-email"
+              class="form-input"
+              type="email"
+              placeholder="you@example.com"
               value={p().email}
               onInput={(e) => setEditing({ ...p(), email: e.currentTarget.value })}
-              style={inp}
             />
             <label style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'font-size': '12px', color: 'var(--fg-3)', cursor: 'pointer' }}>
               <input
@@ -114,15 +109,16 @@ export function GitProfileManager(props: Props) {
               Sign commits with GPG
             </label>
             <Show when={p().sign_with_gpg}>
+              <label class="form-label" for="profile-gpg">GPG key ID</label>
               <input
-                placeholder="GPG key ID"
+                id="profile-gpg"
+                class="form-input mono"
                 value={p().gpg_key_id ?? ''}
                 onInput={(e) => setEditing({ ...p(), gpg_key_id: e.currentTarget.value || null })}
-                style={inp}
               />
             </Show>
             <Show when={error()}>
-              {(err) => <p style={{ 'font-size': '11px', color: 'var(--rem)', margin: 0 }}>{err()}</p>}
+              {(err) => <p class="form-error" role="alert">{err()}</p>}
             </Show>
             <div style={{ display: 'flex', gap: '6px' }}>
               <button class="btn-primary provider-btn" onClick={save} style={{ flex: 1 }}>Save</button>
@@ -144,7 +140,7 @@ export function GitProfileManager(props: Props) {
             </div>
             <div style={{ display: 'flex', gap: '4px', 'flex-shrink': 0 }}>
               <button
-                class="btn-primary provider-btn"
+                class="btn-secondary provider-btn"
                 onClick={() => apply(p)}
                 disabled={!props.repoId || applying() === p.id}
                 title={props.repoId ? 'Write user.name / user.email to the active repository config' : 'Open a repository to apply a profile'}
@@ -152,7 +148,7 @@ export function GitProfileManager(props: Props) {
                 {applying() === p.id ? '…' : 'Apply'}
               </button>
               <button class="btn-secondary provider-btn" onClick={() => setEditing(p)}>Edit</button>
-              <button class="btn-secondary provider-btn" style={{ color: 'var(--rem)' }} onClick={() => remove(p)}>Delete</button>
+              <button class="btn-secondary provider-btn danger" onClick={() => remove(p)}>Delete</button>
             </div>
           </div>
         )}

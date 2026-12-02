@@ -81,8 +81,13 @@
 .wt-conflicts .staging-section-header { column-gap: 8px; }
 
 /* The unstaged list takes what it needs; the composer absorbs the remaining height. */
-.staging-changes { flex: 0 1 auto; min-height: 112px; }
-.composer { container: composer / inline-size; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.staging-changes { flex: 0 1 auto; min-height: 64px; }
+/* The file lists give way (and scroll) before the composer: its subject field must stay visible when the panel is short, e.g. with the Activity panel open. */
+.staging-section.wt-staged { min-height: 44px; overflow: hidden; }
+/* Below the sum of the minimum heights the panel scrolls instead of clipping the commit buttons. */
+.staging-panel { overflow-y: auto; }
+.staging-section.wt-staged .staging-body, .staging-changes .staging-body { min-height: 0; }
+.composer { container: composer / inline-size; flex: 1 1 auto; min-height: 168px; overflow-y: auto; }
 .composer-body { flex: 1 1 auto; min-height: 48px; }
 .composer-ai-row { flex-wrap: wrap; row-gap: 4px; }
 .composer-ai-btn, .composer-stop-btn, .composer-regen-btn, .composer-push-toggle { white-space: nowrap; flex-shrink: 0; }
@@ -96,6 +101,8 @@
 .dv-toolbar > .dv-file-path { flex: 1 1 160px; min-width: 0; }
 .diff-toolbar-right { flex-wrap: nowrap; flex: 0 1 auto; max-width: 100%; overflow-x: auto; scrollbar-width: none; margin-left: auto; }
 .diff-toolbar-right::-webkit-scrollbar { display: none; }
+/* Pushing the first child (not justify-content) keeps the overflowing left end reachable instead of clipped. */
+.diff-toolbar-right > :first-child { margin-left: auto; }
 .diff-toolbar-right > *, .diff-toolbar-right .diff-seg { flex-shrink: 0; white-space: nowrap; }
 .diff-seg { flex-shrink: 0; }
 .diff-seg-btn, .diff-tool-btn { white-space: nowrap; }
@@ -131,7 +138,10 @@
 .dv-toolbar.has-overflow .tb-overflow { display: inline-flex; align-items: center; justify-content: center; }
 @container dv (max-width: 760px) {
   .dv-head .dv-meta { row-gap: 2px; }
-  .fv-blame-row { grid-template-columns: 150px 46px 1fr; }
+  .dv-parents-label { display: none; }
+  .dv-lines.with-blame .dv-row { grid-template-columns: 92px 46px 46px 18px 1fr; }
+  .fv-blame-run { grid-template-columns: 150px 1fr; }
+  .fv-blame-row { grid-template-columns: 46px 1fr; }
   .fv-history { grid-template-columns: minmax(170px, 34%) 1fr; }
 }
 
@@ -143,6 +153,12 @@
   direction: rtl; text-align: left; font-size: 0.92em;
 }
 .dv-folder .dv-file-name > .wt-dir { direction: ltr; margin-left: 0; }
+/* In a narrow list a directory cut to a few characters says nothing: show the name only (the row's title has the path). */
+.dv-files { container: dvfiles / inline-size; }
+@container dvfiles (max-width: 280px) {
+  .dv-file-name > .wt-dir { display: none; }
+  .dv-folder .dv-file-name > .wt-dir { display: inline; }
+}
 
 /* File view header: tabs never wrap into extra rows. */
 .fv-tabs { flex-wrap: nowrap; overflow: hidden; }
@@ -192,8 +208,11 @@
 .sb-row-name, .branch-row-name { min-width: 32px; }
 .sb-row-meta { max-width: 50%; overflow: hidden; }
 .sidebar-lfs-row { flex-wrap: wrap; row-gap: 4px; }
-.sidebar-lfs-actions { flex-wrap: wrap; }
-.sidebar-lfs-btn { white-space: nowrap; }
+.sidebar-lfs-actions { flex-wrap: wrap; gap: 3px; padding-left: 12px; padding-right: 8px; }
+.sidebar-lfs-btn { white-space: nowrap; padding-inline: 6px; }
+/* A worktree row keeps its name readable: the lock marker and the SHA are clipped first (the tooltip has it all). */
+.sidebar-worktree-row .sb-row-name { flex: 1 0 auto; max-width: 62%; overflow: hidden; text-overflow: ellipsis; }
+.sidebar-worktree-row .sb-row-meta { max-width: 38%; min-width: 0; white-space: nowrap; text-overflow: clip; }
 
 /* ── Status bar ───────────────────────────────────────────────────────────── */
 .statusbar { gap: 10px; min-width: 0; overflow: hidden; white-space: nowrap; }
@@ -207,3 +226,65 @@
 @media (max-width: 1100px) {
   .statusbar .sb-sync, .statusbar .sb-muted[title="Last fetch from remote"], .statusbar .sb-muted[title="Last fetch from remote"] + .sb-sep { display: none; }
 }
+
+/* ── Conflict resolver at small heights: the Output pane and its save button never leave the view ── */
+.conflict-hunk-label { min-width: 0; flex: 1 1 80px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conflict-hunks:has(.mt-root) { overflow: hidden; }
+.conflict-hunk-card:has(.mt-root) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.conflict-hunk-card:has(.mt-root) > .mt-root { flex: 1 1 0; min-height: 0; }
+.conflict-hunk-card > .conflict-hunk-header, .conflict-hunk-card > .ai-conflict { flex-shrink: 0; }
+.conflict-hunk-card .ai-conflict { max-height: max(96px, 16vh); overflow-y: auto; scrollbar-width: thin; }
+.conflict-hunk-card .ai-conflict-bar { min-width: 0; }
+.conflict-hunk-card .ai-conflict-bar .btn-secondary { white-space: nowrap; flex-shrink: 0; }
+.conflict-hunk-card .ai-conflict-hint { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-height: 760px) {
+  .conflict-hunks { padding: 8px; gap: 8px; }
+  .conflict-hunk-header { padding: 6px 10px; }
+  .mt-panes { flex-basis: 30%; min-height: 56px; }
+  .mt-output { flex-basis: 70%; min-height: 130px; }
+}
+
+/* ── Staging headers and composer at the minimum window size ───────────────── */
+.staging-section-header { flex-wrap: nowrap; gap: 4px 6px; padding-inline: 12px; }
+.staging-label { flex: 1 0 auto; }
+/* In a narrow panel the action labels shorten so the section title is never the part that gives way. */
+.staging-section-header { container: staging-sec / inline-size; }
+.staging-action-btn .lbl-short { display: none; }
+@container staging-sec (max-width: 310px) {
+  .staging-action-btn .lbl-full { display: none; }
+  .staging-action-btn .lbl-short { display: inline; }
+}
+.wt-conflicts .staging-section-header { flex-wrap: wrap; }
+.composer { overflow-x: hidden; }
+.composer-prefix .composer-scope-input { min-width: 56px; }
+@container composer (max-width: 330px) {
+  .composer-breaking-note { display: none; }
+}
+.composer-subject-row.is-generating { border-color: var(--accent); }
+@media (max-height: 760px) {
+  .staging-changes { min-height: 44px; }
+  .composer-provider-chip { display: none; }
+  .composer-ai-row { padding-block: 4px; }
+  .composer-subject-row { padding-block: 4px; }
+}
+
+/* Even with every optional tier hidden the controls (line staging, view mode) wrap instead of clipping. */
+.dv-toolbar[data-hide="7"] .diff-toolbar-right { flex-wrap: wrap; overflow: visible; justify-content: flex-end; row-gap: 4px; }
+
+/* Conflict bulk actions read as buttons, with a gap before the primary "Resolve…". */
+.wt-conflicts .staging-section-header { row-gap: 6px; }
+.wt-conflicts .staging-action-btn:not(.accent) {
+  padding: 1px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-3); color: var(--fg-2);
+}
+.wt-conflicts .staging-action-btn:not(.accent):hover:not(:disabled) { color: var(--fg); border-color: var(--border-strong); }
+.wt-conflicts .staging-action-btn.accent { margin-left: auto; }
+.staging-empty-hint .staging-action-btn { font-style: normal; }
+.sidebar-section.maximized > .sidebar-section-header .sidebar-section-label { color: var(--accent-2); }
+.sidebar-section.maximized > .sidebar-section-header { box-shadow: inset 2px 0 0 var(--accent); background: var(--bg-3); }
+.sidebar-restore-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--radius-sm);
+  background: none; color: var(--accent-2); cursor: pointer;
+}
+.sidebar-restore-btn:hover { background: var(--bg-2); color: var(--fg); }
+.sidebar-restore-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }

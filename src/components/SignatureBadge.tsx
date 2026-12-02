@@ -11,8 +11,9 @@ const signatureIcon = (tone: string) => (tone === 'good' ? '✓' : tone === 'bad
  * Signature status of a commit: a small pill with the details on hover, and a panel on click.
  * `compact` shows only the icon. Unsigned commits show nothing unless `showUnsigned`.
  */
-export function SignatureBadge(props: { repoId: string; sha: string; compact?: boolean; showUnsigned?: boolean }): JSX.Element {
+export function SignatureBadge(props: { repoId: string; sha: string; compact?: boolean; showUnsigned?: boolean; /** Unsigned reads as plain text, not as a pill. */ plainUnsigned?: boolean }): JSX.Element {
   const [open, setOpen] = createSignal(false);
+  const [raw, setRaw] = createSignal(false);
   let wrap: HTMLSpanElement | undefined;
   createEffect(() => {
     if (!open()) return;
@@ -32,6 +33,7 @@ export function SignatureBadge(props: { repoId: string; sha: string; compact?: b
   return (
     <Show when={visible() && info()}>
       {(i) => (
+        <Show when={!(props.plainUnsigned && i().status === 'not_signed')} fallback={<span class="sig-plain">{SIGNATURE_LABELS.not_signed}</span>}>
         <span class="sig-wrap" ref={wrap}>
           <button
             type="button"
@@ -48,10 +50,16 @@ export function SignatureBadge(props: { repoId: string; sha: string; compact?: b
           </button>
           <Show when={open()}>
             <div class="sig-panel" role="dialog" aria-label="Signature details" ref={(el) => { const r = wrap!.getBoundingClientRect(); queueMicrotask(() => fitMenu(el, r.left, r.bottom + 4)); }} onClick={(e) => e.stopPropagation()}>
-              <For each={signatureDetails(i())}>{(line, n) => <div class={n() === 0 ? 'sig-panel-title' : 'sig-panel-line'}>{line}</div>}</For>
+              <For each={signatureDetails(i(), raw())}>{(line, n) => <div class={n() === 0 ? 'sig-panel-title' : 'sig-panel-line'}>{line}</div>}</For>
+              <Show when={i().status === 'verified' && i().detail}>
+                <button type="button" class="sig-raw-toggle" aria-pressed={raw()} onClick={() => setRaw(v => !v)}>
+                  {raw() ? 'Hide raw output' : 'Show raw output'}
+                </button>
+              </Show>
             </div>
           </Show>
         </span>
+        </Show>
       )}
     </Show>
   );

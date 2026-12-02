@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, For, onMount, Show } from 'solid-js';
+import { createEffect, createMemo, createResource, createSignal, For, onMount, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { open as dialogOpen } from '@tauri-apps/plugin-dialog';
@@ -21,12 +21,22 @@ import {
   IDLE_BULK, bulkCounts, bulkReducer, filterLibrary, nextBulkItem, sortLibrary, withoutHidden,
   type BulkAction, type BulkOp, type LibraryRepo, type SortKey,
 } from '../utils/repoManagement';
-import { WorkspaceEditor, workspaceIcon } from './modals/WorkspaceEditor';
+import { WorkspaceEditor, workspaceIcon, type WorkspaceDraft } from './modals/WorkspaceEditor';
+import { Markdown } from './Markdown';
+import {
+  COLUMN_IDS, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, parseColumnWidths, resizeColumn, statusBlockWidth, workspaceColorOf, type ColumnId, type ColumnWidths,
+} from '../utils/columnWidths';
 import { workspaceColumns } from './workspaceColumns';
 import { Icon } from '../icons';
 import '../styles/lifecycle.css';
 
 type SectionKind = 'favorites' | 'open' | 'recent' | 'project' | 'workspace';
+
+const COLUMNS_KEY = 'gitsu_repo_columns';
+const COLUMN_LABEL: Record<ColumnId, string> = { branch: 'Branch', changes: 'Changes', sync: 'Ahead / behind', fetch: 'Last fetch' };
+
+interface Readme { file_name: string; content: string; truncated: boolean; markdown: boolean }
+interface CodeWorkspaceFile { name: string; repos: { name: string; path: string }[]; skipped: string[] }
 
 const OP_LABEL: Record<BulkOp, string> = { fetch: 'Fetch', pull: 'Pull (fast-forward)', open: 'Open' };
 
@@ -43,7 +53,52 @@ export function RepoManagement(): JSX.Element {
   const dispatch = (a: BulkAction) => setBulk(s => bulkReducer(s, a));
   const [rowBusy, setRowBusy] = createSignal<Record<string, string>>({});
   const [selectedWs, setSelectedWs] = createSignal<string | null>(null);
-  const [editing, setEditing] = createSignal<{ ws: Workspace | null } | null>(null);
+  const [editing, setEditing] = createSignal<{ ws: Workspace | null; draft?: WorkspaceDraft } | null>(null);
+  const [readmeFor, setReadmeFor] = createSignal<LibraryRepo | null>(null);
+  const [widths, setWidths] = createSignal<ColumnWidths>((() => {
+    try { return parseColumnWidths(JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? 'null')); } catch { return parseColumnWidths(null); }
+  })());
+  // A result belongs to the repository it was asked for: createResource drops the older ones.
+  const [readme] = createResource(() => readmeFor()?.path, (path) => invoke<Readme | null>('cmd_read_readme', { path }));
+  const wsColor = (path: string) => workspaceColorOf(workspaces(), path, pathKey);
+
+  function setWidth(id: ColumnId, width: number) {
+    const next = resizeColumn(widths(), id, width);
+    setWidths(next);
+    try { localStorage.setItem(COLUMNS_KEY, JSON.stringify(next)); } catch {}
+  }
+
+  function startResize(id: ColumnId, e: PointerEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const start = widths()[id];
+    const move = (ev: PointerEvent) => setWidth(id, start + ev.clientX - startX);
+    const stop = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', stop); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop);
+  }
+
+  function resizeKey(id: ColumnId, e: KeyboardEvent) {
+    const step = e.shiftKey ? 24 : 8;
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setWidth(id, widths()[id] - step); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); setWidth(id, widths()[id] + step); }
+  }
+
+  async function importCodeWorkspace() {
+    try {
+      const file = await dialogOpen({ multiple: false, title: 'Import a VS Code workspace', filters: [{ name: 'VS Code workspace', extensions: ['code-workspace'] }] });
+      if (typeof file !== 'string') return;
+      const parsed = await invoke<CodeWorkspaceFile>('cmd_parse_code_workspace', { file });
+      if (!parsed.repos.length) {
+        showToast(`No Git repository in ${parsed.name}`, 'warn', parsed.skipped.length ? `${parsed.skipped.length} folder(s) are missing or not repositories.` : undefined);
+        return;
+      }
+      if (parsed.skipped.length) showToast(`${parsed.skipped.length} folder(s) skipped`, 'warn', parsed.skipped.slice(0, 3).join('\n'));
+      setEditing({ ws: null, draft: { name: parsed.name, repos: parsed.repos } });
+    } catch (e) {
+      toastError(e, 'Could not import the workspace file');
+    }
+  }
   const [hidden, setHidden] = createSignal<ReadonlySet<string>>(new Set());
   const [showHidden, setShowHidden] = createSignal(false);
 
@@ -190,8 +245,9 @@ export function RepoManagement(): JSX.Element {
   async function deleteWorkspace(ws: Workspace) {
     const ok = await confirm({
       title: `Delete workspace ${ws.name}?`,
-      message: 'The workspace is removed from Gitsu. Its repositories and files are not touched.',
+      message: 'The workspace is removed from Gitsu. Its repositories and files are not touched. This cannot be undone.',
       confirmLabel: 'Delete workspace',
+      dangerConfirm: true,
     });
     if (!ok) return;
     try {
@@ -212,12 +268,16 @@ export function RepoManagement(): JSX.Element {
     const isOpen = () => !!openTabFor(rp.repo.path);
     const gone = () => s()?.available === false;
     return (
-      <div class="rm-row" role="listitem">
+      <div class="rm-row" role="listitem" classList={{ selected: readmeFor()?.path === rp.repo.path }}>
         <button class="rm-fav" aria-pressed={isFavorite(rp.repo.path)} title={isFavorite(rp.repo.path) ? 'Remove from favorites' : 'Add to favorites'} onClick={() => toggleFavorite(rp.repo)}>
           {isFavorite(rp.repo.path) ? '★' : '☆'}
         </button>
         <button class="rm-main" onClick={() => openOne(rp.repo.path).catch(e => toastError(e, `Could not open ${rp.repo.name}`))} title={`Open ${rp.repo.path}`}>
-          <span class="rm-name">{rp.repo.name}<Show when={isOpen() && rp.kind !== 'open'}><span class="rm-open-pill">open</span></Show></span>
+          <span class="rm-name">
+            <Show when={wsColor(rp.repo.path)}>
+              {(c) => <span class="rm-ws-dot" style={{ background: c().color }} title={`Workspace ${c().name}`} role="img" aria-label={`Workspace ${c().name}`} />}
+            </Show>
+            {rp.repo.name}<Show when={isOpen() && rp.kind !== 'open'}><span class="rm-open-pill">open</span></Show></span>
           <span class="rm-path">{middleTruncatePath(rp.repo.path, 70)}</span>
         </button>
         <span class="rm-status">
@@ -241,6 +301,13 @@ export function RepoManagement(): JSX.Element {
         <span class="rm-actions">
           <button class="btn-secondary rm-btn" disabled={!!busyOp() || bulk().running || gone()} title={gone() ? MISSING_FOLDER : undefined} onClick={() => void syncOne(rp.repo, 'fetch')}>{busyOp() === 'fetch' ? 'Fetching…' : 'Fetch'}</button>
           <button class="btn-secondary rm-btn" disabled={!!busyOp() || bulk().running || gone()} title={gone() ? MISSING_FOLDER : 'Fast-forward only'} onClick={() => void syncOne(rp.repo, 'pull')}>{busyOp() === 'pull' ? 'Pulling…' : 'Pull'}</button>
+          <button
+            class="btn-secondary rm-btn"
+            aria-pressed={readmeFor()?.path === rp.repo.path}
+            disabled={gone()}
+            title={gone() ? MISSING_FOLDER : 'Preview the README of this repository'}
+            onClick={() => setReadmeFor(readmeFor()?.path === rp.repo.path ? null : rp.repo)}
+          >README</button>
           <Show when={gone()} fallback={
             <button class="btn-secondary rm-btn" title="Show in the file manager" onClick={() => invoke('cmd_reveal_path', { path: rp.repo.path }).catch(e => toastError(e, 'Could not open the folder'))}>Reveal</button>
           }>
@@ -281,7 +348,10 @@ export function RepoManagement(): JSX.Element {
   const wsRepos = (ws: Workspace): LibraryRepo[] => ws.repos.map(r => ({ path: r.path, name: r.name }));
 
   return (
-    <div class="rm-view">
+    <div class="rm-view" style={{
+      '--rm-w-branch': `${widths().branch}px`, '--rm-w-changes': `${widths().changes}px`,
+      '--rm-w-sync': `${widths().sync}px`, '--rm-w-fetch': `${widths().fetch}px`, '--rm-w-status': `${statusBlockWidth(widths())}px`,
+    }}>
       <header class="rm-head">
         <h1 class="rm-title">Repositories</h1>
         <input class="form-input rm-search" placeholder="Search repositories" value={query()} onInput={e => setQuery(e.currentTarget.value)} aria-label="Search repositories" />
@@ -329,13 +399,28 @@ export function RepoManagement(): JSX.Element {
         }}
       </Show>
 
-      <div class="rm-colhead" aria-hidden="true">
+      <div class="rm-colhead">
         <span class="rm-colhead-main">Repository</span>
         <span class="rm-status">
-          <span class="rm-branch" title="Current branch">Branch</span>
-          <span class="rm-col-changes" title="● Uncommitted changes in the working tree">Changes</span>
-          <span class="rm-col-sync" title="↑ commits to push, ↓ commits to pull">Ahead / behind</span>
-          <span class="rm-col-fetch">Last fetch</span>
+          <For each={COLUMN_IDS}>
+            {(id) => (
+              <span class={id === 'branch' ? 'rm-branch rm-colcell' : `rm-col-${id} rm-colcell`} title={id === 'changes' ? 'Uncommitted changes in the working tree' : id === 'sync' ? 'Commits to push (up) and to pull (down)' : undefined}>
+                {COLUMN_LABEL[id]}
+                <span
+                  class="rm-resizer"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label={`Resize the ${COLUMN_LABEL[id]} column`}
+                  aria-valuemin={MIN_COLUMN_WIDTH}
+                  aria-valuemax={MAX_COLUMN_WIDTH}
+                  aria-valuenow={widths()[id]}
+                  tabIndex={0}
+                  onPointerDown={(e) => startResize(id, e)}
+                  onKeyDown={(e) => resizeKey(id, e)}
+                />
+              </span>
+            )}
+          </For>
         </span>
         <span class="rm-actions-spacer" />
       </div>
@@ -398,6 +483,7 @@ export function RepoManagement(): JSX.Element {
           <header class="rm-section-head">
             <h2 class="rm-section-title">Workspaces <span class="lc-dim">{workspaces().length}</span></h2>
             <span class="rm-section-bulk">
+              <button class="btn-secondary rm-btn" title="Create a workspace from the folders of a VS Code .code-workspace file" onClick={() => void importCodeWorkspace()}>Import .code-workspace…</button>
               <button class="btn-secondary rm-btn" onClick={() => setEditing({ ws: null })}>{Icon.plus(11)} New workspace</button>
             </span>
           </header>
@@ -424,7 +510,7 @@ export function RepoManagement(): JSX.Element {
               const cols = workspaceColumns();
               const template = cols.map(c => c.width).join(' ');
               return (
-                <div class="rm-ws-overview">
+                <div class="rm-ws-overview" style={{ '--ws-color': ws().color ?? 'var(--accent)' }}>
                   <div class="lc-row">
                     <h3 class="rm-section-title">{ws().name}</h3>
                     <span class="rm-section-bulk">
@@ -456,10 +542,39 @@ export function RepoManagement(): JSX.Element {
         </Show>
       </div>
 
+      <Show when={readmeFor()}>
+        {(repo) => (
+          <aside class="rm-readme" aria-label={`README of ${repo().name}`}>
+            <header class="rm-readme-head">
+              <strong class="rm-readme-title">{readme()?.file_name ?? 'README'}</strong>
+              <span class="lc-dim rm-readme-path" title={repo().path}>{repo().name}</span>
+              <button class="btn-secondary rm-btn" style="margin-left:auto" onClick={() => setReadmeFor(null)}>Close</button>
+            </header>
+            <div class="rm-readme-body" tabIndex={0}>
+              <Show when={!readme.loading} fallback={<div class="lc-dim">Loading…</div>}>
+                <Show when={!readme.error} fallback={<div class="repo-picker-error" role="alert"><span>{errorMessage(readme.error, 'Could not read the README')}</span></div>}>
+                  <Show when={readme()} fallback={<div class="repo-picker-empty">This repository has no README.</div>}>
+                    {(doc) => (
+                      <>
+                        <Show when={doc().markdown} fallback={<pre class="rm-readme-text">{doc().content}</pre>}>
+                          <Markdown source={doc().content} />
+                        </Show>
+                        <Show when={doc().truncated}><p class="lc-dim">The README is longer than 256 KB: the end is not shown.</p></Show>
+                      </>
+                    )}
+                  </Show>
+                </Show>
+              </Show>
+            </div>
+          </aside>
+        )}
+      </Show>
+
       <Show when={editing()}>
         {(e) => (
           <WorkspaceEditor
             workspace={e().ws}
+            draft={e().draft}
             candidates={candidates()}
             onClose={() => setEditing(null)}
             onSaved={() => { void loadWorkspaces(); }}

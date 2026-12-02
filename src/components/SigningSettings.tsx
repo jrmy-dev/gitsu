@@ -5,10 +5,13 @@ import { activeRepoId, getActiveRepo } from '../stores/repoStore';
 import { appSettings, updateAppSettings } from '../stores/appStore';
 import { clearSignatures } from '../stores/signatures';
 import { ConfigRow, ConfigScopeSwitch, useConfigScope, useConfigValues } from './GitConfigEditor';
+import { AllowedSignersHelper } from './AllowedSignersHelper';
+import { LoadError } from './LoadError';
 import { AccountKeyUpload, GpgKeyGenerator, SshKeyGenerator } from './SigningKeyTools';
 import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { errorMessage, toastError } from '../utils/errorHandler';
+import { settled } from '../utils/resource';
 import { SIGNING_FIELDS } from '../utils/gitConfig';
 import { formatLabel, sshSigningKeyValue, type GpgKey, type SignFormat, type SigningKeys, type SigningTest, type SshPublicKey } from '../utils/signing';
 import '../styles/lifecycle.css';
@@ -22,8 +25,14 @@ export function SigningSettings(): JSX.Element {
     () => ({ id: activeRepoId() }),
     ({ id }) => invoke<SigningKeys>('cmd_list_signing_keys', { repoId: id ?? null }),
   );
-  const effective = (key: string) => values()?.find(v => v.key === key)?.effective ?? null;
+  const effective = (key: string) => settled(values)?.find(v => v.key === key)?.effective ?? null;
   const format = (): SignFormat => (effective('gpg.format') as SignFormat | null) ?? 'openpgp';
+
+  // Only asked while SSH signing is selected: it spawns `git --version` and `ssh -V`.
+  const [sshSupport] = createResource(
+    () => format() === 'ssh',
+    (isSsh) => (isSsh ? invoke<string | null>('cmd_ssh_signing_check').catch(() => null) : null),
+  );
 
   const [repoPrograms, { refetch: refetchRepoPrograms }] = createResource(
     () => activeRepoId(),
@@ -135,8 +144,8 @@ export function SigningSettings(): JSX.Element {
 
       <div class="sg-section">
         <ConfigScopeSwitch scope={scope()} onChange={setScope} />
-        <Show when={!values.error} fallback={<div class="repo-picker-error" role="alert"><span>{errorMessage(values.error, 'Could not read the Git config')}</span></div>}>
-          <For each={SIGNING_FIELDS}>{(f) => <ConfigRow field={f} scope={scope()} values={values()} onSaved={() => { void refetch(); void refetchRepoPrograms(); void clearSignatures(); }} />}</For>
+        <Show when={!values.error} fallback={<LoadError error={values.error} fallback="Could not read the Git config" onRetry={() => void refetch()} />}>
+          <For each={SIGNING_FIELDS}>{(f) => <ConfigRow field={f} scope={scope()} values={settled(values)} onSaved={() => { void refetch(); void refetchRepoPrograms(); void clearSignatures(); }} />}</For>
         </Show>
       </div>
 
@@ -157,6 +166,11 @@ export function SigningSettings(): JSX.Element {
         )}
       </Show>
 
+      <AllowedSignersHelper keys={settled(keys)} onChanged={() => { void refetch(); }} />
+      <Show when={format() === 'ssh' && sshSupport()}>
+        {(warning) => <p class="settings-hint error" role="alert">SSH signing may not work on this computer: {warning()}</p>}
+      </Show>
+
       <div class="sg-section">
         <h3>Test signing</h3>
         <div class="lc-row">
@@ -171,7 +185,7 @@ export function SigningSettings(): JSX.Element {
           <h3 class="lc-grow">Available keys</h3>
           <button class="btn-secondary rm-btn" disabled={keys.loading} onClick={() => { void refetchKeys(); void clearSignatures(); }}>Refresh</button>
         </div>
-        <Show when={keys()} fallback={<p class="settings-hint">{keys.error ? errorMessage(keys.error) : 'Looking for keys…'}</p>}>
+        <Show when={settled(keys)} fallback={keys.error ? <LoadError error={keys.error} fallback="Could not list the signing keys" onRetry={() => void refetchKeys()} /> : <p class="settings-hint">Looking for keys…</p>}>
           {(k) => (
             <div class="sg-keys">
               <For each={k().gpg}>{(g) => <GpgRow key={g} fmt="openpgp" />}</For>
@@ -184,16 +198,25 @@ export function SigningSettings(): JSX.Element {
             </div>
           )}
         </Show>
-        <Show when={keys()}>
+        <Show when={settled(keys)}>
           {(k) => (
+            <>
+            <Show when={k().gpg_error}>
+              {(raw) => (
+                <details class="lc-details">
+                  <summary class="settings-hint error">GnuPG could not list the keys.</summary>
+                  <pre class="raw-detail">{raw()}</pre>
+                </details>
+              )}
+            </Show>
             <p class="settings-hint">
-              {k().gpg_error ? `GnuPG: ${k().gpg_error} ` : ''}
               SSH keys are read from <code>~/.ssh</code>. For SSH signatures to show as verified, list the keys you trust in the allowed signers file.
               <Show when={k().ssh_agent_error}>
                 {' '}No SSH agent was reachable, so agent keys are not listed (start the OpenSSH Authentication Agent or ssh-agent, then{' '}
                 <button class="link-btn" type="button" onClick={() => void refetchKeys()}>check again</button>).
               </Show>
             </p>
+            </>
           )}
         </Show>
       </div>
@@ -201,8 +224,10 @@ export function SigningSettings(): JSX.Element {
       <div class="sg-section">
         <div class="lc-row">
           <h3 class="lc-grow">Create a key</h3>
-          <button class="btn-secondary rm-btn" aria-expanded={showGpgGen()} onClick={() => setShowGpgGen(v => !v)}>GPG key…</button>
-          <button class="btn-secondary rm-btn" aria-expanded={showSshGen()} onClick={() => setShowSshGen(v => !v)}>SSH key…</button>
+          <div class="filter-scope" role="group" aria-label="Key type">
+            <button class="scope-btn" classList={{ active: showGpgGen() }} aria-pressed={showGpgGen()} onClick={() => { setShowGpgGen(v => !v); setShowSshGen(false); }}>GPG key</button>
+            <button class="scope-btn" classList={{ active: showSshGen() }} aria-pressed={showSshGen()} onClick={() => { setShowSshGen(v => !v); setShowGpgGen(false); }}>SSH key</button>
+          </div>
         </div>
         <Show when={showGpgGen()}>
           <GpgKeyGenerator onCreated={(fpr) => { setShowGpgGen(false); void refetchKeys(); void useKeyPrompt('openpgp', fpr); }} />
@@ -214,7 +239,7 @@ export function SigningSettings(): JSX.Element {
 
       <div class="sg-section">
         <h3>Add a key to your account</h3>
-        <AccountKeyUpload keys={keys()} exportGpg={exportGpg} />
+        <AccountKeyUpload keys={settled(keys)} exportGpg={exportGpg} />
       </div>
     </div>
   );

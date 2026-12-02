@@ -6,7 +6,8 @@ import { ModalFrame } from './modals/ModalFrame';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { activeModal } from '../stores/appStore';
-import { getActiveRepo, repoVersion } from '../stores/repoStore';
+import { getActiveRepo, openRepos, repoVersion } from '../stores/repoStore';
+import { inheritWorktreeView } from '../utils/worktreeView';
 import { validateRefName } from '../utils/refNames';
 import { looksLikeSha, suggestWorktreePath, worktreeLeaf } from '../utils/repoTools';
 import {
@@ -107,6 +108,7 @@ export function WorktreeManager(props: WorktreeManagerProps) {
             });
           }
           created = true;
+          inheritWorktreeView(openRepos().find(r => r.id === props.repoId)?.path, target);
           showToast('Worktree created', 'success', `${refForPath()} → ${target}`);
           setNewPath('');
           setPathEdited(false);
@@ -162,8 +164,8 @@ export function WorktreeManager(props: WorktreeManagerProps) {
           <button class="btn-secondary" disabled={busy()} onClick={() => withBusy(() => repairWorktrees(props.repoId))} title="Fix the links between the repository and worktrees moved by hand">Repair</button>
           <div style="flex:1" />
           <button class="btn-secondary" disabled={busy()} onClick={props.onClose}>Close</button>
-          <button class="btn-primary" disabled={busy()} onClick={() => setShowCreate(v => !v)}>
-            {showCreate() ? 'Hide form' : 'New worktree'}
+          <button class="btn-secondary" disabled={busy()} onClick={() => setShowCreate(v => !v)}>
+            {showCreate() ? 'Cancel' : 'New worktree…'}
           </button>
         </>
       }

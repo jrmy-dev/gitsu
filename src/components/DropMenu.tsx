@@ -12,6 +12,7 @@ import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { fastForwardBranch, mergeIntoCurrent, rebaseCurrentOnto } from '../utils/refActions';
+import { REPLAY_LIMIT } from '../utils/rebaseOnto';
 import { canDropOn, planDrop, shortSha, type DragSubject, type DropAction, type DropPlan, type DropState } from '../utils/dropPlan';
 import type { BranchInfo, CommitInfo } from '../types';
 
@@ -47,6 +48,12 @@ async function anyBetween(repoId: string, base: string, head: string): Promise<n
   return list.length;
 }
 
+/** Commits reachable from `head` but not from `base`, up to the replay limit. */
+async function countBetween(repoId: string, base: string, head: string): Promise<number> {
+  const list = await invoke<CommitInfo[]>('cmd_commits_between', { repoId, base, head, limit: REPLAY_LIMIT });
+  return list.length;
+}
+
 /** Fills a dragged branch's current / upstream state from the branch list. */
 function resolve(s: DragSubject, branches: BranchInfo[]): DragSubject {
   if (s.kind !== 'ref') return s;
@@ -67,8 +74,16 @@ export async function openDropMenu(source: DragSubject, target: DragSubject, x: 
     if (src.kind === 'commit') {
       const base = dst.kind === 'ref' ? dst.sha : 'HEAD';
       sourceOnly = await anyBetween(repo.id, base, src.sha);
+    } else if (dst.kind === 'commit') {
+      // A branch dropped on a commit: how many of its commits a rebase would replay.
+      [sourceOnly, targetOnly] = await Promise.all([countBetween(repo.id, dst.sha, src.sha), anyBetween(repo.id, src.sha, dst.sha)]);
     } else if (dst.kind === 'ref' && src.sha !== dst.sha) {
-      [sourceOnly, targetOnly] = await Promise.all([anyBetween(repo.id, dst.sha, src.sha), anyBetween(repo.id, src.sha, dst.sha)]);
+      // Only a force push shows how many remote commits it replaces; other items just need to know there are some.
+      const countsTarget = src.local && !dst.local;
+      [sourceOnly, targetOnly] = await Promise.all([
+        anyBetween(repo.id, dst.sha, src.sha),
+        (countsTarget ? countBetween : anyBetween)(repo.id, src.sha, dst.sha),
+      ]);
     }
     const pr = pillRemote();
     const state: DropState = {
@@ -110,9 +125,9 @@ async function run(repoId: string, a: DropAction): Promise<void> {
       return cherryPick(repoId, a.sha, a.checkout);
     case 'reset': {
       const ok = await confirm({
-        title: `Reset ${a.branch} (${a.mode})`,
-        message: `Move ${a.branch} to ${a.toLabel}? ${RESET_EFFECT[a.mode]}`,
-        confirmLabel: `Reset (${a.mode})`,
+        title: `${a.mode[0].toUpperCase()}${a.mode.slice(1)} reset ${a.branch} to ${a.toLabel}?`,
+        message: `${a.branch} is moved to ${a.toLabel}. ${RESET_EFFECT[a.mode]} ${a.mode === 'hard' ? 'Undo can move it back, but it cannot restore uncommitted changes.' : 'Undo can move it back.'}`,
+        confirmLabel: `${a.mode[0].toUpperCase()}${a.mode.slice(1)} reset`,
         dangerConfirm: a.mode === 'hard',
       });
       if (!ok) return;
@@ -127,8 +142,8 @@ async function run(repoId: string, a: DropAction): Promise<void> {
     case 'push': {
       const dest = `${a.remote}/${a.remoteBranch}`;
       if (a.force && !(await confirm({
-        title: 'Force push',
-        message: `Overwrite ${dest} with ${a.branch}? Commits only on ${dest} are removed from it. Refused if ${dest} has commits you have not fetched.`,
+        title: `Force push ${a.branch} to ${dest}?`,
+        message: `${dest} is overwritten with ${a.branch}. Commits only on ${dest} are removed from it, for everyone. The push is refused if ${dest} has commits you have not fetched. Gitsu cannot undo a push.`,
         confirmLabel: 'Force push', dangerConfirm: true,
       }))) return;
       await exclusive(repoId, 'push', async () => {
@@ -180,7 +195,7 @@ export function DropMenu() {
                     {(item) => (
                       <MenuItem
                         label={item.label}
-                        hint={item.disabled ?? item.hint}
+                        hint={item.disabled ? undefined : item.hint}
                         danger={item.danger}
                         disabled={!!item.disabled}
                         title={item.disabled ?? item.label}

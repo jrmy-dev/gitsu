@@ -16,6 +16,12 @@ import { SignatureBadge } from '../SignatureBadge';
 import { openFileView } from '../../stores/fileViewStore';
 import { explainCommits } from '../../actions/aiActions';
 
+/** Message without its subject line, which the modal title already shows; '' when nothing else is left. */
+export function commitBody(message: string, subject: string): string {
+  const rest = message.startsWith(subject) ? message.slice(subject.length) : message;
+  return rest.trim();
+}
+
 function CIBadge(props: { state: StatusState }) {
   const colors: Record<StatusState, string> = {
     Success: 'bg-green-700 text-green-200',
@@ -111,8 +117,8 @@ export function CommitDetails(props: {
                   <span style={{ color: "var(--fg-3)", "font-family": "var(--font-mono)", "font-size": "11.5px" }}>{d().author_email}</span>
                 </div>
                 <div class="when" title={exactDate(d().date)}>{formatDate(d().date)}</div>
-                <Show when={d().message !== d().message_short}>
-                  <div class="body-md">{d().message}</div>
+                <Show when={commitBody(d().message, d().message_short)}>
+                  {(body) => <div class="body-md">{body()}</div>}
                 </Show>
                 <Show when={ciStatus() != null && ciStatus()!.state !== 'Unknown'}>
                   <CIBadge state={ciStatus()!.state} />
@@ -137,13 +143,13 @@ export function CommitDetails(props: {
               <div class="k">parents</div>
               <div class="v">{d().parents.join(', ')}</div>
               <div class="k">signature</div>
-              <div class="v"><SignatureBadge repoId={props.repoId} sha={d().sha} showUnsigned /></div>
+              <div class="v"><SignatureBadge repoId={props.repoId} sha={d().sha} showUnsigned plainUnsigned /></div>
             </div>
 
             <Show when={d().changed_files.length > 0}>
               <div>
                 <div style={{ "font-size": "10px", "font-weight": "600", "letter-spacing": ".08em", "text-transform": "uppercase", color: "var(--fg-4)", "margin-bottom": "8px" }}>
-                  {d().changed_files.length} files changed
+                  {d().changed_files.length} {d().changed_files.length === 1 ? 'file' : 'files'} changed
                 </div>
                 <div class="files-changed">
                   <For each={d().changed_files}>{(f) => (

@@ -79,13 +79,54 @@ export function compareTarget(shas: readonly string[], order: readonly string[])
   return older && newer ? { base: older, target: newer } : null;
 }
 
+export interface CommitRange {
+  /** Selected commits, oldest first. */
+  shas: string[];
+  oldest: string;
+  newest: string;
+  /** First parent of the oldest commit: the base of the combined diff; '' for a root commit. */
+  base: string;
+}
+
+/**
+ * The selection as one run of consecutive commits (each one the only child-by-first-parent
+ * of the previous, none of them a merge but possibly the oldest), or null when it is not.
+ * Only then does "oldest's parent .. newest" contain exactly the selected changes.
+ */
+export function consecutiveRange(
+  shas: readonly string[],
+  order: readonly string[],
+  parentsOf: (sha: string) => readonly string[] | undefined,
+): CommitRange | null {
+  if (shas.length < 2 || shas.some(s => s === WIP_SHA || isWorktreeWipSha(s))) return null;
+  const sorted = oldestFirst(shas, order);
+  if (sorted.length !== shas.length || new Set(sorted).size !== sorted.length) return null;
+  for (let i = 1; i < sorted.length; i++) {
+    const p = parentsOf(sorted[i]);
+    if (!p || p.length !== 1 || p[0] !== sorted[i - 1]) return null;
+  }
+  const first = parentsOf(sorted[0]);
+  if (!first) return null;
+  return { shas: sorted, oldest: sorted[0], newest: sorted[sorted.length - 1], base: first[0] ?? '' };
+}
+
 // ── Shared state ───────────────────────────────────────────────────────────
 
 const [selection, setSelection] = createSignal<Selection>(EMPTY_SELECTION);
 export { selection, setSelection };
 
+/** The consecutive range currently selected in the graph, shown as one combined diff. */
+const [selectedRange, setSelectedRange] = createSignal<CommitRange | null>(null);
+export { selectedRange, setSelectedRange };
+
 /** Rows selected beyond the single selection (2 or more), else empty. */
 export function multiSelected(): string[] {
   const s = selection().shas;
   return s.length > 1 ? s : [];
+}
+
+/** One-line header: the commit count, with the row count only when the selection also holds non-commit rows. */
+export function selectionTitle(rows: number, commits: number): string {
+  const c = `${commits} commit${commits === 1 ? '' : 's'}`;
+  return rows === commits ? `${c} selected` : `${rows} rows selected (${c})`;
 }

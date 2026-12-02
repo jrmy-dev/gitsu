@@ -64,7 +64,7 @@ afterEach(() => {
   host.remove();
   HTMLElement.prototype.getBoundingClientRect = rect;
   sizes.forEach((k, i) => { const d = saved[i]; if (d) Object.defineProperty(HTMLElement.prototype, k, d); });
-  updateGraphPrefs(repo.path, () => ({ hidden: [], solo: [], hideStashes: false, pinned: null }));
+  updateGraphPrefs(repo.path, () => ({ hidden: [], solo: [], hideStashes: false, pinned: null, smart: false }));
 });
 
 describe('graph rendering', () => {

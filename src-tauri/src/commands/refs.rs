@@ -77,6 +77,13 @@ pub async fn cmd_fast_forward_branch(
     .await
 }
 
+/// Local branches among `candidates` that `head` is built on, nearest first (stacked pull requests).
+#[tauri::command]
+pub async fn cmd_stack_ancestors(state: tauri::State<'_, AppState>, repo_id: String, head: String, candidates: Vec<String>) -> Result<Vec<String>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || branches::ancestor_branches(&repo_path, &head, &candidates).map_err(user_error)).await
+}
+
 /// `upstream`: "origin/main" (need not be pushed yet); absent removes it.
 #[tauri::command]
 pub async fn cmd_set_upstream(state: tauri::State<'_, AppState>, repo_id: String, branch: String, upstream: Option<String>) -> Result<(), String> {
@@ -196,6 +203,30 @@ pub async fn cmd_edit_tag_message(state: tauri::State<'_, AppState>, repo_id: St
         tags::edit_tag_message(&repo_path, &name, &message, sign).map_err(user_error)
     })
     .await
+}
+
+/// Points tag `name` at `target` (any revision); resolves the commit it pointed at before.
+#[tauri::command]
+pub async fn cmd_move_tag(state: tauri::State<'_, AppState>, repo_id: String, name: String, target: String) -> Result<String, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || tags::move_tag(&repo_path, &name, &target).map_err(user_error)).await
+}
+
+/// Which of `remotes` (absent: every remote) have tag `tag`, and where it points there.
+#[tauri::command]
+pub async fn cmd_probe_remote_tags(state: tauri::State<'_, AppState>, repo_id: String, tag: String, remotes: Option<Vec<String>>, interactive: Option<bool>) -> Result<Vec<tags::RemoteTagState>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let prompter = prompter_for(interactive);
+    blocking_write(write_lock(&repo_path), move || with_prompter(prompter, || tags::probe_remote_tags(&repo_path, &tag, remotes)).map_err(user_error)).await
+}
+
+/// Overwrites tag `tag` on `remote` with the local tag, only while the remote still has it at
+/// `expected_sha` (the value `cmd_probe_remote_tags` returned): a force push with a lease.
+#[tauri::command]
+pub async fn cmd_force_push_tag(state: tauri::State<'_, AppState>, repo_id: String, tag: String, remote: String, expected_sha: String, interactive: Option<bool>) -> Result<(), String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    let prompter = prompter_for(interactive);
+    blocking_write(write_lock(&repo_path), move || with_prompter(prompter, || tags::force_push_tag_with_lease(&repo_path, &remote, &tag, &expected_sha)).map_err(user_error)).await
 }
 
 // ── Hosting links ─────────────────────────────────────────────────────────────

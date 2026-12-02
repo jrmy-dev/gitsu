@@ -256,7 +256,10 @@ pub fn authorize(provider: &ProviderType, req: reqwest::RequestBuilder, token: &
             .header("User-Agent", "gitsu/0.1")
             .header("Accept", "application/vnd.github+json"),
         ProviderType::GitLab => req.header("PRIVATE-TOKEN", token),
-        ProviderType::Bitbucket => req.header("Authorization", format!("Bearer {}", token)),
+        ProviderType::Bitbucket => match super::split_bitbucket_secret(token) {
+            (Some(email), api_token) => req.basic_auth(email, Some(api_token)),
+            (None, bearer) => req.header("Authorization", format!("Bearer {}", bearer)),
+        },
     }
 }
 

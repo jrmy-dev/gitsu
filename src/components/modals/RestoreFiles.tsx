@@ -53,23 +53,22 @@ export function RestoreFiles(props: RestoreFilesProps): JSX.Element {
 
   return (
     <ModalFrame
-      title="Restore files"
-      subtitle={`From commit ${short}`}
+      title={`Restore files from ${short}?`}
       width={520}
       busy={busy()}
       onClose={props.onClose}
       footer={
         <>
-          <button class="btn-secondary" disabled={busy()} onClick={props.onClose}>Cancel</button>
+          <button class="btn-secondary" autofocus disabled={busy()} onClick={props.onClose}>Cancel</button>
           <button class="btn-secondary" disabled={busy() || !picked().length || !props.parent}
             title={props.parent ? 'The files as they were before this commit' : 'This commit has no parent'}
             onClick={() => void restore(true)}>Restore before {short}</button>
-          <button class="btn-primary" disabled={busy() || !picked().length} onClick={() => void restore(false)}>Restore from {short}</button>
+          <button class="btn-primary confirm-danger" disabled={busy() || !picked().length} onClick={() => void restore(false)}>Restore from {short}</button>
         </>
       }
     >
       <div class="modal-form restore-files">
-        <p class="restore-files-hint">The checked files are written to the working tree and staged, like <code>git restore --source --staged --worktree</code>. A file absent from the chosen version is deleted.</p>
+        <p class="restore-files-hint">The checked files are written to the working tree and staged. A file absent from the chosen version is deleted. Files with uncommitted changes ask for a second confirmation before they are overwritten.</p>
         <div class="restore-files-actions">
           <button class="diff-tool-btn" onClick={() => setChecked(new Set(props.files.map(f => f.path)))}>Select all</button>
           <button class="diff-tool-btn" onClick={() => setChecked(new Set<string>())}>Select none</button>

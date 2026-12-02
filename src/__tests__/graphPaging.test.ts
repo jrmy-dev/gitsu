@@ -145,7 +145,7 @@ describe('graph ref visibility prefs', () => {
     p = withHidden(p, 'refs/remotes/origin/b', false);
     expect(p.hidden).toEqual([]);
     expect(hiddenCount({ ...p, hideStashes: true })).toBe(2);
-    expect(showAllRefs({ ...p, hideStashes: true, pinned: 'refs/heads/a' })).toEqual({ hidden: [], solo: [], hideStashes: false, pinned: 'refs/heads/a' });
+    expect(showAllRefs({ ...p, hideStashes: true, pinned: 'refs/heads/a' })).toEqual({ hidden: [], solo: [], hideStashes: false, pinned: 'refs/heads/a', smart: false });
   });
 
   it('builds the backend filter and a stable reload key', () => {
@@ -177,7 +177,7 @@ describe('graph ref visibility prefs', () => {
 
   it('parses stored prefs defensively and persists per repository folder', () => {
     expect(parsePrefs({ hidden: ['a', 3, 'a', ''], solo: 'x', hideStashes: 'yes', pinned: '' }))
-      .toEqual({ hidden: ['a'], solo: [], hideStashes: false, pinned: null });
+      .toEqual({ hidden: ['a'], solo: [], hideStashes: false, pinned: null, smart: false });
     expect(parsePrefs(null)).toEqual(DEFAULT_PREFS);
     updateGraphPrefs('C:\\Repos\\One', p => withHidden(p, ALL_TAGS, true));
     expect(graphPrefsFor('c:/repos/one/').hidden).toEqual([ALL_TAGS]);
@@ -195,7 +195,7 @@ describe('pruning prefs of deleted refs', () => {
   );
 
   it('forgets hidden, soloed and pinned refs that no longer exist', () => {
-    const p = { hidden: ['refs/heads/gone', 'refs/tags/v1', 'refs/remotes/origin/', 'HEAD', ALL_TAGS], solo: ['refs/heads/deleted', 'refs/heads/main'], hideStashes: false, pinned: 'refs/heads/old' };
+    const p = { hidden: ['refs/heads/gone', 'refs/tags/v1', 'refs/remotes/origin/', 'HEAD', ALL_TAGS], solo: ['refs/heads/deleted', 'refs/heads/main'], hideStashes: false, pinned: 'refs/heads/old', smart: false };
     const { prefs, vanishedSolo } = pruneMissingRefs(p, existing);
     expect(prefs.hidden).toEqual(['refs/tags/v1', 'refs/remotes/origin/', 'HEAD', ALL_TAGS]);
     expect(prefs.solo).toEqual(['refs/heads/main']);
@@ -204,7 +204,7 @@ describe('pruning prefs of deleted refs', () => {
   });
 
   it('returns the same prefs when every ref still exists', () => {
-    const p = { hidden: ['refs/remotes/origin/main'], solo: [], hideStashes: true, pinned: 'refs/heads/main' };
+    const p = { hidden: ['refs/remotes/origin/main'], solo: [], hideStashes: true, pinned: 'refs/heads/main', smart: false };
     expect(pruneMissingRefs(p, existing).prefs).toBe(p);
   });
 });

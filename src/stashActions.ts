@@ -58,14 +58,15 @@ export async function prepareStashApply(repoId: string, index: number, verb = 'A
     });
     return ok ? stashFirst() : null;
   }
-  const choice = await confirmChoice({
-    title: 'Uncommitted changes',
-    message: `You have uncommitted changes in other files than the stash's. ${verb} stash@{${index}} on top of them, or stash them first?`,
-    confirmLabel: `${verb} anyway`,
-    extraLabel: 'Stash mine first',
+  // Stashing first is the safe route, so it is the emphasised button; applying over the changes is the extra one.
+  const stashMine = await confirmChoice({
+    title: `Apply stash@{${index}} over uncommitted changes?`,
+    message: `You have uncommitted changes in other files than the stash's.\nStash them first to keep them apart, or ${verb === 'Pop' ? 'apply and drop' : 'apply'} stash@{${index}} on top of them.`,
+    confirmLabel: 'Stash my changes first',
+    extraLabel: verb === 'Pop' ? 'Apply and drop on top' : 'Apply on top',
   });
-  if (choice === 'cancel') return null;
-  return choice === 'extra' ? stashFirst() : index;
+  if (stashMine === 'cancel') return null;
+  return stashMine === 'confirm' ? stashFirst() : index;
 }
 
 /** Stashes `paths` only, after asking for an optional message. */

@@ -339,6 +339,37 @@ pub fn targets(repo_path: &str, configured: &[String]) -> GitResult<Vec<(String,
     Ok(out)
 }
 
+/// Full names of the refs "smart branch visibility" keeps in the graph: the checked-out
+/// branch, its upstream and the prediction targets (with their local counterparts). Empty on
+/// a detached HEAD.
+pub fn smart_visible_refs(repo_path: &str, configured: &[String]) -> GitResult<Vec<String>> {
+    let repo = Repository::open(repo_path)?;
+    let head = repo.head()?;
+    let Some(branch) = head.shorthand().filter(|_| head.is_branch()).map(str::to_string) else {
+        return Ok(vec![]);
+    };
+    let mut out = vec![format!("refs/heads/{}", branch)];
+    let mut add = |full: String| {
+        if repo.find_reference(&full).is_ok() && !out.contains(&full) {
+            out.push(full);
+        }
+    };
+    let remotes: Vec<String> = repo.remotes()?.iter().flatten().map(str::to_string).collect();
+    for (name, _) in targets(repo_path, configured)? {
+        if repo.find_reference(&format!("refs/remotes/{}", name)).is_ok() {
+            // A remote-tracking target also shows the local branch of the same name.
+            let local = remotes.iter().find_map(|r| name.strip_prefix(&format!("{}/", r)));
+            add(format!("refs/remotes/{}", name));
+            if let Some(short) = local {
+                add(format!("refs/heads/{}", short));
+            }
+        } else {
+            add(format!("refs/heads/{}", name));
+        }
+    }
+    Ok(out)
+}
+
 /// `<remote>/<name>` when that remote-tracking branch exists, else the local branch `name`, or
 /// `name` itself when it already names a remote-tracking branch.
 fn ref_for(repo: &Repository, remote: &str, name: &str) -> Option<String> {
@@ -575,5 +606,27 @@ mod tests {
         assert!(targets(&p, &[]).unwrap().is_empty(), "main against itself");
         git(&p, &["checkout", "-q", "--detach"]);
         assert!(targets(&p, &[]).unwrap().is_empty(), "detached HEAD");
+    }
+
+    #[test]
+    fn smart_visible_refs_cover_branch_and_targets() {
+        let (_d, p) = repo();
+        git(&p, &["checkout", "-qb", "feature"]);
+        let refs = smart_visible_refs(&p, &[]).unwrap();
+        assert_eq!(refs, vec!["refs/heads/feature".to_string(), "refs/heads/main".to_string()]);
+        let refs = smart_visible_refs(&p, &["nope".into()]).unwrap();
+        assert_eq!(refs, vec!["refs/heads/feature".to_string()], "missing targets are skipped");
+        git(&p, &["checkout", "-q", "--detach"]);
+        assert!(smart_visible_refs(&p, &[]).unwrap().is_empty(), "detached HEAD");
+    }
+
+    #[test]
+    fn smart_visible_refs_keep_slashed_local_targets_whole() {
+        let (_d, p) = repo();
+        git(&p, &["branch", "release/1.0"]);
+        git(&p, &["branch", "1.0"]);
+        git(&p, &["checkout", "-qb", "feature"]);
+        let refs = smart_visible_refs(&p, &["release/1.0".into()]).unwrap();
+        assert_eq!(refs, vec!["refs/heads/feature".to_string(), "refs/heads/release/1.0".to_string()]);
     }
 }

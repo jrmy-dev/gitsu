@@ -7,6 +7,7 @@ import { Compartment, EditorState, Prec, RangeSetBuilder } from '@codemirror/sta
 import { Decoration, drawSelection, EditorView, highlightActiveLine, keymap, lineNumbers, type DecorationSet } from '@codemirror/view';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { syntaxHighlighting } from '@codemirror/language';
+import { search, searchKeymap } from '@codemirror/search';
 import { classHighlighter } from '@lezer/highlight';
 import { appSettings } from '../../stores/appStore';
 import { languageFor } from '../../utils/highlightEngine';
@@ -83,7 +84,8 @@ export default function MergeOutputEditor(props: {
           highlightActiveLine(),
           drawSelection(),
           history(),
-          keymap.of([...defaultKeymap, ...historyKeymap]),
+          keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
+          search({ top: true }),
           EditorState.tabSize.of(s.editor_tab_size),
           s.editor_word_wrap ? EditorView.lineWrapping : [],
           s.syntax_highlighting ? syntaxHighlighting(classHighlighter) : [],

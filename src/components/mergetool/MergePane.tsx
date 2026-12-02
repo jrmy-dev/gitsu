@@ -3,7 +3,9 @@
 import { For, Index, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { CodeText } from '../fileview/shared';
+import { diffPrefs } from '../../stores/diffPrefs';
 import type { Seg } from '../../utils/highlight';
+import { applyWordRanges, wordDiffPair } from '../../utils/wordDiff';
 import type { MergeRegion } from '../../utils/diff3';
 import type { Resolution } from '../../utils/mergeTool';
 
@@ -24,6 +26,8 @@ export function MergePane(props: {
   side: PaneSide;
   title: JSX.Element;
   lines: string[];
+  /** Lines of the opposite side (A against B): conflict lines are compared word by word. */
+  otherLines?: string[];
   segs: Seg[][] | null;
   regions: MergeRegion[];
   resolutions: (Resolution | null)[];
@@ -68,11 +72,22 @@ export function MergePane(props: {
                   {(line, offset) => {
                     const n = range.start + offset;
                     const isPicked = () => isConflict && picked(region, offset);
+                    const segs = () => {
+                      const base = props.segs?.[n] ?? null;
+                      if (!isConflict || !props.otherLines || props.side === 'base' || !diffPrefs().wordDiff) return base;
+                      const other = props.side === 'a' ? region.b : region.a;
+                      const otherLine = props.otherLines[other.start + offset];
+                      if (otherLine === undefined || other.start + offset >= other.end) return base;
+                      const pair = props.side === 'a'
+                        ? wordDiffPair(display(line()), display(otherLine))?.a
+                        : wordDiffPair(display(otherLine), display(line()))?.b;
+                      return applyWordRanges(display(line()), base, pair);
+                    };
                     const content = (
                       <>
                         <span class="mt-ln">{n + 1}</span>
                         <span class="mt-check" aria-hidden="true">{isPicked() ? '✓' : ''}</span>
-                        <span class="mt-code"><CodeText text={display(line())} segs={props.segs?.[n]} /></span>
+                        <span class="mt-code"><CodeText text={display(line())} segs={segs()} /></span>
                       </>
                     );
                     return isConflict && clickable()

@@ -22,18 +22,22 @@ export function workspaceIcon(name: string | null | undefined, size = 14): JSX.E
   return (Icon as unknown as Record<string, (s: number) => JSX.Element>)[key](size);
 }
 
+/** Pre-filled content of a new workspace (an imported file). */
+export interface WorkspaceDraft { name: string; repos: LibraryRepo[] }
+
 /** Create (`workspace` null) or edit a workspace: name, color, icon, repositories. */
 export function WorkspaceEditor(props: {
   workspace: Workspace | null;
+  draft?: WorkspaceDraft;
   candidates: LibraryRepo[];
   onClose: () => void;
   onSaved: () => void;
 }): JSX.Element {
   const ws = props.workspace;
-  const [name, setName] = createSignal(ws?.name ?? '');
+  const [name, setName] = createSignal(ws?.name ?? props.draft?.name ?? '');
   const [color, setColor] = createSignal<string | null>(ws?.color ?? WORKSPACE_COLORS[5]);
   const [icon, setIcon] = createSignal<string | null>(ws?.icon ?? 'folder');
-  const [repos, setRepos] = createSignal<LibraryRepo[]>(ws?.repos.map(r => ({ path: r.path, name: r.name })) ?? []);
+  const [repos, setRepos] = createSignal<LibraryRepo[]>(ws?.repos.map(r => ({ path: r.path, name: r.name })) ?? props.draft?.repos ?? []);
   const [filter, setFilter] = createSignal('');
   const [busy, setBusy] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
@@ -96,7 +100,7 @@ export function WorkspaceEditor(props: {
   return (
     <ModalFrame
       title={ws ? 'Edit workspace' : 'New workspace'}
-      subtitle="A group of repositories to open and follow together"
+      subtitle={props.draft ? 'Imported from a VS Code workspace file' : 'A group of repositories to open and follow together'}
       width={560}
       busy={busy()}
       onClose={props.onClose}

@@ -96,18 +96,17 @@ export function AIExplainModal(props: { repoId: string; target: ExplainTarget; t
       width={760}
       footer={
         <>
-          <button class="btn-secondary" disabled={!text() || state() === 'running'} onClick={copy}>Copy</button>
-          <button class="btn-secondary" disabled={state() === 'running'} onClick={() => run(true)}>
-            {state() === 'running' ? 'Generating…' : '↻ Regenerate'}
-          </button>
-          <button class="btn-secondary" onClick={() => { current = ''; closeModal(); }}>Close</button>
+          <Show when={state() !== 'running'}>
+            <button class="btn-secondary" disabled={!text()} onClick={copy}>Copy</button>
+            <button class="btn-secondary" onClick={() => run(true)}>↻ Regenerate</button>
+          </Show>
+          <button class="btn-secondary" onClick={() => { current = ''; closeModal(); }}>{state() === 'running' ? 'Cancel' : 'Close'}</button>
         </>
       }
     >
       <div class="ai-explain" aria-live="polite" aria-busy={state() === 'running'}>
         <Show when={state() === 'running' && !text()}>
-          <div class="ai-progress"><span class="spinner" /> Asking the model…
-            <button class="btn-secondary" onClick={() => { current = ''; closeModal(); }}>Cancel</button></div>
+          <div class="ai-progress"><span class="spinner" /> Asking the model…</div>
         </Show>
         <Show when={error()}>
           {(msg) => {

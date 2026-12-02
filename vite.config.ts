@@ -9,7 +9,8 @@ const isTauri = process.env.TAURI_ENV_DEBUG !== undefined || process.env.TAURI_E
 export default defineConfig({
   plugins: [solidPlugin()],
   clearScreen: false,
-  server: { port: 1420, strictPort: true },
+  // The Rust crate (and its multi-GB target dir) is rebuilt by Tauri, not served by Vite.
+  server: { port: 1420, strictPort: true, watch: { ignored: ["**/src-tauri/**"] } },
   envPrefix: ["VITE_", "TAURI_"],
   build: {
     target: ["es2021", "chrome100", "safari13"],

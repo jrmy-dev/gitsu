@@ -12,15 +12,17 @@ import {
 } from '../stores/workdirStore';
 import type { WorkdirEntry, WorkdirSnapshot } from '../stores/workdirStore';
 import { SignatureBadge } from './SignatureBadge';
+import { snapshotSummary } from './graph/graphModel';
 import type { CommitDetailsInfo, BlameLineDTO, FileChange, HunkDTO, LfsChange } from '../types';
 import { formatBytes, lfsChangeFromDiff } from '../utils/lfs';
 import {
   parseUnifiedDiff, diffLineCount, toSplitRows, splitPath, fromHunkDTOs, hunkFlags, countChanges, lineKey, planLineStaging,
 } from '../utils/diffParser';
 import type { FileDiff, DiffHunk, DiffLine } from '../utils/diffParser';
-import { discardPrompt, statusCode, statusClass, statusTitle } from '../utils/fileStatus';
+import { discardPrompt, discardUndoNote, statusCode, statusClass, statusTitle } from '../utils/fileStatus';
+import { discardCoverage, reportUndoCoverage, type UndoCoverage } from '../utils/discardUndo';
 import type { WorkdirStatus } from '../utils/fileStatus';
-import { normalizeBlame } from '../utils/blame';
+import { normalizeBlame, startsBlameRun } from '../utils/blame';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { exactDate, formatDate } from '../utils/dateFormat';
 import { binaryNotice, formatCount, largeDiffNotice } from '../utils/diffNotice';
@@ -35,13 +37,14 @@ import { createToolbarFit, hiddenAt } from '../utils/toolbarFit';
 import { isImagePath } from '../utils/textFile';
 import type { Seg } from '../utils/highlight';
 import {
-  CodeText, createDiffHighlighter, DiffViewControls, FileActionButtons, useChangeNavigation, type SideRef,
+  CodeText, createDiffHighlighter, withWordDiff, DiffViewControls, FileActionButtons, useChangeNavigation, type SideRef,
 } from './fileview/shared';
 import { ImageDiff } from './fileview/ImageDiff';
 import { RestoreFiles } from './modals/RestoreFiles';
 import { openDiffTool } from '../externalTools';
 import { setDiffTarget } from '../stores/diffTarget';
 import { FileListBar } from './FileListParts';
+import { createFindHost, DIFF_FIND_SELECTOR, FindBar } from './FindBar';
 import {
   buildFileTree, filterFiles, flattenTree, loadFileListPrefs, saveFileListPrefs, sortFiles, type FileListPrefs,
 } from '../utils/fileTree';
@@ -64,8 +67,9 @@ interface ListItem {
   deletions?: number;
 }
 
-function initials(name: string): string {
-  return name.split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0]!.toUpperCase()).join('');
+/** First name of an author: the narrow inline-blame gutter shows it instead of ambiguous initials. */
+export function blameName(name: string): string {
+  return name.trim().split(/\s+/)[0] ?? '';
 }
 
 function isEditable(el: EventTarget | null): boolean {
@@ -122,9 +126,7 @@ export function Diff(props: DiffProps) {
     const w = wd();
     const n = w.staged.length + w.unstaged.length + w.conflicted.length;
     if (!n) return 'Working tree clean';
-    const parts = [`${w.staged.length} staged`, `${w.unstaged.length} unstaged`];
-    if (w.conflicted.length) parts.push(`${w.conflicted.length} conflicted`);
-    return `${n.toLocaleString('en')} changed file${n === 1 ? '' : 's'} (${parts.join(', ')}). Select a file in the list to see its changes.`;
+    return `${n.toLocaleString('en')} changed file${n === 1 ? '' : 's'} (${snapshotSummary(w)}). Select a file in the list to see its changes.`;
   };
   const [wdErr,     setWdErr]     = createSignal<string | null>(null);
 
@@ -327,7 +329,9 @@ export function Diff(props: DiffProps) {
   const canEdit = () => mode() === 'workdir' && !!wdEntry() && wdEntry()!.status !== 'Deleted' && wdEntry()!.side !== 'conflicted';
 
   let bodyEl: HTMLDivElement | undefined;
+  let rootEl: HTMLDivElement | undefined;
   useChangeNavigation(() => bodyEl);
+  const find = createFindHost(() => rootEl);
 
   // ── Blame (commit mode only: the backend blames committed content) ─────────
   const [blame, setBlame] = createSignal<Map<number, BlameLineDTO>>(new Map());
@@ -373,10 +377,10 @@ export function Diff(props: DiffProps) {
     const e = wdEntry(); if (!e || e.side === 'conflicted') return;
     const includeStaged = e.side === 'staged';
     const ok = await confirm({
-      ...discardPrompt(e.path, e.status, includeStaged),
+      ...discardPrompt(e.path, e.status, includeStaged, await discardCoverage(props.repoId, [e.path])),
       dangerConfirm: true,
     });
-    if (ok) await run(() => invoke('cmd_discard_changes', { repoId: props.repoId, path: e.path, includeStaged }), `Failed to discard ${e.path}`);
+    if (ok) await run(async () => reportUndoCoverage(await invoke<UndoCoverage>('cmd_discard_changes', { repoId: props.repoId, path: e.path, includeStaged })), `Failed to discard ${e.path}`);
   };
   const stageHunk = (idx: number) => {
     const path = selectedFilePath(); if (!path) return;
@@ -410,31 +414,33 @@ export function Diff(props: DiffProps) {
     const path = selectedFilePath(); const e = wdEntry();
     if (!path || !e) return;
     const staged = e.side === 'staged';
+    const undo = discardUndoNote(await discardCoverage(props.repoId, [path]));
     const ok = await confirmDestructive({
       title: 'Discard hunk?',
       message: staged
-        ? `This hunk is removed from the index and from ${path} on disk. This cannot be undone.`
-        : `This hunk's changes to ${path} will be lost. This cannot be undone.`,
+        ? `This hunk is removed from the index and from ${path} on disk. ${undo}`
+        : `This hunk's changes to ${path} will be lost. ${undo}`,
       confirmLabel: 'Discard hunk',
     });
-    if (ok) await run(() => invoke('cmd_discard_hunk', { repoId: props.repoId, path, hunkIdx: idx, staged }), 'Failed to discard hunk');
+    if (ok) await run(async () => reportUndoCoverage(await invoke<UndoCoverage>('cmd_discard_hunk', { repoId: props.repoId, path, hunkIdx: idx, staged })), 'Failed to discard hunk');
   };
   const discardSelectedLines = async () => {
     const path = selectedFilePath(); const sel = selLines(); const e = wdEntry();
     if (!path || !sel.size || !e) return;
     const staged = e.side === 'staged';
     const n = `${sel.size} line${sel.size > 1 ? 's' : ''}`;
+    const undo = discardUndoNote(await discardCoverage(props.repoId, [path]));
     const ok = await confirmDestructive({
       title: `Discard ${n}?`,
       message: staged
-        ? `The selected changes are removed from the index and from ${path} on disk. This cannot be undone.`
-        : `The selected changes to ${path} will be lost. This cannot be undone.`,
+        ? `The selected changes are removed from the index and from ${path} on disk. ${undo}`
+        : `The selected changes to ${path} will be lost. ${undo}`,
       confirmLabel: 'Discard',
     });
     if (!ok) return;
     const { addedRanges, removedRanges } = planLineStaging(sel);
     await run(async () => {
-      await invoke('cmd_discard_lines', { repoId: props.repoId, path, addedRanges, removedRanges, staged });
+      reportUndoCoverage(await invoke<UndoCoverage>('cmd_discard_lines', { repoId: props.repoId, path, addedRanges, removedRanges, staged }));
       showToast(`Discarded ${n}`, 'success');
     }, 'Failed to discard lines');
   };
@@ -525,6 +531,8 @@ export function Diff(props: DiffProps) {
   };
 
   const fit = createToolbarFit(7);
+  // A wide line in the previous file or hunk list must not leave the gutter scrolled out of view.
+  createEffect(on(() => [activePath(), fileDiff()?.hunks.length], () => { if (bodyEl) bodyEl.scrollLeft = 0; }, { defer: true }));
   // Anything that changes which controls the toolbar holds can change whether it wraps.
   createEffect(() => {
     activePath(); mode(); wdEntry()?.side; selLines().size; diffMode(); isSvg(); canEdit(); details();
@@ -570,7 +578,7 @@ export function Diff(props: DiffProps) {
   };
 
   return (
-    <div class="diff-viewer dv" data-mode={mode()}>
+    <div class="diff-viewer dv" data-mode={mode()} ref={rootEl}>
       {/* ── Header ── */}
       <div class="dv-head">
         <Show
@@ -613,7 +621,7 @@ export function Diff(props: DiffProps) {
                   <Show when={d().parents.length > 0}>
                     <span class="dv-dot">·</span>
                     <span class="dv-parents">
-                      {d().parents.length > 1 ? 'parents' : 'parent'}
+                      <span class="dv-parents-label">{d().parents.length > 1 ? 'parents' : 'parent'}</span>
                       <For each={d().parents}>
                         {(p) => <button class="dv-parent" title={`Select ${p}`} onClick={() => setSelectedCommitSha(p)}>{p.slice(0, 7)}</button>}
                       </For>
@@ -621,12 +629,13 @@ export function Diff(props: DiffProps) {
                   </Show>
                   <span class="dv-dot">·</span>
                   <span>{d().changed_files.length} file{d().changed_files.length === 1 ? '' : 's'}</span>
-                  <Show when={props.repoId}>{(id) => <SignatureBadge repoId={id()} sha={d().sha} showUnsigned />}</Show>
+                  {/* The stat comes before the optional chips so it stays on the first row at narrow widths. */}
+                  <Show when={commitTotals().a > 0}><span class="dv-add">+{formatCount(commitTotals().a)}</span></Show>
+                  <Show when={commitTotals().d > 0}><span class="dv-rem">−{formatCount(commitTotals().d)}</span></Show>
+                  <Show when={props.repoId}>{(id) => <SignatureBadge repoId={id()} sha={d().sha} />}</Show>
                   <Show when={d().changed_files.length > 0}>
                     <button class="dv-parent" title="Restore files of this commit into the working tree" onClick={() => setRestoring([])}>Restore files…</button>
                   </Show>
-                  <Show when={commitTotals().a > 0}><span class="dv-add">+{formatCount(commitTotals().a)}</span></Show>
-                  <Show when={commitTotals().d > 0}><span class="dv-rem">−{formatCount(commitTotals().d)}</span></Show>
                 </div>
               </div>
             )}
@@ -714,7 +723,7 @@ export function Diff(props: DiffProps) {
                     <button class="diff-tool-btn" onClick={() => setSelLines(new Set<string>())}>Clear</button>
                   </Show>
                   <button class="diff-tool-btn wt-danger" disabled={busy()} onClick={discardFile}>
-                    {wdEntry()!.status === 'Untracked' ? 'Delete' : 'Discard'}
+                    {wdEntry()!.status === 'Untracked' ? 'Delete…' : 'Discard'}
                   </button>
                   <button class="diff-tool-btn accent" disabled={busy()} onClick={stageFile}>Stage file</button>
                 </Show>
@@ -790,6 +799,9 @@ export function Diff(props: DiffProps) {
               <div class="dv-hint">Tip: click changed lines (Shift for a range) to {canUnstagePartial() ? 'unstage' : 'stage'} only those lines.{fullFile() ? ' Hunk buttons are available in the Hunks view.' : ''}</div>
             </Show>
 
+            <Show when={find.open()}>
+              <FindBar root={() => bodyEl} selector={DIFF_FIND_SELECTOR} onClose={find.close} />
+            </Show>
             <div class="dv-body" ref={bodyEl}>
               <Show when={imageView() && props.repoId}>
                 <ImageDiff repoId={props.repoId!} old={sides()!.old} new={sides()!.new} />
@@ -986,10 +998,12 @@ export function DiffBody(props: DiffBodyProps): JSX.Element {
 }
 
 function InlineHunk(props: DiffBodyProps & { hunk: DiffHunk }) {
+  const segsFor = withWordDiff(() => props.hunk.lines, props.highlight);
   return (
     <For each={props.hunk.lines}>
-      {(line) => {
+      {(line, i) => {
         const b = () => (props.blame && line.newNo != null ? props.blame.get(line.newNo) : undefined);
+        const prev = () => { const p = props.hunk.lines[i() - 1]; return props.blame && p?.newNo != null ? props.blame.get(p.newNo) : undefined; };
         const key = lineKey(line);
         const selectable = () => props.canStageHunks && !!key;
         return (
@@ -1000,13 +1014,13 @@ function InlineHunk(props: DiffBodyProps & { hunk: DiffHunk }) {
           >
             <Show when={props.blame}>
               <span class="dv-blame" title={b() ? `${b()!.author} · ${exactDate(b()!.date)}\n${b()!.sha.slice(0, 7)} ${b()!.message}` : ''}>
-                <Show when={b()}>{initials(b()!.author)} <span class="dv-blame-date">{formatDate(b()!.date, 'short')}</span></Show>
+                <Show when={startsBlameRun(prev(), b())}><span class="dv-blame-name">{blameName(b()!.author)}</span> <span class="dv-blame-date">{formatDate(b()!.date, 'short')}</span></Show>
               </span>
             </Show>
             <span class="dv-ln">{line.oldNo ?? ''}</span>
             <span class="dv-ln">{line.newNo ?? ''}</span>
             <span class="dv-sym">{line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '}</span>
-            <span class="dv-code"><CodeText text={line.content} segs={props.highlight?.(line)} /><Show when={line.noNewline}><span class="dv-eof" title="No newline at end of file">⊘</span></Show></span>
+            <span class="dv-code"><CodeText text={line.content} segs={segsFor(line)} /><Show when={line.noNewline}><span class="dv-eof" title="No newline at end of file">⊘</span></Show></span>
           </div>
         );
       }}
@@ -1016,14 +1030,15 @@ function InlineHunk(props: DiffBodyProps & { hunk: DiffHunk }) {
 
 function SplitHunk(props: { hunk: DiffHunk; highlight?: (line: DiffLine) => Seg[] | null }) {
   const rows = createMemo(() => toSplitRows(props.hunk.lines));
+  const segsFor = withWordDiff(() => props.hunk.lines, props.highlight);
   return (
     <For each={rows()}>
       {(row) => (
         <div class="dv-srow">
           <span class="dv-ln" classList={{ [row.left?.kind ?? 'none']: true }}>{row.left?.oldNo ?? ''}</span>
-          <span class="dv-code" classList={{ [row.left?.kind ?? 'none']: true }}>{row.left ? <CodeText text={row.left.content} segs={props.highlight?.(row.left)} /> : ''}</span>
+          <span class="dv-code" classList={{ [row.left?.kind ?? 'none']: true }}>{row.left ? <CodeText text={row.left.content} segs={segsFor(row.left)} /> : ''}</span>
           <span class="dv-ln" classList={{ [row.right?.kind ?? 'none']: true }}>{row.right?.newNo ?? ''}</span>
-          <span class="dv-code" classList={{ [row.right?.kind ?? 'none']: true }}>{row.right ? <CodeText text={row.right.content} segs={props.highlight?.(row.right)} /> : ''}</span>
+          <span class="dv-code" classList={{ [row.right?.kind ?? 'none']: true }}>{row.right ? <CodeText text={row.right.content} segs={segsFor(row.right)} /> : ''}</span>
         </div>
       )}
     </For>

@@ -24,8 +24,12 @@ import { setAgentsPanelOpen } from '../stores/agentStore';
 import { exportChanges, pickPatchToApply } from '../patches';
 import { diffPrefs, diffWrap, hasChangeNavigator, navigateChange, setDiffPrefs } from '../stores/diffPrefs';
 import '../stores/fileViewStore';
+import { graphPrefsFor, updateGraphPrefs } from '../components/graph/graphPrefs';
+import { hasFinder, openFind, openFindInFocus } from '../stores/findStore';
 import { graphNavigate } from '../components/graph/graphStore';
 import { confirm } from '../components/ConfirmDialog';
+import { discardUndoNote } from '../utils/fileStatus';
+import { discardCoverage, reportUndoCoverage, type UndoCoverage } from '../utils/discardUndo';
 import { showToast } from '../components/Toast';
 import { busyOp, exclusive, isRepoBusy, openConflictsIfNeeded, runFetch, runPull, runPush, runRedo, runUndo } from '../gitActions';
 import { setManagementOpen, setWorkspaceEditorRequested } from '../stores/repoLibrary';
@@ -125,16 +129,17 @@ async function discardAll(): Promise<void> {
     return;
   }
   if (!tracked.length) { showToast('No unstaged changes to tracked files', 'info'); return; }
+  const uncovered = await discardCoverage(id, tracked);
   const ok = await confirm({
     title: 'Discard all unstaged changes?',
-    message: `Unstaged changes in ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} will be lost. Untracked files are kept. This cannot be undone.`,
+    message: `Unstaged changes in ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} will be lost. Untracked files are kept. ${discardUndoNote(uncovered, tracked.length)}`,
     confirmLabel: 'Discard all',
     dangerConfirm: true,
   });
   if (!ok || activeRepoId() !== id) return;
   await exclusive(id, 'staging', async () => {
     try {
-      for (const path of tracked) await invoke('cmd_discard_changes', { repoId: id, path });
+      reportUndoCoverage(await invoke<UndoCoverage>('cmd_discard_files', { repoId: id, paths: tracked, includeStaged: false }));
       flashAction('Discarded unstaged changes');
     } catch (e) {
       toastError(e, 'Failed to discard changes');
@@ -252,6 +257,8 @@ export const APP_ACTIONS: AppAction[] = [
     run: () => { const on = !appSettings().syntax_highlighting; void updateAppSettings({ syntax_highlighting: on }); flashAction(on ? 'Syntax highlighting on' : 'Syntax highlighting off'); } },
   { id: 'diff.toggleWhitespace', title: 'Diff: ignore whitespace', category: 'View', keywords: ['-w', 'spaces', 'indentation'],
     run: () => { const on = !diffPrefs().ignoreWhitespace; setDiffPrefs({ ignoreWhitespace: on }); flashAction(on ? 'Ignoring whitespace in diffs' : 'Showing whitespace changes'); } },
+  { id: 'diff.toggleWordDiff', title: 'Diff: highlight changed words', category: 'View', keywords: ['word diff', 'intra-line', 'inline changes'],
+    run: () => { const on = !diffPrefs().wordDiff; setDiffPrefs({ wordDiff: on }); flashAction(on ? 'Word-level highlighting on' : 'Word-level highlighting off'); } },
   { id: 'diff.toggleWrap', title: 'Diff: toggle word wrap', category: 'View', keywords: ['wrap', 'long lines'],
     run: () => setDiffPrefs({ wrap: !diffWrap() }) },
   { id: 'diff.toggleFullFile', title: 'Diff: full file / hunks', category: 'View', keywords: ['context', 'whole file', 'hunks'],
@@ -352,7 +359,27 @@ export const APP_ACTIONS: AppAction[] = [
 
   // History
   { id: 'filterCommits', title: 'Find in commit graph', category: 'History', keys: ['Mod+F'], inInput: true, keywords: ['search', 'filter', 'sha', 'author'], ...R, enabled: repoReady,
-    run: () => { const el = document.querySelector<HTMLInputElement>('.filter-input'); el?.focus(); el?.select(); } },
+    run: () => {
+      // Inside a file view, diff or editor the same combo finds in that view.
+      if (openFindInFocus()) return;
+      const el = document.querySelector<HTMLInputElement>('.filter-input'); el?.focus(); el?.select();
+    } },
+  { id: 'findInView', title: 'Find in file or diff', category: 'View', keywords: ['search text', 'find in file', 'ctrl+f', 'next match'],
+    enabled: () => hasFinder() || 'Open a file or a diff first', run: () => { openFind(); } },
+  { id: 'graph.smartVisibility', title: 'Graph: toggle smart branch visibility', category: 'History', ...R,
+    keywords: ['only current branch', 'upstream', 'target', 'hide other branches', 'focus', 'solo'],
+    enabled: () => {
+      const r = getActiveRepo();
+      if (!r) return 'Open a repository first';
+      return r.branch ? true : 'Check out a branch first (HEAD is detached)';
+    },
+    run: () => {
+      const path = getActiveRepo()?.path;
+      if (!path) return;
+      const on = !graphPrefsFor(path).smart;
+      updateGraphPrefs(path, p => ({ ...p, smart: on }));
+      flashAction(on ? 'Showing the current branch, its upstream and target branches' : 'Showing all branches');
+    } },
   { id: 'goToCommit', title: 'Go to commit…', category: 'History', keywords: ['find commit', 'sha', 'jump', 'log'], ...R, enabled: repoReady, picker: 'commit', run: () => openPalette({ picker: 'commit' }) },
   { id: 'search', title: 'Search history…', category: 'History', keys: ['Mod+Alt+F'], inInput: true, keywords: ['keyword', 'semantic', 'find commit'], ...R, enabled: repoReady, run: () => openModal('search') },
 

@@ -143,6 +143,62 @@ pub fn prepare_local(repo_path: &str, local: &str, target: git2::Oid, upstream: 
     Ok(())
 }
 
+/// What the compare view needs from a pull request that may not be fetched yet.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PrHeadFetch {
+    pub head: String,
+    /// Where the head branched off the base: the "base...head" left side.
+    pub merge_base: Option<String>,
+}
+
+/// Fetches the pull request's head (without checking anything out) and finds its merge base with
+/// `base_sha` (fetching the base remote once when that commit is missing). The head stays
+/// referenced by `refs/gitsu/pr-head/<n>` so its objects are not collected.
+pub fn fetch_pr_head(repo_path: &str, src: &PrSource, base_sha: Option<&str>, known_head: Option<&str>) -> Result<PrHeadFetch, String> {
+    let scratch = format!("refs/gitsu/pr-head/{}", src.number);
+    let local = known_head.and_then(|s| git2::Oid::from_str(s).ok()).filter(|oid| open(repo_path).ok().is_some_and(|r| r.find_commit(*oid).is_ok()));
+    let mut head = local;
+    if let Some(oid) = local {
+        // Already fetched: nothing to download, but keep the commit referenced.
+        if let Ok(repo) = open(repo_path) {
+            let _ = repo.reference(&scratch, oid, true, "gitsu: pull request head");
+        }
+    } else if let Some(pr_ref) = &src.pr_ref {
+        if !valid_pr_ref(pr_ref, src.number) {
+            return Err(format!("Unexpected pull request ref '{}'", pr_ref));
+        }
+        GitEngine::fetch_refspecs(repo_path, &src.base_remote, &[format!("+{}:{}", pr_ref, scratch)]).map_err(crate::error::user_error)?;
+        head = open(repo_path)?.find_reference(&scratch).ok().and_then(|r| r.peel_to_commit().ok()).map(|c| c.id());
+    } else {
+        // No service ref (Bitbucket): the branch itself, on the base repository or on the fork.
+        let remote = match &src.fork {
+            Some((name, url)) => Some(ensure_fork_remote(repo_path, &src.base_remote, name, url)?),
+            None if src.same_repo => Some(src.base_remote.clone()),
+            None => None,
+        };
+        if let Some(remote) = remote {
+            GitEngine::fetch(repo_path, Some(&remote)).map_err(crate::error::user_error)?;
+            head = tip_of(&open(repo_path)?, &format!("{}/{}", remote, src.branch), BranchType::Remote);
+        }
+    }
+    let head = head.ok_or_else(|| format!("The head of this pull request cannot be fetched: '{}' may have been deleted, or it comes from a fork without a service ref", src.branch))?;
+    let merge_base = match base_sha.and_then(|s| git2::Oid::from_str(s).ok()) {
+        Some(base) => {
+            let find = |repo: &Repository| repo.merge_base(base, head).ok();
+            let repo = open(repo_path)?;
+            match find(&repo) {
+                Some(mb) => Some(mb),
+                None => {
+                    GitEngine::fetch(repo_path, Some(&src.base_remote)).map_err(crate::error::user_error)?;
+                    find(&open(repo_path)?)
+                }
+            }
+        }
+        None => None,
+    };
+    Ok(PrHeadFetch { head: head.to_string(), merge_base: merge_base.map(|o| o.to_string()) })
+}
+
 /// Fetches the pull request's head (its service ref when there is one, the branch otherwise),
 /// prepares `local` (see `prepare_local`), then checks it out or adds a worktree for it.
 /// Returns the upstream of the local branch ("" when there is none: deleted fork).
@@ -322,6 +378,39 @@ mod tests {
         assert!(git(&clone, &["for-each-ref", "refs/gitsu"]).is_empty(), "scratch ref removed");
         let bad = PrSource { pr_ref: Some("refs/heads/main".into()), ..src };
         assert!(checkout_pr(&clone, &bad, "x", None).unwrap_err().contains("Unexpected"));
+    }
+
+    #[test]
+    fn pr_head_is_fetched_without_touching_the_checkout() {
+        let (_d, up, clone, pr_head) = pr_setup();
+        let main_tip = git(&up, &["rev-parse", "main"]);
+        let src = PrSource {
+            base_remote: "origin".into(),
+            pr_ref: Some("refs/pull/5/head".into()),
+            fork: None,
+            same_repo: false,
+            branch: "pr-work".into(),
+            number: 5,
+        };
+        let fetched = fetch_pr_head(&clone, &src, Some(&main_tip), None).unwrap();
+        assert_eq!(fetched.head, pr_head);
+        assert_eq!(fetched.merge_base.as_deref(), Some(main_tip.as_str()));
+        assert_eq!(git(&clone, &["rev-parse", "refs/gitsu/pr-head/5"]), pr_head);
+        assert_eq!(git(&clone, &["symbolic-ref", "--short", "HEAD"]), "main");
+        let no_ref = PrSource { pr_ref: None, same_repo: false, ..src.clone() };
+        assert!(fetch_pr_head(&clone, &no_ref, None, None).unwrap_err().contains("cannot be fetched"));
+        // Without a service ref (Bitbucket) a branch of the base repository is fetched by name.
+        let branch_only = PrSource { pr_ref: None, same_repo: true, branch: "develop".into(), ..src.clone() };
+        assert_eq!(fetch_pr_head(&clone, &branch_only, None, None).unwrap().head, git(&clone, &["rev-parse", "origin/develop"]));
+        // A fork without a service ref needs a remote on the base host: a local path is refused.
+        let fork_only = PrSource { pr_ref: None, same_repo: false, fork: Some(("jane".into(), "https://example.com/jane/r.git".into())), ..src.clone() };
+        assert!(fetch_pr_head(&clone, &fork_only, None, None).is_err());
+        // A head that is already local is used as is, without a fetch.
+        let again = fetch_pr_head(&clone, &no_ref, Some(&main_tip), Some(&pr_head)).unwrap();
+        assert_eq!(again.head, pr_head);
+        assert_eq!(again.merge_base.as_deref(), Some(main_tip.as_str()));
+        let bad = PrSource { pr_ref: Some("refs/heads/main".into()), ..src };
+        assert!(fetch_pr_head(&clone, &bad, None, None).unwrap_err().contains("Unexpected"));
     }
 
     #[test]

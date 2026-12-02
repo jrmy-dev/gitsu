@@ -1,5 +1,5 @@
 use super::{blocking, blocking_write, repo_path_of, write_lock};
-use crate::agents::{cli, hooks, status, worktrees};
+use crate::agents::{cli, hooks, integrations, status, worktrees};
 
 #[tauri::command]
 pub async fn cmd_detect_agents() -> Result<Vec<cli::AgentCli>, String> {
@@ -60,4 +60,20 @@ pub async fn cmd_uninstall_claude_hooks() -> Result<hooks::HooksState, String> {
 #[tauri::command]
 pub async fn cmd_agent_statuses() -> Result<Vec<status::AgentState>, String> {
     Ok(status::current())
+}
+
+/// Live-status integration of every agent but Claude Code: installed or not, or why it is unavailable.
+#[tauri::command]
+pub async fn cmd_agent_integrations() -> Result<Vec<integrations::IntegrationState>, String> {
+    blocking(|| Ok(integrations::states())).await
+}
+
+#[tauri::command]
+pub async fn cmd_install_agent_integration(agent: String) -> Result<integrations::IntegrationState, String> {
+    blocking(move || integrations::install(&agent)).await
+}
+
+#[tauri::command]
+pub async fn cmd_uninstall_agent_integration(agent: String) -> Result<integrations::IntegrationState, String> {
+    blocking(move || integrations::uninstall(&agent)).await
 }

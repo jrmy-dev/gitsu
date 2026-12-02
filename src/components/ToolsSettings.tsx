@@ -86,6 +86,15 @@ export function ToolsSettings(): JSX.Element {
       <ToolRow id="settings-merge-tool" label="Merge tool" setting="merge_tool" command="merge_tool_command"
         none="None" options={[...gitOption(detectedTools()?.git_merge_tool, 'merge.tool'), ...toOptions(detectedTools()?.diff_tools)]}
         placeholders="$BASE, $LOCAL (ours), $REMOTE (theirs), $MERGED (the file to write)" example={'mymerge "$BASE" "$LOCAL" "$REMOTE" -o "$MERGED"'} />
+      <label class="form-checkbox">
+        <input
+          type="checkbox"
+          checked={appSettings().delete_orig_after_merge}
+          onChange={e => void updateAppSettings({ delete_orig_after_merge: e.currentTarget.checked })}
+        />
+        Delete <code>.orig</code> backup files after merging
+      </label>
+      <p class="settings-hint">Merge tools leave <code>file.orig</code> next to a file they resolved. It is removed once the conflict is resolved, unless Git tracks a file with that name.</p>
       <p class="settings-hint">Named diff and merge tools run through Git (<code>git difftool</code> / <code>git mergetool --tool=…</code>); Git's merge tool stages the file when the tool reports success.</p>
     </div>
   );

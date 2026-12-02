@@ -10,14 +10,33 @@ function useDialogFocus(getRoot: () => HTMLElement | undefined, initial: () => H
   });
 }
 
+/** Warning triangle shared by the danger and trust dialogs. */
+export function WarningIcon() {
+  return (
+    <span class="confirm-icon" aria-hidden="true">
+      <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 1.8 14.6 13.4H1.4L8 1.8Z" /><path d="M8 6.4v3.2" /><circle cx="8" cy="11.5" r="0.4" fill="currentColor" />
+      </svg>
+    </span>
+  );
+}
+
 export interface ConfirmOptions {
   title: string;
   message: string;
   /** Optional monospace block (SHA, reflog entry, path...) shown under the message. */
   detail?: string;
+  /** Label shown directly above `detail` ("Likely conflicts (2 files)"). */
+  detailLabel?: string;
+  /** A risk sentence, emphasised, shown after the message and the detail. */
+  warning?: string;
+  /** A secondary closing line (the Undo note), shown last. */
+  note?: string;
   confirmLabel?: string;
   cancelLabel?: string;
   dangerConfirm?: boolean;
+  /** A trust decision: warning icon and colour, and the risky confirm button is not the accent one. */
+  warn?: boolean;
   /** A third button between Cancel and the confirm button (see `confirmChoice`). */
   extraLabel?: string;
 }
@@ -100,13 +119,13 @@ export function ConfirmProvider(props: ParentProps) {
           let card: HTMLDivElement | undefined;
           const ids = { title: createUniqueId(), message: createUniqueId() };
           // Destructive dialogs focus Cancel, so a reflexive Enter never discards work.
-          useDialogFocus(() => card, () => card?.querySelector<HTMLElement>(p().dangerConfirm ? '.confirm-cancel' : '.confirm-ok'));
+          useDialogFocus(() => card, () => card?.querySelector<HTMLElement>(p().dangerConfirm || p().warn ? '.confirm-cancel' : '.confirm-ok'));
           return (
           <div class="confirm-backdrop" onClick={() => settle(false)}>
             <div
               ref={card}
               class="confirm-dialog gitsu-fadein"
-              classList={{ 'is-danger': !!p().dangerConfirm }}
+              classList={{ 'is-danger': !!p().dangerConfirm, 'is-warn': !!p().warn && !p().dangerConfirm }}
               role="alertdialog"
               aria-modal="true"
               aria-labelledby={ids.title}
@@ -114,19 +133,16 @@ export function ConfirmProvider(props: ParentProps) {
               onClick={(e) => e.stopPropagation()}
             >
               <div class="confirm-head">
-                <Show when={p().dangerConfirm}>
-                  <span class="confirm-icon" aria-hidden="true">
-                    <svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M8 1.8 14.6 13.4H1.4L8 1.8Z" /><path d="M8 6.4v3.2" /><circle cx="8" cy="11.5" r="0.4" fill="currentColor" />
-                    </svg>
-                  </span>
-                </Show>
+                <Show when={p().dangerConfirm || p().warn}><WarningIcon /></Show>
                 <h3 class="confirm-title" id={ids.title}>{p().title}</h3>
               </div>
               <p class="confirm-message" id={ids.message}>{p().message}</p>
               <Show when={p().detail}>
+                <Show when={p().detailLabel}><p class="confirm-detail-label">{p().detailLabel}</p></Show>
                 <pre class="confirm-detail">{p().detail}</pre>
               </Show>
+              <Show when={p().warning}><p class="confirm-warning">{p().warning}</p></Show>
+              <Show when={p().note}><p class="confirm-note">{p().note}</p></Show>
               <div class="confirm-actions">
                 <button class="btn-secondary confirm-cancel" onClick={() => settle(false)}>{p().cancelLabel ?? 'Cancel'}</button>
                 <Show when={p().extraLabel && p().onExtra}>
@@ -134,7 +150,7 @@ export function ConfirmProvider(props: ParentProps) {
                 </Show>
                 <button
                   class="btn-primary confirm-ok"
-                  classList={{ 'confirm-danger': !!p().dangerConfirm }}
+                  classList={{ 'confirm-danger': !!p().dangerConfirm, 'confirm-warn': !!p().warn && !p().dangerConfirm }}
                   onClick={() => settle(true)}
                 >
                   {p().confirmLabel ?? 'Confirm'}
