@@ -52,7 +52,7 @@ fn token_char(c: char) -> bool {
 /// (`upper_digits`: only A-Z and 0-9, like AWS key ids).
 fn has_token(text: &str, prefix: &str, min: usize, upper_digits: bool) -> bool {
     text.match_indices(prefix).any(|(i, _)| {
-        let word_start = text[..i].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
+        let word_start = text[..i].chars().next_back().map_or(true, |c| !c.is_ascii_alphanumeric());
         let rest = &text[i + prefix.len()..];
         let n = rest
             .chars()

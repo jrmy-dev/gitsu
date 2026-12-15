@@ -290,3 +290,7 @@ label.form-label.merge-into-label { margin: 0; }
 .lc-license-row { display: grid; grid-template-columns: 1fr; gap: 10px; }
 .lc-license-row.with-holder { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 84px; }
 .lc-license-row > div { display: flex; flex-direction: column; min-width: 0; }
+/* A choice that discards work (checkout dialog: reset over local commits). */
+.form-checkbox.diverged-danger { color: var(--removed); }
+/* Prefilled prompt values are selected on open: use the app's tint, not the native blue. */
+.prompt-input::selection { background: color-mix(in oklch, var(--focus-ring) 35%, transparent); color: inherit; }

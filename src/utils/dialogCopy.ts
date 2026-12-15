@@ -270,3 +270,26 @@ export function forgetCredentialsResult(r: { hosts: string[]; accounts: number; 
   if (r.errors.length) return { title: 'Some credentials could not be forgotten', detail: [done ? `Removed ${done}.` : '', ...r.errors].filter(Boolean).join('\n') };
   return { title: done ? 'Saved credentials forgotten' : 'No saved credentials', detail: r.hosts.length ? r.hosts.join(', ') : undefined };
 }
+
+/**
+ * Aborting a merge, rebase, cherry-pick, revert or patch application: one wording for the banner and
+ * the resolver. `operation` is the lower-case noun ("merge"); `branch` is where the operation runs.
+ */
+export function abortCopy(operation: string, branch?: string | null): ConfirmCopy {
+  // A rebase runs on a detached HEAD, so the repository's current label is never the rebased branch.
+  const where = branch && branch !== 'HEAD' && operation !== 'rebase' ? refLabel(branch) : 'the branch';
+  if (operation === 'patch application') {
+    return {
+      title: 'Abort applying the patches?',
+      message: `Your conflict resolutions are discarded and ${where} goes back to how it was before the patches were applied.`,
+      confirmLabel: 'Abort patch application',
+      dangerConfirm: true,
+    };
+  }
+  return {
+    title: `Abort the ${operation}?`,
+    message: `Your conflict resolutions are discarded and ${where} goes back to how it was before the ${operation}.`,
+    confirmLabel: `Abort ${operation}`,
+    dangerConfirm: true,
+  };
+}

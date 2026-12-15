@@ -82,23 +82,6 @@ export function DivergedCheckout(props: { repoId: string } & DivergedCheckoutPro
           Your local branch <span class="mono">{st.local}</span> differs from <span class="mono">{props.remoteBranch}</span>:
           {' '}{st.ahead ? `${plural(st.ahead, 'commit')} only on ${st.local}` : `no commit of its own`}, {plural(st.behind, 'commit')} only on {props.remoteBranch}.
         </p>
-        <label class="form-checkbox">
-          <input type="radio" name="diverged" checked={choice() === 'reset'} onChange={() => setChoice('reset')} />
-          Reset <span class="mono">{st.local}</span> to <span class="mono">{props.remoteBranch}</span>
-        </label>
-        <Show when={choice() === 'reset' && st.ahead > 0}>
-          <div class="modal-hint" style="margin-left:22px">
-            These commits leave {st.local}; Gitsu keeps them under <span class="mono">refs/gitsu-backup/branches/{st.local}/…</span>:
-            <pre class="confirm-detail"><For each={st.unpushed}>{(c) => <>{c}{'\n'}</>}</For>{st.ahead > st.unpushed.length ? `… and ${st.ahead - st.unpushed.length} more` : ''}</pre>
-            <label class="form-checkbox">
-              <input type="checkbox" checked={confirmLoss()} onChange={e => setConfirmLoss(e.currentTarget.checked)} />
-              Remove {plural(st.ahead, 'commit')} from {st.local}
-            </label>
-          </div>
-        </Show>
-        <Show when={choice() === 'reset' && st.is_head}>
-          <p class="modal-hint" style="margin-left:22px">It is the current branch: its files are updated, and the reset is refused if it would overwrite local changes.</p>
-        </Show>
         <label class="form-checkbox" style="margin-top:8px">
           <input type="radio" name="diverged" checked={choice() === 'local'} onChange={() => setChoice('local')} />
           Check out <span class="mono">{st.local}</span> as it is
@@ -110,6 +93,28 @@ export function DivergedCheckout(props: { repoId: string } & DivergedCheckoutPro
         <Show when={choice() === 'new'}>
           <input class="form-input mono" aria-label="New branch name" style="margin-left:22px;width:calc(100% - 22px)" value={newName()} onInput={e => setNewName(e.currentTarget.value)} />
           <Show when={nameError()}><span class="form-error">{nameError()}</span></Show>
+        </Show>
+        <label class="form-checkbox" style="margin-top:8px" classList={{ 'diverged-danger': st.ahead > 0 }}>
+          <input type="radio" name="diverged" checked={choice() === 'reset'} onChange={() => setChoice('reset')} />
+          Reset <span class="mono">{st.local}</span> to <span class="mono">{props.remoteBranch}</span>
+        </label>
+        <Show when={st.ahead > 0 && choice() !== 'reset'}>
+          <p class="modal-hint" style="margin-left:22px">
+            Removes {plural(st.ahead, 'local commit')} from {st.local}. A backup reference is kept.
+          </p>
+        </Show>
+        <Show when={choice() === 'reset' && st.ahead > 0}>
+          <div class="modal-hint" style="margin-left:22px">
+            You lose {plural(st.ahead, 'local commit')}. They leave {st.local}; Gitsu keeps them under <span class="mono">refs/gitsu-backup/branches/{st.local}/…</span>:
+            <pre class="confirm-detail"><For each={st.unpushed}>{(c) => <>{c}{'\n'}</>}</For>{st.ahead > st.unpushed.length ? `… and ${st.ahead - st.unpushed.length} more` : ''}</pre>
+            <label class="form-checkbox">
+              <input type="checkbox" checked={confirmLoss()} onChange={e => setConfirmLoss(e.currentTarget.checked)} />
+              Remove {plural(st.ahead, 'commit')} from {st.local}
+            </label>
+          </div>
+        </Show>
+        <Show when={choice() === 'reset' && st.is_head}>
+          <p class="modal-hint" style="margin-left:22px">It is the current branch: its files are updated, and the reset is refused if it would overwrite local changes.</p>
         </Show>
       </div>
     </ModalFrame>

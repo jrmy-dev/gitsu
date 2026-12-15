@@ -977,37 +977,29 @@ mod tests {
         let snap = snapshot(&path, &all()).unwrap();
         let groups = vec![GroupSpec { message: "line 28".into(), units: refs(&snap, &["u2"]) }];
         apply(&path, &all(), &snap.fingerprint, &groups, false, true).unwrap();
-        assert_eq!(git(&path, &["show", "HEAD:a.txt"]) + "
-", numbered(30, &[28]));
+        assert_eq!(git(&path, &["show", "HEAD:a.txt"]) + "\n", numbered(30, &[28]));
         // Committing the staged state next must not revert line 28.
-        assert_eq!(git(&path, &["show", ":a.txt"]) + "
-", numbered(30, &[2, 28]));
+        assert_eq!(git(&path, &["show", ":a.txt"]) + "\n", numbered(30, &[2, 28]));
         assert_eq!(git(&path, &["status", "--porcelain"]), "M  a.txt");
     }
 
     #[test]
     fn index_only_changes_and_submodule_bumps_survive_composing() {
         let (_d, path) = repo();
-        write(&path, "a.txt", "a
-");
-        write(&path, "b.txt", "b
-");
+        write(&path, "a.txt", "a\n");
+        write(&path, "b.txt", "b\n");
         commit_all(&path, "init");
         let head = git(&path, &["rev-parse", "HEAD"]);
         // b.txt: a change staged, then undone in the work tree (only the index has it).
-        write(&path, "b.txt", "staged b
-");
+        write(&path, "b.txt", "staged b\n");
         git(&path, &["add", "b.txt"]);
-        write(&path, "b.txt", "b
-");
+        write(&path, "b.txt", "b\n");
         // A staged submodule entry (gitlink), which the snapshot leaves out.
         git(&path, &["update-index", "--add", "--cacheinfo", &format!("160000,{head},sub")]);
-        write(&path, "a.txt", "changed a
-");
+        write(&path, "a.txt", "changed a\n");
         for source in [all(), ComposeSource::Working { scope: "staged".into() }] {
             if matches!(&source, ComposeSource::Working { scope } if scope == "staged") {
-                write(&path, "a.txt", "changed again
-");
+                write(&path, "a.txt", "changed again\n");
                 git(&path, &["add", "a.txt"]);
             }
             let snap = snapshot(&path, &source).unwrap();
@@ -1022,8 +1014,7 @@ mod tests {
     #[test]
     fn composing_keeps_skip_worktree_flags_of_other_files() {
         let (_d, path) = repo_with_changes();
-        write(&path, "c.txt", "c
-");
+        write(&path, "c.txt", "c\n");
         git(&path, &["add", "c.txt"]);
         git(&path, &["commit", "-q", "-m", "c"]);
         git(&path, &["update-index", "--skip-worktree", "c.txt"]);

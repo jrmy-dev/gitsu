@@ -253,21 +253,12 @@ mod tests {
         assert!(info.creates && info.content.is_empty());
         assert!(info.path.ends_with(OWN_TEMPLATE_FILE));
 
-        let written = write_template_file(&path, None, "feat: 
-
-# why
-").unwrap();
+        let written = write_template_file(&path, None, "feat: \n\n# why\n").unwrap();
         assert!(written.ends_with(OWN_TEMPLATE_FILE));
-        assert_eq!(commit_template(&path, None).unwrap().template.as_deref(), Some("feat: 
-
-# why
-"));
+        assert_eq!(commit_template(&path, None).unwrap().template.as_deref(), Some("feat: \n\n# why\n"));
         let again = read_template_file(&path, None).unwrap();
         assert!(!again.creates);
-        assert_eq!(again.content, "feat: 
-
-# why
-");
+        assert_eq!(again.content, "feat: \n\n# why\n");
 
         // An existing local setting is edited in place.
         std::fs::write(dir.path().join(".gitmessage"), "old").unwrap();

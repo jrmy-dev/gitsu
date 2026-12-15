@@ -226,13 +226,15 @@ pub async fn list(provider: &ProviderType, token: &str) -> Result<AccountKeys, S
 /// Requests still needed given the keys already on the account: (to send, lists where the key
 /// already is). GitLab holds an SSH key once with one usage type and cannot add it again: a
 /// key present without every requested use is an error explaining what to change.
+type UploadRequest = (KeyList, String, Value);
+
 pub fn pending_requests(
     provider: &ProviderType,
-    requests: Vec<(KeyList, String, Value)>,
+    requests: Vec<UploadRequest>,
     key: &NewKey<'_>,
     fingerprint: Option<&str>,
     existing: &[AccountKey],
-) -> Result<(Vec<(KeyList, String, Value)>, Vec<KeyList>), String> {
+) -> Result<(Vec<UploadRequest>, Vec<KeyList>), String> {
     let present = |list: KeyList| match key {
         NewKey::Ssh { key, .. } => existing.iter().any(|k| k.list == list && same_ssh_key(&k.key, key)),
         NewKey::Gpg { .. } => fingerprint.is_some_and(|f| gpg_key_listed(existing, f)),
@@ -371,17 +373,17 @@ mod tests {
         let auth = AccountKey { id: "1".into(), title: "A".into(), list: KeyList::SshAuth, key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEz4yL0rX5sd7Ah1gOOnGB9dQOdT0LXvEdycQyz1kgW3 old".into() };
         let key = NewKey::Ssh { key: SSH, auth: true, signing: true };
         let reqs = upload_requests(&ProviderType::GitHub, "T", &key).unwrap();
-        let (todo, already) = pending_requests(&ProviderType::GitHub, reqs, &key, None, &[auth.clone()]).unwrap();
+        let (todo, already) = pending_requests(&ProviderType::GitHub, reqs, &key, None, std::slice::from_ref(&auth)).unwrap();
         assert_eq!(todo.iter().map(|r| r.0).collect::<Vec<_>>(), [KeyList::SshSigning]);
         assert_eq!(already, [KeyList::SshAuth]);
 
         // GitLab: an auth-only key cannot be given the signing use by adding it again.
         let reqs = upload_requests(&ProviderType::GitLab, "T", &key).unwrap();
-        let err = pending_requests(&ProviderType::GitLab, reqs, &key, None, &[auth.clone()]).unwrap_err();
+        let err = pending_requests(&ProviderType::GitLab, reqs, &key, None, std::slice::from_ref(&auth)).unwrap_err();
         assert!(err.contains("not for signing") && err.contains("\"A\""), "{err}");
         let auth_only = NewKey::Ssh { key: SSH, auth: true, signing: false };
         let reqs = upload_requests(&ProviderType::GitLab, "T", &auth_only).unwrap();
-        let (todo, already) = pending_requests(&ProviderType::GitLab, reqs, &auth_only, None, &[auth.clone()]).unwrap();
+        let (todo, already) = pending_requests(&ProviderType::GitLab, reqs, &auth_only, None, std::slice::from_ref(&auth)).unwrap();
         assert!(todo.is_empty() && already == [KeyList::SshAuth]);
         let both = AccountKey { list: KeyList::SshSigning, ..auth.clone() };
         let reqs = upload_requests(&ProviderType::GitLab, "T", &key).unwrap();
@@ -394,7 +396,7 @@ mod tests {
         let gpg_key = NewKey::Gpg { armored: "-----BEGIN PGP PUBLIC KEY BLOCK-----" };
         let listed = AccountKey { id: "2".into(), title: "G".into(), list: KeyList::Gpg, key: "3262EFF25BA0D270".into() };
         let reqs = upload_requests(&ProviderType::GitHub, "T", &gpg_key).unwrap();
-        let (todo, _) = pending_requests(&ProviderType::GitHub, reqs.clone(), &gpg_key, Some("AAAA3262EFF25BA0D270"), &[listed.clone()]).unwrap();
+        let (todo, _) = pending_requests(&ProviderType::GitHub, reqs.clone(), &gpg_key, Some("AAAA3262EFF25BA0D270"), std::slice::from_ref(&listed)).unwrap();
         assert!(todo.is_empty());
         let (todo, _) = pending_requests(&ProviderType::GitHub, reqs, &gpg_key, Some("AAAABBBBCCCCDDDDEEEE"), &[listed]).unwrap();
         assert_eq!(todo.len(), 1);

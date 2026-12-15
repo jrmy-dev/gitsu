@@ -30,7 +30,7 @@ import { AuthorAvatar } from './graph/AuthorAvatar';
 import { useConfirm } from './ConfirmDialog';
 import { confirmDestructive } from '../utils/destructive';
 import { showToast } from './Toast';
-import { diffPrefs, diffViewArg, diffViewKey, diffWrap, setDiffPrefs } from '../stores/diffPrefs';
+import { diffPrefs, diffViewArg, diffViewKey, diffWrap, navigateChange, setDiffPrefs } from '../stores/diffPrefs';
 import { openFileView, WORKTREE } from '../stores/fileViewStore';
 import { OverflowMenu, type OverflowItem } from './OverflowMenu';
 import { createToolbarFit, hiddenAt } from '../utils/toolbarFit';
@@ -530,7 +530,7 @@ export function Diff(props: DiffProps) {
     );
   };
 
-  const fit = createToolbarFit(7);
+  const fit = createToolbarFit(8);
   // A wide line in the previous file or hunk list must not leave the gutter scrolled out of view.
   createEffect(on(() => [activePath(), fileDiff()?.hunks.length], () => { if (bodyEl) bodyEl.scrollLeft = 0; }, { defer: true }));
   // Anything that changes which controls the toolbar holds can change whether it wraps.
@@ -574,6 +574,15 @@ export function Diff(props: DiffProps) {
       });
     }
     if (isSvg()) add(1, { label: 'SVG source', checked: svgAsText(), onClick: () => setSvgAsText(v => !v) });
+    if (!fileDiff()?.binary) {
+      const layout = diffPrefs().layout;
+      add(8, { label: 'Inline view', sepBefore: true, checked: diffMode() === 'inline', onClick: () => setDiffMode('inline') });
+      add(8, { label: 'Split view', checked: diffMode() === 'split', onClick: () => setDiffMode('split') });
+      add(8, { label: 'Changed parts only', checked: layout === 'hunks', onClick: () => setDiffPrefs({ layout: 'hunks' }) });
+      add(8, { label: 'Whole file', checked: layout === 'full', onClick: () => setDiffPrefs({ layout: 'full' }) });
+      add(8, { label: 'Previous change', onClick: () => navigateChange(-1) });
+      add(8, { label: 'Next change', onClick: () => navigateChange(1) });
+    }
     return items;
   };
 
@@ -723,7 +732,7 @@ export function Diff(props: DiffProps) {
                     <button class="diff-tool-btn" onClick={() => setSelLines(new Set<string>())}>Clear</button>
                   </Show>
                   <button class="diff-tool-btn wt-danger" disabled={busy()} onClick={discardFile}>
-                    {wdEntry()!.status === 'Untracked' ? 'Delete…' : 'Discard'}
+                    {wdEntry()!.status === 'Untracked' ? 'Delete permanently…' : 'Discard'}
                   </button>
                   <button class="diff-tool-btn accent" disabled={busy()} onClick={stageFile}>Stage file</button>
                 </Show>
@@ -742,7 +751,7 @@ export function Diff(props: DiffProps) {
                   <button class="diff-tool-btn" disabled={busy()} onClick={unstageFile}>Unstage file</button>
                 </Show>
                 <Show when={!fileDiff()?.binary}>
-                <div class="diff-seg">
+                <div class="diff-seg tb-p8">
                   <button class="diff-seg-btn" classList={{ active: diffMode() === 'inline' }} aria-pressed={diffMode() === 'inline'} onClick={() => setDiffMode('inline')}>Inline</button>
                   <button class="diff-seg-btn" classList={{ active: diffMode() === 'split' }} aria-pressed={diffMode() === 'split'} onClick={() => setDiffMode('split')}>Split</button>
                 </div>
@@ -795,7 +804,7 @@ export function Diff(props: DiffProps) {
             <Show when={mode() === 'workdir' && whitespaceIgnored() && (wdEntry()?.side === 'unstaged' || wdEntry()?.side === 'staged') && wdEntry()?.status !== 'Untracked'}>
               <div class="dv-notice">Whitespace changes are hidden: hunk and line staging are disabled. Turn off “Ignore whitespace” to stage parts of this file.</div>
             </Show>
-            <Show when={canPartial() && diffMode() === 'inline'}>
+            <Show when={canPartial() && diffMode() === 'inline' && selLines().size === 0}>
               <div class="dv-hint">Tip: click changed lines (Shift for a range) to {canUnstagePartial() ? 'unstage' : 'stage'} only those lines.{fullFile() ? ' Hunk buttons are available in the Hunks view.' : ''}</div>
             </Show>
 

@@ -11,6 +11,7 @@ import { shortcutHint } from '../shortcuts';
 import { disambiguateRepoNames } from '../utils/shellUtils';
 import { tabsToClose, type TabGroup } from '../utils/tabs';
 import { branchLabel } from '../utils/refNames';
+import { activeOperationLabel } from '../stores/operationState';
 import { isContextMenuKey, menuPointFor } from '../utils/a11y';
 import { Icon } from '../icons';
 import { MenuShell, MenuItem, MenuSep } from './graph/GraphMenu';
@@ -89,7 +90,7 @@ export function Titlebar(): JSX.Element {
                 </Show>
                 <Show when={repo.missing} fallback={
                   <Show when={repo.branch}>
-                    <span class="repo-tab-branch">{branchLabel(repo.branch)}</span>
+                    <span class="repo-tab-branch">{branchLabel(repo.branch, repo.id === activeRepoId() ? activeOperationLabel() : null)}</span>
                   </Show>
                 }>
                   <span class="repo-tab-missing">missing</span>
@@ -135,7 +136,7 @@ export function Titlebar(): JSX.Element {
               {(repo) => (
                 <MenuItem
                   label={`${repo.id === activeRepoId() ? '✓ ' : ''}${tabLabel(repo)}${hintFor(repo) ? ` (${hintFor(repo)})` : ''}`}
-                  hint={repo.branch ? branchLabel(repo.branch) : undefined}
+                  hint={repo.branch ? branchLabel(repo.branch, repo.id === activeRepoId() ? activeOperationLabel() : null) : undefined}
                   onClick={() => { setListMenu(null); if (repo.id !== activeRepoId()) switchRepo(repo.id); }}
                 />
               )}

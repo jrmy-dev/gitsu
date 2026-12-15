@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 import {
-  commitLabel, commitSubject, conflictFilesDetail, deleteBranchPrompt, deleteRemoteBranchPrompt, deleteRemoteTagPrompt, deleteTagPrompt, mergePrompt, rebasePrompt, removeRemotePrompt, resetPrompt, revertCommitsPrompt, dropCommitsPrompt, dropStashPrompt, forgetCredentialsPrompt, forgetCredentialsResult, plural, stashName, trustLabel, undoSentence, restoreFilesPrompt,
+  abortCopy, commitLabel, commitSubject, conflictFilesDetail, deleteBranchPrompt, deleteRemoteBranchPrompt, deleteRemoteTagPrompt, deleteTagPrompt, mergePrompt, rebasePrompt, removeRemotePrompt, resetPrompt, revertCommitsPrompt, dropCommitsPrompt, dropStashPrompt, forgetCredentialsPrompt, forgetCredentialsResult, plural, stashName, trustLabel, undoSentence, restoreFilesPrompt,
 } from '../utils/dialogCopy';
 import { subjectLimit } from '../utils/commitMessage';
 import { cherryPickBlocker } from '../components/cherryPickPlan';
@@ -172,5 +172,27 @@ describe('forget saved credentials copy', () => {
     expect(failed.title).toBe('Some credentials could not be forgotten');
     expect(failed.detail).toContain('Removed the saved logins of 1 host');
     expect(failed.detail).toContain('git credential reject failed');
+  });
+});
+
+describe('abortCopy', () => {
+  it('says the same thing for every operation and names the branch', () => {
+    const merge = abortCopy('merge', 'main');
+    expect(merge.title).toBe('Abort the merge?');
+    expect(merge.message).toBe('Your conflict resolutions are discarded and “main” goes back to how it was before the merge.');
+    expect(merge.confirmLabel).toBe('Abort merge');
+    expect(merge.dangerConfirm).toBe(true);
+    expect(abortCopy('rebase', 'main').confirmLabel).toBe('Abort rebase');
+  });
+
+  it('reads naturally for patch application', () => {
+    const am = abortCopy('patch application', 'main');
+    expect(am.title).toBe('Abort applying the patches?');
+    expect(am.confirmLabel).toBe('Abort patch application');
+  });
+
+  it('does not name a detached HEAD as a branch', () => {
+    expect(abortCopy('rebase', 'HEAD').message).toContain('and the branch goes back');
+    expect(abortCopy('revert', null).message).toContain('and the branch goes back');
   });
 });

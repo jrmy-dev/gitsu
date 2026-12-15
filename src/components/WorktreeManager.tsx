@@ -74,7 +74,13 @@ export function WorktreeManager(props: WorktreeManagerProps) {
     if (mode() === 'existing') return newBranch() ? null : 'Pick a branch';
     return startPoint().trim() ? null : 'Enter a commit, tag or branch';
   };
-  const canCreate = () => !busy() && !!path().trim() && !branchError();
+  const createBlocker = () => {
+    if (mode() === 'new' && !newBranch().trim()) return 'Enter a branch name';
+    if (branchError()) return branchError();
+    if (!path().trim()) return 'Choose a folder';
+    return null;
+  };
+  const canCreate = () => !busy() && !createBlocker();
 
   async function pickFolder() {
     try {
@@ -164,9 +170,9 @@ export function WorktreeManager(props: WorktreeManagerProps) {
           <button class="btn-secondary" disabled={busy()} onClick={() => withBusy(() => repairWorktrees(props.repoId))} title="Fix the links between the repository and worktrees moved by hand">Repair</button>
           <div style="flex:1" />
           <button class="btn-secondary" disabled={busy()} onClick={props.onClose}>Close</button>
-          <button class="btn-secondary" disabled={busy()} onClick={() => setShowCreate(v => !v)}>
-            {showCreate() ? 'Cancel' : 'New worktree…'}
-          </button>
+          <Show when={!showCreate()}>
+            <button class="btn-secondary" disabled={busy()} onClick={() => setShowCreate(true)}>New worktree…</button>
+          </Show>
         </>
       }
     >
@@ -207,7 +213,9 @@ export function WorktreeManager(props: WorktreeManagerProps) {
               <input type="checkbox" checked={openAfter()} onChange={e => setOpenAfter(e.currentTarget.checked)} />
               Open it in a new tab
             </label>
-            <div style="display:flex;justify-content:flex-end;margin-top:8px">
+            <div style="display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px">
+              <Show when={!busy() && createBlocker()}><span class="modal-hint" style="margin:0 auto 0 0">{createBlocker()}</span></Show>
+              <button class="btn-secondary" disabled={busy()} onClick={() => setShowCreate(false)}>Cancel</button>
               <button class="btn-primary" disabled={!canCreate()} onClick={handleCreate}>{busy() ? 'Creating…' : 'Create worktree'}</button>
             </div>
           </div>

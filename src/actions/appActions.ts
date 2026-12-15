@@ -132,7 +132,7 @@ async function discardAll(): Promise<void> {
   const uncovered = await discardCoverage(id, tracked);
   const ok = await confirm({
     title: 'Discard all unstaged changes?',
-    message: `Unstaged changes in ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} will be lost. Untracked files are kept. ${discardUndoNote(uncovered, tracked.length)}`,
+    message: `Unstaged changes in ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} will be lost. Untracked files are kept.\n${discardUndoNote(uncovered, tracked.length)}`,
     confirmLabel: 'Discard all',
     dangerConfirm: true,
   });

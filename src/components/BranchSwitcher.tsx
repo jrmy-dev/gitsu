@@ -10,6 +10,7 @@ import { errorMessage } from '../utils/errorHandler';
 import { matchesFilter } from '../utils/shellUtils';
 import { nextIndex } from '../utils/a11y';
 import { branchLabel } from '../utils/refNames';
+import { activeOperationLabel } from '../stores/operationState';
 import { Icon } from '../icons';
 
 type Entry =
@@ -125,7 +126,7 @@ export function BranchSwitcher() {
       >
         <span class="branch-dot" />
         {Icon.branch(15)}
-        <span class="branch-name">{repo() ? branchLabel(repo()!.branch) : 'No repository'}</span>
+        <span class="branch-name">{repo() ? branchLabel(repo()!.branch, activeOperationLabel()) : 'No repository'}</span>
         {Icon.chev(12)}
       </button>
       <Show when={open()}>

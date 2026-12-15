@@ -1084,10 +1084,12 @@ mod tests {
         let n = 50_000;
         let mut script = String::new();
         for i in 0..n {
+            let msg = format!("commit {i}");
+            let d = format!("{i}\n");
             script.push_str(&format!(
                 "commit refs/heads/main\nmark :{m}\ncommitter T <t@t.com> {t} +0000\ndata {l}\n{msg}\nM 644 inline src/f{f}.txt\ndata {dl}\n{d}\n\n",
-                m = i + 1, t = 1_600_000_000 + i, l = format!("commit {i}").len(), msg = format!("commit {i}"),
-                f = i % 500, dl = format!("{i}\n").len(), d = format!("{i}\n"),
+                m = i + 1, t = 1_600_000_000 + i, l = msg.len(), msg = msg,
+                f = i % 500, dl = d.len(), d = d,
             ));
             if i > 0 && i % 1000 == 0 { script.push_str(&format!("reset refs/heads/b{i}\nfrom :{}\n\n", i)); }
         }

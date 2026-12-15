@@ -29,7 +29,7 @@ const ACTION_COLOR: Record<RebaseAction, string> = {
   pick:   'var(--fg-3)',
   reword: 'var(--lane-2)',
   edit:   'var(--lane-3)',
-  squash: 'var(--lane-4)',
+  squash: 'var(--chore)',
   fixup:  'var(--lane-1)',
   drop:   'var(--removed)',
 };

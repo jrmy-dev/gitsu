@@ -118,8 +118,7 @@ mod tests {
     fn tail_redacts_old_lines() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.log");
-        std::fs::write(&path, "clone https://u:p@h/r
-").unwrap();
+        std::fs::write(&path, "clone https://u:p@h/r\n").unwrap();
         assert_eq!(tail(&path, 5).unwrap(), ["clone https://***@h/r"]);
     }
 

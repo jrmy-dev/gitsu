@@ -1,8 +1,10 @@
 import { createSignal, createResource, createEffect, createMemo, on, onCleanup, Show, For } from 'solid-js';
+import { Portal } from 'solid-js/web';
 import { invoke } from '@tauri-apps/api/core';
 import { commitDraft, setCommitDraft, openRepos, unreadableRepoId } from '../stores/repoStore';
 import { openModal, activeModal, appSettings } from '../stores/appStore';
 import { effectiveSettings } from '../stores/repoSettings';
+import { activeOperationLabel } from '../stores/operationState';
 import type { CommitDraft, CommitTemplate } from '../stores/repoStore';
 import { exclusive, runPush } from '../gitActions';
 import type { AISettingsInfo, CommitDetailsInfo, CommitTemplateInfo, ReflogEntry } from '../types';
@@ -11,11 +13,10 @@ import { toastError } from '../utils/errorHandler';
 import { showToast } from './Toast';
 import { ensureAiConsent } from '../actions/aiActions';
 import { CoAuthorPicker } from './CoAuthorPicker';
-import { commitButtonLabel, commitDisabledReason } from '../utils/composerState';
+import { aiButtonLabel, aiDisabledReason, commitButtonLabel, commitDisabledReason, isConcluding, usesPreparedMessage } from '../utils/composerState';
+import { filterGitmojis } from '../utils/gitmoji';
 
 const CONVENTIONAL_TYPES = ['feat', 'fix', 'chore', 'docs', 'refactor', 'test', 'style', 'perf', 'ci', 'build', 'revert'];
-
-const GITMOJIS = ['✨','🐛','📝','♻️','⚡','✅','🔧','🚀','🎨','🔥'];
 
 const PROVIDER_LABELS: Record<string, string> = {
   openrouter: 'OpenRouter',
@@ -40,23 +41,46 @@ interface ComposerProps {
   stagedCount:  number;
   /** Unstaged + untracked files, used to offer "Stage all & commit". */
   changesCount: number;
+  conflictedCount?: number;
 }
 
 export function Composer(props: ComposerProps) {
   const [showBody,   setShowBody]   = createSignal(true);
   const [streaming,  setStreaming]  = createSignal(false);
   const [showEmojis, setShowEmojis] = createSignal(false);
+  const [emojiQuery, setEmojiQuery] = createSignal('');
+  const [emojiPos, setEmojiPos] = createSignal<{ left: number; top?: number; bottom?: number; maxHeight: number }>({ left: 0, maxHeight: 280 });
+  // True while the subject is the untouched AI suggestion; any edit by hand clears it.
+  const [fromAi, setFromAi] = createSignal(false);
   const [busy,       setBusy]       = createSignal(false);
   const [amend,      setAmend]      = createSignal(false);
   const [skipHooks,  setSkipHooks]  = createSignal(effectiveSettings(props.repoId).skip_hooks_by_default);
   let amendSource: AmendSource | null = null;
   let emojiWrap: HTMLDivElement | undefined;
   let emojiBtn: HTMLButtonElement | undefined;
+  let emojiPopover: HTMLDivElement | undefined;
+
+  // Fixed placement: the composer scrolls and clips, and at the minimum height the popover must open upward.
+  function toggleEmojis() {
+    if (showEmojis()) { setShowEmojis(false); return; }
+    const r = emojiBtn!.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - 12;
+    const above = r.top - 12;
+    const up = below < 220 && above > below;
+    const maxHeight = Math.max(140, Math.min(300, up ? above : below));
+    setEmojiPos({
+      left: Math.max(8, Math.min(r.left, window.innerWidth - 276)),
+      ...(up ? { bottom: window.innerHeight - r.top + 4 } : { top: r.bottom + 4 }),
+      maxHeight,
+    });
+    setEmojiQuery('');
+    setShowEmojis(true);
+  }
 
   // The popover closes on Escape and outside clicks; Escape returns focus to its trigger.
   createEffect(() => {
     if (!showEmojis()) return;
-    const onDown = (e: MouseEvent) => { if (!emojiWrap?.contains(e.target as Node)) setShowEmojis(false); };
+    const onDown = (e: MouseEvent) => { const t = e.target as Node; if (!emojiWrap?.contains(t) && !emojiPopover?.contains(t)) setShowEmojis(false); };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.preventDefault();
@@ -64,10 +88,16 @@ export function Composer(props: ComposerProps) {
       setShowEmojis(false);
       emojiBtn?.focus();
     };
+    // The popover is placed once, from the button's position: any scroll or resize outside it makes that stale.
+    const onMove = (e: Event) => { if (!(e.target instanceof Node && emojiPopover?.contains(e.target))) setShowEmojis(false); };
     document.addEventListener('mousedown', onDown, true);
+    document.addEventListener('scroll', onMove, true);
+    window.addEventListener('resize', onMove);
     document.addEventListener('keydown', onKey, true);
     onCleanup(() => {
       document.removeEventListener('mousedown', onDown, true);
+      document.removeEventListener('scroll', onMove, true);
+      window.removeEventListener('resize', onMove);
       document.removeEventListener('keydown', onKey, true);
     });
   });
@@ -83,6 +113,7 @@ export function Composer(props: ComposerProps) {
   createEffect(on(() => props.repoId, (id, prev) => {
     if (prev) draftsByRepo.set(prev, commitDraft());
     setAmend(false);
+    setFromAi(false);
     amendSource = null;
     const saved = id ? draftsByRepo.get(id) : undefined;
     setCommitDraft(d => saved ?? { ...d, subject: '', body: '', scope: '', breaking: false, coAuthors: [] });
@@ -117,18 +148,28 @@ export function Composer(props: ComposerProps) {
     freeform: 'Freeform',
   };
 
+  // Merge, cherry-pick and revert end with a commit: once nothing conflicts, an empty message means Git's own.
+  const concluding = () => isConcluding({
+    operation: activeOperationLabel(), amend: amend(), conflictedCount: props.conflictedCount ?? 0,
+    stagedCount: props.stagedCount, changesCount: props.changesCount,
+  });
+
   const willStageAll = () => !amend() && props.stagedCount === 0 && props.changesCount > 0;
 
   const disabledReason = (): string | null => commitDisabledReason({
     hasRepo: !!props.repoId, unreadable: !!props.repoId && unreadableRepoId() === props.repoId, busy: busy(), amend: amend(), subject: draft().subject,
-    stagedCount: props.stagedCount, changesCount: props.changesCount,
+    stagedCount: props.stagedCount, changesCount: props.changesCount, concluding: concluding(),
   });
+
+  const aiBlockedReason = () => aiDisabledReason({ amend: amend(), stagedCount: props.stagedCount, changesCount: props.changesCount });
 
   const commitLabel = () => commitButtonLabel({
     amend: amend(), push: draft().push, stagedCount: props.stagedCount, changesCount: props.changesCount,
   });
 
   function applyMessage(message: string) {
+    // Only the AI path sets this back to true, after the message is applied.
+    setFromAi(false);
     const d = draft();
     const parsed = parseCommitMessage(message, d.template, CONVENTIONAL_TYPES);
     setCommitDraft(prev => ({ ...prev, ...parsed }));
@@ -176,6 +217,12 @@ export function Composer(props: ComposerProps) {
     return message ? appendCoAuthors(message, d.coAuthors ?? []) : '';
   }
 
+  function pickEmoji(emoji: string) {
+    setCommitDraft(d => ({ ...d, emoji }));
+    setShowEmojis(false);
+    emojiBtn?.focus();
+  }
+
   async function suggestWithAI() {
     const id = props.repoId;
     if (streaming() || !id) return;
@@ -186,7 +233,7 @@ export function Composer(props: ComposerProps) {
         repoId: id,
         template: draft().template,
       });
-      if (props.repoId === id && msg.trim()) applyMessage(msg);
+      if (props.repoId === id && msg.trim()) { applyMessage(msg); setFromAi(true); }
     } catch (e) {
       toastError(e, 'AI suggestion failed');
     } finally {
@@ -227,7 +274,14 @@ export function Composer(props: ComposerProps) {
     }
     const isAmend = amend();
     const message = finalMessage(id, isAmend);
-    if (!message) {
+    // A body left by the untouched commit template does not count as typed text.
+    const typedBody = untouchedTemplate(id) ? '' : draft().body;
+    const useStoredMessage = !message && usesPreparedMessage(concluding(), draft().subject, typedBody);
+    if (!message && concluding() && !draft().subject.trim() && typedBody.trim()) {
+      showToast('Add a subject line, or clear the body to use the message Git prepared', 'info');
+      return;
+    }
+    if (!message && !useStoredMessage) {
       showToast('The commit message is empty once comment lines are removed', 'info');
       return;
     }
@@ -239,19 +293,22 @@ export function Composer(props: ComposerProps) {
       await exclusive(id, isAmend ? 'amend' : 'commit', async () => {
         try {
           if (stageAll) await invoke('cmd_stage_all', { repoId: id });
-          const sha = await invoke<string>('cmd_create_commit', {
-            repoId: id, message, amend: isAmend, sign: effectiveSettings(id).gpg_sign_commits, skipHooks: skipHooks(),
-          });
+          const sha = useStoredMessage
+            ? await invoke<string>('cmd_complete_merge', { repoId: id, message: null, skipHooks: skipHooks(), sign: effectiveSettings(id).gpg_sign_commits })
+            : await invoke<string>('cmd_create_commit', {
+              repoId: id, message, amend: isAmend, sign: effectiveSettings(id).gpg_sign_commits, skipHooks: skipHooks(),
+            });
           committed = true;
           if (props.repoId === id) {
             setCommitDraft(d => ({ ...d, subject: '', body: '', scope: '', breaking: false, coAuthors: [] }));
             setAmend(false);
+            setFromAi(false);
             amendSource = null;
             void prefillTemplate(id);
           } else {
             draftsByRepo.delete(id);
           }
-          showToast(isAmend ? 'Commit amended' : 'Committed', 'success', `${String(sha).slice(0, 7)} ${message.split('\n')[0]}`);
+          showToast(isAmend ? 'Commit amended' : 'Committed', 'success', `${String(sha).slice(0, 7)} ${message.split('\n')[0]}`.trim());
         } catch (e) {
           toastError(e, isAmend ? 'Amend failed' : 'Commit failed');
         }
@@ -356,20 +413,43 @@ export function Composer(props: ComposerProps) {
               aria-label="Choose an emoji"
               aria-haspopup="true"
               aria-expanded={showEmojis()}
-              onClick={() => setShowEmojis(v => !v)}
+              onClick={toggleEmojis}
             >{draft().emoji}</button>
             <Show when={showEmojis()}>
-              <div class="emoji-picker">
-                <For each={GITMOJIS}>
-                  {(emoji) => (
-                    <button
-                      class="emoji-option"
-                      aria-label={`Use ${emoji}`}
-                      onClick={() => { setCommitDraft(d => ({ ...d, emoji })); setShowEmojis(false); }}
-                    >{emoji}</button>
-                  )}
-                </For>
+              <Portal>
+              <div
+                ref={emojiPopover}
+                class="emoji-picker"
+                role="dialog"
+                aria-label="Gitmoji"
+                style={{ left: `${emojiPos().left}px`, top: emojiPos().top !== undefined ? `${emojiPos().top}px` : 'auto', bottom: emojiPos().bottom !== undefined ? `${emojiPos().bottom}px` : 'auto', 'max-height': `${emojiPos().maxHeight}px` }}
+              >
+                <input
+                  class="emoji-search"
+                  type="search"
+                  aria-label="Search gitmojis"
+                  placeholder="Search emoji or name…"
+                  ref={el => queueMicrotask(() => el.focus())}
+                  value={emojiQuery()}
+                  onInput={e => setEmojiQuery(e.currentTarget.value)}
+                  onKeyDown={e => {
+                    const first = filterGitmojis(emojiQuery())[0];
+                    if (e.key === 'Enter' && first) { e.preventDefault(); pickEmoji(first.emoji); }
+                  }}
+                />
+                <div class="emoji-list">
+                  <For each={filterGitmojis(emojiQuery())} fallback={<div class="emoji-empty">No match</div>}>
+                    {(g) => (
+                      <button class="emoji-option" onClick={() => pickEmoji(g.emoji)}>
+                        <span class="emoji-glyph" aria-hidden="true">{g.emoji}</span>
+                        <span class="emoji-code">{g.code}</span>
+                        <span class="emoji-name">{g.name}</span>
+                      </button>
+                    )}
+                  </For>
+                </div>
               </div>
+              </Portal>
             </Show>
           </div>
         </Show>
@@ -378,9 +458,9 @@ export function Composer(props: ComposerProps) {
           class="composer-subject-input"
           aria-label="Commit summary"
           spellcheck={appSettings().commit_spellcheck}
-          placeholder={amend() ? 'Amended commit message…' : 'Commit message…'}
+          placeholder={amend() ? 'Amended commit message…' : concluding() ? "Leave empty to use Git's message…" : 'Commit message…'}
           value={draft().subject}
-          onInput={e => setCommitDraft(d => ({ ...d, subject: e.currentTarget.value }))}
+          onInput={e => { setFromAi(false); setCommitDraft(d => ({ ...d, subject: e.currentTarget.value })); }}
           onBlur={e => { e.currentTarget.scrollLeft = 0; }}
         />
       </div>
@@ -435,14 +515,14 @@ export function Composer(props: ComposerProps) {
         <button
           class="composer-ai-btn"
           classList={{ 'is-generating': streaming() }}
-          disabled={streaming() || !props.repoId || unreadableRepoId() === props.repoId}
+          disabled={streaming() || !props.repoId || unreadableRepoId() === props.repoId || !!aiBlockedReason()}
           onClick={suggestWithAI}
-          title={unreadableRepoId() === props.repoId ? 'This repository cannot be read' : props.stagedCount === 0 ? 'AI suggestions are based on staged changes' : `Generate with ${providerLabel()}`}
+          title={unreadableRepoId() === props.repoId ? 'This repository cannot be read' : aiBlockedReason() ?? (props.stagedCount === 0 ? 'AI suggestions are based on staged changes' : `Generate with ${providerLabel()}`)}
         >
           <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
             <path d="M6 1l.9 2.7L9.5 4l-2.6.9L6 7.5l-.9-2.6L2.5 4l2.6-.9L6 1Z" stroke="currentColor" stroke-width="1" stroke-linejoin="round"/>
           </svg>
-          {streaming() ? 'Generating…' : draft().subject ? '↻ Regenerate' : 'Suggest with AI'}
+          {aiButtonLabel({ streaming: streaming(), fromAi: fromAi(), subject: draft().subject })}
         </button>
         <div style="flex:1" />
         <label class="composer-push-toggle">
@@ -466,6 +546,9 @@ export function Composer(props: ComposerProps) {
       <div class="composer-footer">
         <Show when={disabledReason() && !busy() && props.repoId}>
           <div class="composer-hint">{disabledReason()}</div>
+        </Show>
+        <Show when={!disabledReason() && usesPreparedMessage(concluding(), draft().subject, draft().body)}>
+          <div class="composer-hint">No message typed: the commit uses the message Git prepared.</div>
         </Show>
         <Show when={!disabledReason() && willStageAll()}>
           <div class="composer-hint">Nothing staged — all {props.changesCount} changed file{props.changesCount > 1 ? 's' : ''} will be staged.</div>

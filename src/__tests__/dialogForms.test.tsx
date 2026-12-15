@@ -59,6 +59,29 @@ describe('text prompt validation', () => {
   });
 });
 
+describe('text prompt initial state', () => {
+  it('does not flag a prefilled value as an error before the user types', async () => {
+    void promptText({ title: 'Rename', initial: 'a.txt', confirmLabel: 'Rename', validate: v => (v === 'a.txt' ? 'Enter a different path' : null) });
+    await flush();
+    const input = document.querySelector<HTMLInputElement>('.prompt-input')!;
+    expect(input.classList.contains('invalid')).toBe(false);
+    expect(document.querySelector('.prompt-error')).toBeNull();
+    expect(document.querySelector('.modal-why')?.textContent).toBe('Enter a different path');
+    expect(document.querySelector<HTMLButtonElement>('.confirm-actions .btn-primary')!.disabled).toBe(true);
+  });
+
+  it('accepts an empty optional value and shows its hint instead of a generic reason', async () => {
+    const result = promptText({ title: 'Lock', confirmLabel: 'Lock', optional: true, hint: 'Optional: why it is locked.' });
+    await flush();
+    const ok = document.querySelector<HTMLButtonElement>('.confirm-actions .btn-primary')!;
+    expect(ok.disabled).toBe(false);
+    expect(document.querySelector('.modal-why')).toBeNull();
+    expect(document.querySelector('.modal-hint')?.textContent).toBe('Optional: why it is locked.');
+    ok.click();
+    expect(await result).toBe('');
+  });
+});
+
 describe('modal widths', () => {
   it('snaps legacy pixel widths to sm / md / lg', () => {
     expect(modalWidth(460)).toBe('460px');

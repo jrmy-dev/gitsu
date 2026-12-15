@@ -793,7 +793,7 @@ pub(crate) fn finish_in_progress(repo: &Repository, message: Option<&str>, sign:
         }
         // An interactive cherry-pick started with Gitsu's signing setting keeps signing.
         let mut args = Vec::new();
-        if super::rebase::sign_requested(repo) {
+        if sign || super::rebase::sign_requested(repo) {
             args.extend(["-c", "commit.gpgsign=true"]);
         }
         args.extend([cmd, "--continue"]);
@@ -4875,10 +4875,7 @@ mod tests {
         GitEngine::create_tag(&path, "requested", "HEAD", Some("Release"), Some(true)).unwrap();
         let (kind, text) = raw("requested");
         assert_eq!(kind, git2::ObjectType::Tag);
-        assert!(text.contains("
-tag requested
-") && text.contains("Release
------BEGIN PGP SIGNATURE-----"), "{}", text);
+        assert!(text.contains("\ntag requested\n") && text.contains("Release\n-----BEGIN PGP SIGNATURE-----"), "{}", text);
 
         GitEngine::create_tag(&path, "plain", "HEAD", Some("Release"), None).unwrap();
         assert!(!raw("plain").1.contains("SIGNATURE"));
@@ -6152,12 +6149,9 @@ tag requested
     fn test_pull_autostash_keeps_the_stash_when_the_pull_conflicts() {
         for mode in [PullMode::Merge, PullMode::Rebase] {
             let (_r, _remote, a, _b) = pull_setup();
-            make_commit(&a, "other.txt", "committed
-");
-            make_commit(&a, "a.txt", "mine
-");
-            std::fs::write(format!("{}/other.txt", a), "uncommitted
-").unwrap();
+            make_commit(&a, "other.txt", "committed\n");
+            make_commit(&a, "a.txt", "mine\n");
+            std::fs::write(format!("{}/other.txt", a), "uncommitted\n").unwrap();
             let opts = PullOptions { mode, autostash: true, ..Default::default() };
             let err = GitEngine::pull_with(&a, None, &opts).unwrap_err().to_string();
             assert!(err.contains("kept in the stash"), "{mode:?}: {err}");
@@ -6168,8 +6162,7 @@ tag requested
             repo.stash_foreach(|_, m, _| { messages.push(m.to_string()); true }).unwrap();
             assert_eq!(messages.len(), 1, "{mode:?}");
             assert!(messages[0].contains(AUTOSTASH_MESSAGE));
-            assert_eq!(read(&a, "other.txt"), "committed
-", "{mode:?}: the local change waits in the stash");
+            assert_eq!(read(&a, "other.txt"), "committed\n", "{mode:?}: the local change waits in the stash");
         }
     }
 

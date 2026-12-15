@@ -198,7 +198,7 @@ test('soft reset then undo restores HEAD', async () => {
   const head = git(fx.demo, ['rev-parse', 'HEAD']);
   // The graph renders the conventional type as a badge, separate from the subject text.
   const parentSubject = git(fx.demo, ['log', '-1', '--format=%s', 'HEAD~1']).replace(/^\w+(\([^)]*\))?!?: /, '');
-  await commitMenu(parentSubject, 'Reset current branch here (soft)…');
+  await commitMenu(parentSubject, 'Soft reset…');
   await dialogButton('Soft reset').click();
   await waitForGit(() => git(fx.demo, ['rev-parse', 'HEAD']) !== head, 'HEAD moved back');
   assert.notEqual(git(fx.demo, ['diff', '--cached', '--name-only']), '', 'changes stay staged');
@@ -311,10 +311,21 @@ function cleanMain() {
 
 /** Pointer drag (the app's drag and drop is pointer based): press, move in steps, release. */
 async function dragTo(from, to) {
-  await from.scrollIntoViewIfNeeded();
-  await to.scrollIntoViewIfNeeded();
-  const a = await from.boundingBox();
-  const b = await to.boundingBox();
+  // A refresh still in flight can re-render a sidebar row under us (detached element, null box): retry.
+  const box = async (el) => {
+    for (let i = 0; i < 5; i++) {
+      await el.waitFor({ state: 'visible' });
+      await el.scrollIntoViewIfNeeded().catch(() => {});
+      const r = await el.boundingBox();
+      if (r) return r;
+      await page.waitForTimeout(300);
+    }
+    throw new Error('drag target never settled');
+  };
+  await box(from);
+  const b = await box(to);
+  // Scrolling to the target can move the source: measure it again.
+  const a = (await from.boundingBox()) ?? (await box(from));
   const ax = a.x + Math.min(a.width / 2, 60), ay = a.y + a.height / 2;
   const bx = b.x + Math.min(b.width / 2, 60), by = b.y + b.height / 2;
   await page.mouse.move(ax, ay);
@@ -342,7 +353,7 @@ test('command palette runs actions and pickers', async () => {
   await page.keyboard.press('Control+p');
   await page.locator('[role=dialog] input').first().fill('new branch');
   await page.keyboard.press('Enter');
-  await modal().getByText('Branch name').waitFor();
+  await modal().getByText('Branch name', { exact: true }).waitFor();
   await page.keyboard.press('Escape');
   git(fx.demo, ['checkout', '-q', 'main']);
 });
@@ -440,8 +451,8 @@ test('merge conflict resolved in the built-in merge tool', async () => {
   await toolbar('Merge').click();
   await modal().locator('select').selectOption('mt/theirs');
   await modal().getByRole('button', { name: 'Merge', exact: true }).click();
-  await page.getByRole('button', { name: 'A then B', exact: true }).waitFor({ timeout: 15_000 });
-  await page.getByRole('button', { name: 'A then B', exact: true }).click();
+  await page.getByRole('button', { name: 'Current + Incoming', exact: true }).waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Current + Incoming', exact: true }).click();
   await page.getByRole('button', { name: 'Save and mark resolved' }).click();
   await waitForGit(() => git(fx.demo, ['diff', '--cached', '--name-only']).includes('mt.txt') && !git(fx.demo, ['diff', '--name-only', '--diff-filter=U']), 'mt.txt resolved and staged');
   await page.getByRole('button', { name: /Commit merge/ }).click();

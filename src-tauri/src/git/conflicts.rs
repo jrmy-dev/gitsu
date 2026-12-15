@@ -168,8 +168,13 @@ impl GitEngine {
     /// Creates the commit concluding a merge (MERGE_HEAD parents), cherry-pick
     /// (original author) or revert, then clears the operation state.
     pub fn complete_merge(repo_path: &str, message: Option<&str>, skip_hooks: bool) -> GitResult<String> {
+        Self::complete_merge_signed(repo_path, message, skip_hooks, false)
+    }
+
+    /// Same as `complete_merge`, signing the commit when `sign` is set (the composer follows the repository's signing setting).
+    pub fn complete_merge_signed(repo_path: &str, message: Option<&str>, skip_hooks: bool, sign: bool) -> GitResult<String> {
         let repo = Repository::open(repo_path)?;
-        engine::finish_in_progress(&repo, message, false, !skip_hooks)
+        engine::finish_in_progress(&repo, message, sign, !skip_hooks)
     }
 
     #[allow(dead_code)]

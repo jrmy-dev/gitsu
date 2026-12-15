@@ -747,7 +747,7 @@ impl AuthSession {
 
 /// The host key's type name and blob, or None when libssh2 could not tell them: such a key
 /// cannot be checked against known_hosts and must not be passed through.
-fn raw_host_key<'a>(key: Option<&'a [u8]>, key_type: Option<git2::cert::SshHostKeyType>) -> Option<(&'static str, &'a [u8])> {
+fn raw_host_key(key: Option<&[u8]>, key_type: Option<git2::cert::SshHostKeyType>) -> Option<(&'static str, &[u8])> {
     match (key, key_type) {
         (Some(key), Some(t)) if !key.is_empty() && !matches!(t, git2::cert::SshHostKeyType::Unknown) => Some((t.name(), key)),
         _ => None,

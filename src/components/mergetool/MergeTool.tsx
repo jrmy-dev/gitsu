@@ -1,7 +1,7 @@
-// Built-in three-way merge tool for one conflicted text file: A (ours) / B (theirs) / optional
+// Built-in three-way merge tool for one conflicted text file: Current / Incoming / optional
 // Base panes, conflicts navigated one by one and resolved with takes or picked lines, and an
 // editable output saved as the resolution. Loaded lazily (CodeMirror) by the conflict resolver.
-import { batch, createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
+import { batch, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { confirm, confirmChoice } from '../ConfirmDialog';
 import { openMergeTool } from '../../externalTools';
@@ -10,10 +10,11 @@ import { diff3Merge } from '../../utils/diff3';
 import {
   buildEditorOutput, changedConflicts, conflictForSides, conflictRegions, conflictStatus, countMarkerBlocks, editorChunkText,
   eolOf, handEditedConflicts, initialState, mergeToolReducer, outputForSave, reconcileResolutions, resolutionChoice, suggestionChunk,
-  type MergeLabels, type MergeToolAction, type MergeToolState, type TakeChoice, type TextRange,
+  sideDetail, sideRoles, type MergeLabels, type MergeToolAction, type MergeToolState, type SideRoles, type TakeChoice, type TextRange,
 } from '../../utils/mergeTool';
 import { formatShortcut } from '../../keys';
 import { hasMixedEol } from '../../utils/textFile';
+import { OverflowMenu, type OverflowItem } from '../OverflowMenu';
 import { MergePane } from './MergePane';
 import MergeOutputEditor, { type OutputApi } from './MergeOutputEditor';
 
@@ -29,13 +30,15 @@ export interface MergeSnapshot {
   dirty: boolean;
 }
 
+// The group is introduced by a "Take" label, so the buttons stay short enough for one toolbar row.
 const TAKES: { choice: TakeChoice; label: string; hint: string }[] = [
-  { choice: 'a', label: 'Take A', hint: 'Keep the lines of A (ours) for this conflict' },
-  { choice: 'b', label: 'Take B', hint: 'Keep the lines of B (theirs) for this conflict' },
-  { choice: 'ab', label: 'A then B', hint: 'Keep both: A first, then B' },
-  { choice: 'ba', label: 'B then A', hint: 'Keep both: B first, then A' },
+  { choice: 'a', label: 'Current', hint: 'Take the Current lines for this conflict' },
+  { choice: 'b', label: 'Incoming', hint: 'Take the Incoming lines for this conflict' },
+  { choice: 'ab', label: 'Current + Incoming', hint: 'Keep both: Current first, then Incoming' },
+  { choice: 'ba', label: 'Incoming + Current', hint: 'Keep both: Incoming first, then Current' },
   { choice: 'none', label: 'None', hint: 'Drop both sides of this conflict' },
 ];
+
 
 /** Lets the resolver put an accepted suggestion into the output (never saved by itself). */
 export interface MergeToolControl {
@@ -52,6 +55,8 @@ export default function MergeTool(props: {
   /** Working-tree file, for its line endings. */
   workingText: string;
   labels: MergeLabels;
+  /** Names of the two sides (Current / Incoming, or their rebase wording). */
+  roles?: SideRoles;
   busy: boolean;
   snapshot?: MergeSnapshot;
   onSnapshot?: (s: MergeSnapshot | null) => void;
@@ -64,7 +69,17 @@ export default function MergeTool(props: {
   const [showBase, setShowBase] = createSignal(false);
   const result = createMemo(() => diff3Merge(props.sources.base, props.sources.ours, props.sources.theirs, { ignoreWhitespace: ignoreWs() }));
   const regions = createMemo(() => conflictRegions(result()));
-  const markerLabels = () => ({ a: props.labels.a || 'A', b: props.labels.b || 'B' });
+  const markerLabels = () => ({ a: props.labels.a || 'current', b: props.labels.b || 'incoming' });
+  const roles = () => props.roles ?? sideRoles('merge');
+  const detail = (label: string) => (sideDetail(label) ? ` · ${sideDetail(label)}` : '');
+  // Short windows trade the secondary toolbar controls for an overflow menu, to give the panes their height.
+  const media = typeof window !== 'undefined' ? window.matchMedia('(max-height: 760px)') : null;
+  const [compact, setCompact] = createSignal(media?.matches ?? false);
+  if (media) {
+    const onChange = (e: MediaQueryListEvent) => setCompact(e.matches);
+    media.addEventListener('change', onChange);
+    onCleanup(() => media.removeEventListener('change', onChange));
+  }
 
   const first = restored ? null : buildEditorOutput(result(), initialState(result()).resolutions, markerLabels());
   const [state, setState] = createSignal<MergeToolState>(restored?.state ?? initialState(result()));
@@ -99,6 +114,14 @@ export default function MergeTool(props: {
       if (block) el.scrollTop = Math.max(0, block.offsetTop - 32);
     }
   }
+
+  // Opening on a conflict: the panes show it instead of the top of the file.
+  // Two frames: the panes must have been laid out, or every block reports offsetTop 0.
+  onMount(() => {
+    let second = 0;
+    const first = requestAnimationFrame(() => { second = requestAnimationFrame(() => revealInPanes(current())); });
+    onCleanup(() => { cancelAnimationFrame(first); cancelAnimationFrame(second); });
+  });
 
   function dispatch(action: MergeToolAction) {
     const prev = state();
@@ -187,7 +210,7 @@ export default function MergeTool(props: {
       const n = edited.length;
       const answer = await confirmChoice({
         title: 'Overwrite edited conflicts?',
-        message: `${n} conflict${n === 1 ? ' was' : 's were'} edited by hand in the output. Take ${choice.toUpperCase()} for ${n === 1 ? 'it' : 'them'} too?`,
+        message: `${n} conflict${n === 1 ? ' was' : 's were'} edited by hand in the output. Take ${choice === 'a' ? 'Current' : 'Incoming'} for ${n === 1 ? 'it' : 'them'} too?`,
         confirmLabel: 'Overwrite',
         extraLabel: 'Keep my edits',
         dangerConfirm: true,
@@ -237,6 +260,17 @@ export default function MergeTool(props: {
   const autoMerged = () => result().regions.filter(r => r.kind === 'a' || r.kind === 'b' || r.kind === 'same').length;
   const noConflicts = () => regions().length === 0;
 
+  const overflowItems = (): OverflowItem[] => [
+    ...(noConflicts() ? [] : [
+      { label: 'Take Current for every conflict', onClick: () => void takeAll('a') },
+      { label: 'Take Incoming for every conflict', onClick: () => void takeAll('b') },
+    ]),
+    { label: 'Show Base', checked: showBase(), onClick: () => setShowBase(v => !v), title: 'Show the common ancestor', sepBefore: !noConflicts() },
+    { label: 'Ignore whitespace', checked: ignoreWs(), onClick: () => void toggleWhitespace(), title: 'Lines differing only in whitespace or line endings count as unchanged (recomputes the merge)' },
+    { label: 'Reset file', onClick: () => void reset(), title: 'Start this file over from the three versions' },
+    { label: 'Open in external tool', onClick: () => void openMergeTool(props.repoId, props.path), title: 'Resolve in the merge tool chosen in Settings › Tools' },
+  ];
+
   return (
     <div class="mt-root" tabIndex={-1} onKeyDown={onKeyDown}>
       <div class="mt-toolbar">
@@ -250,20 +284,23 @@ export default function MergeTool(props: {
             <button class="diff-tool-btn icon" title={`Next conflict (F7 or Alt+↓)`} aria-label="Next conflict" onClick={() => navigate(1)}>↓</button>
           </div>
           <div class="mt-group">
-          <div class="mt-dots" aria-hidden="true">
-            <For each={statuses()}>
-              {(st, i) => (
-                <button
-                  class={`mt-dot ${st}`}
-                  classList={{ current: i() === current() }}
-                  tabIndex={-1}
-                  title={`Conflict ${i() + 1}: ${st}`}
-                  onClick={() => dispatch({ type: 'goto', index: i() })}
-                />
-              )}
-            </For>
-          </div>
-          <div class="diff-seg mt-takes" role="group" aria-label="Resolve this conflict">
+          <Show when={!compact()}>
+            <div class="mt-dots" aria-hidden="true">
+              <For each={statuses()}>
+                {(st, i) => (
+                  <button
+                    class={`mt-dot ${st}`}
+                    classList={{ current: i() === current() }}
+                    tabIndex={-1}
+                    title={`Conflict ${i() + 1}: ${st}`}
+                    onClick={() => dispatch({ type: 'goto', index: i() })}
+                  />
+                )}
+              </For>
+            </div>
+          </Show>
+          <span class="mt-hint" aria-hidden="true">Take</span>
+          <div class="diff-seg mt-takes" role="group" aria-label="Take for this conflict">
             <For each={TAKES}>
               {(t) => (
                 <button class="diff-seg-btn" classList={{ active: choice() === t.choice }} aria-pressed={choice() === t.choice}
@@ -272,32 +309,36 @@ export default function MergeTool(props: {
             </For>
           </div>
           <Show when={choice() === 'lines'}><span class="mt-hint">picked lines</span></Show>
-          <button class="diff-tool-btn" title="Take A for every conflict" onClick={() => void takeAll('a')}>All A</button>
-          <button class="diff-tool-btn" title="Take B for every conflict" onClick={() => void takeAll('b')}>All B</button>
+          <Show when={!compact()}>
+            <button class="diff-tool-btn" title="Take Current for every conflict" onClick={() => void takeAll('a')}>All current</button>
+            <button class="diff-tool-btn" title="Take Incoming for every conflict" onClick={() => void takeAll('b')}>All incoming</button>
+          </Show>
           </div>
         </Show>
         <div class="mt-spacer" />
-        <div class="mt-group mt-group-view">
-        <button class="diff-tool-btn" classList={{ active: showBase() }} aria-pressed={showBase()} title="Show the common ancestor" onClick={() => setShowBase(v => !v)}>Base</button>
-        <button class="diff-tool-btn" classList={{ active: ignoreWs() }} aria-pressed={ignoreWs()}
-          title="Lines differing only in whitespace or line endings count as unchanged (recomputes the merge)" onClick={() => void toggleWhitespace()}>Ignore whitespace</button>
-        <button class="diff-tool-btn" title="Start this file over from the three versions" onClick={() => void reset()}>Reset</button>
-        <button class="diff-tool-btn" title="Resolve in the merge tool chosen in Settings › Tools" onClick={() => void openMergeTool(props.repoId, props.path)}>External tool</button>
-        </div>
+        <Show when={!compact()} fallback={<OverflowMenu label="More merge tool actions" items={overflowItems()} />}>
+          <div class="mt-group mt-group-view">
+          <button class="diff-tool-btn" classList={{ active: showBase() }} aria-pressed={showBase()} title="Show the common ancestor" onClick={() => setShowBase(v => !v)}>Base</button>
+          <button class="diff-tool-btn" classList={{ active: ignoreWs() }} aria-pressed={ignoreWs()}
+            title="Lines differing only in whitespace or line endings count as unchanged (recomputes the merge)" onClick={() => void toggleWhitespace()}>Ignore whitespace</button>
+          <button class="diff-tool-btn" title="Start this file over from the three versions" onClick={() => void reset()}>Reset</button>
+          <button class="diff-tool-btn" title="Resolve in the merge tool chosen in Settings › Tools" onClick={() => void openMergeTool(props.repoId, props.path)}>External tool</button>
+          </div>
+        </Show>
       </div>
 
       <Show when={hasMixedEol(props.sources.ours) || hasMixedEol(props.sources.theirs)}>
         <div class="dv-notice">This file mixes CRLF and LF line endings: saving writes {eolOf(result()) === '\r\n' ? 'CRLF' : 'LF'} everywhere.</div>
       </Show>
       <div class="mt-panes" classList={{ 'with-base': showBase() }}>
-        <MergePane side="a" title={<><span class="mt-side-a">A</span> · {props.labels.a || 'ours'}</>} lines={result().a} otherLines={result().b} segs={segsA()}
+        <MergePane side="a" title={<><span class="mt-side-a">{roles().current}</span>{detail(props.labels.a)}</>} lines={result().a} otherLines={result().b} segs={segsA()}
           regions={result().regions} resolutions={state().resolutions} current={current()}
           onToggleLine={(c, l) => dispatch({ type: 'toggleLine', index: c, side: 'a', line: l })} onScroll={syncScroll} ref={paneRef} />
         <Show when={showBase()}>
           <MergePane side="base" title={<>Base · common ancestor</>} lines={result().base} segs={segsBase()}
             regions={result().regions} resolutions={state().resolutions} current={current()} onScroll={syncScroll} ref={paneRef} />
         </Show>
-        <MergePane side="b" title={<><span class="mt-side-b">B</span> · {props.labels.b || 'theirs'}</>} lines={result().b} otherLines={result().a} segs={segsB()}
+        <MergePane side="b" title={<><span class="mt-side-b">{roles().incoming}</span>{detail(props.labels.b)}</>} lines={result().b} otherLines={result().a} segs={segsB()}
           regions={result().regions} resolutions={state().resolutions} current={current()}
           onToggleLine={(c, l) => dispatch({ type: 'toggleLine', index: c, side: 'b', line: l })} onScroll={syncScroll} ref={paneRef} />
       </div>

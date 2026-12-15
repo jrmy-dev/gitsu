@@ -1403,15 +1403,15 @@ scene('workingtree', 'merge-tool', async () => {
   await toolbar('Resolve').click();
   await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
   await page.locator('.conflict-chip', { hasText: 'Merge' }).click();
-  await page.getByRole('button', { name: 'A then B', exact: true }).waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Current + Incoming', exact: true }).waitFor({ timeout: 15_000 });
   await settle(900);
 }, { before: conflictState(mergeConflict), after: leaveOps });
 scene('workingtree', 'merge-tool-output-edited', async () => {
   await toolbar('Resolve').click();
   await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
   await page.locator('.conflict-chip', { hasText: 'Merge' }).click();
-  await page.getByRole('button', { name: 'A then B', exact: true }).waitFor({ timeout: 15_000 });
-  await page.getByRole('button', { name: 'A then B', exact: true }).click();
+  await page.getByRole('button', { name: 'Current + Incoming', exact: true }).waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Current + Incoming', exact: true }).click();
   await settle(700);
 }, { before: conflictState(mergeConflict), after: leaveOps });
 scene('workingtree', 'conflict-ai-suggestions', async () => {
@@ -2119,7 +2119,7 @@ scene('workingtree', 'staging-folder-ignore-untrack-confirm', async () => {
 }, { close: async () => { await closeOverlays(); await stagingView('List'); } });
 scene('workingtree', 'file-ignore-untrack-confirm', async () => {
   await rclick(fileRow('index.ts', 'unstaged'));
-  await menuItem(/^Ignore and stop tracking: This file/).click();
+  await menuItem(/^Stop tracking and ignore This file/).click();
   await settle(500);
 });
 scene('workingtree', 'file-stash-prompt', async () => {
@@ -2134,7 +2134,7 @@ scene('workingtree', 'file-rename-prompt', async () => {
 });
 scene('workingtree', 'file-delete-confirm', async () => {
   await rclick(fileRow('index.ts', 'unstaged'));
-  await menuItem(/^Delete \(to trash\)/).click();
+  await menuItem(/^Move to trash/).click();
   await settle(500);
 });
 scene('workingtree', 'new-file-prompt', async () => {
@@ -2173,7 +2173,7 @@ scene('workingtree', 'workdir-diff-discard-hunk-confirm', async () => {
 scene('workingtree', 'workdir-diff-delete-untracked-confirm', async () => {
   await fileRow('fuzzy.test.ts', 'unstaged').click();
   await settle(900);
-  await page.locator('.dv-toolbar').getByRole('button', { name: 'Delete…', exact: true }).click();
+  await page.locator('.dv-toolbar').getByRole('button', { name: 'Delete permanently…', exact: true }).click();
   await settle(400);
 }, { close: async () => { await closeOverlays(); await clearSelection(); } });
 scene('workingtree', 'workdir-diff-staged-discard-confirm', async () => {

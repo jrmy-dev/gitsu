@@ -6,7 +6,7 @@ vi.mock('../components/ConfirmDialog', () => ({ confirm: vi.fn() }));
 import { invoke } from '@tauri-apps/api/core';
 import { confirm } from '../components/ConfirmDialog';
 import {
-  acceptConflictSuggestion, conflictBlocks, dropGroup, moveGroup, moveUnits, planFromDraft, planProblem, setMessage, splitFiles, toGroupSpecs, unitsByFile,
+  acceptConflictSuggestion, confidenceLabel, conflictBlocks, dropGroup, moveGroup, moveUnits, planFromDraft, planProblem, setMessage, splitFiles, toGroupSpecs, unitsByFile,
   type ChangeUnit, type ComposeDraft,
 } from '../utils/aiCompose';
 import { describePayload, emptyStyles, formatBytes, presetsFor, styleCount, styleOf, togglePreset, withStyle, type PayloadSummary } from '../utils/aiStyles';
@@ -186,5 +186,12 @@ describe('AI consent and entry points', () => {
     explainCommits(['abcdef123456', '']);
     expect(activeModal()).toEqual({ name: 'ai-explain', props: { target: { kind: 'commits', shas: ['abcdef123456'] }, title: 'Commit abcdef1' } });
     for (const a of AI_ACTIONS) expect(getAction(a.id)).toBe(a);
+  });
+});
+
+describe('confidenceLabel', () => {
+  it('writes the badge in sentence case', () => {
+    expect(confidenceLabel('high')).toBe('High confidence');
+    expect(confidenceLabel('low')).toBe('Low confidence');
   });
 });

@@ -899,12 +899,10 @@ mod tests {
     #[test]
     fn undoing_one_of_two_later_commits_does_not_revive_an_older_record() {
         let (_d, p) = repo();
-        write(&p, "a.txt", b"edited
-");
+        write(&p, "a.txt", b"edited\n");
         GitEngine::discard_changes(&p, "a.txt", false).unwrap();
         for (file, subject) in [("c.txt", "c2"), ("d.txt", "c3")] {
-            write(&p, file, b"x
-");
+            write(&p, file, b"x\n");
             git(&p, &["add", file]);
             git(&p, &["commit", "-q", "-m", subject]);
         }

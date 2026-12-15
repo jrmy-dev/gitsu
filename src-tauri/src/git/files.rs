@@ -204,9 +204,7 @@ mod tests {
         let dir = repo_with_files();
         std::fs::create_dir_all(dir.path().join("target/sub")).unwrap();
         std::fs::write(dir.path().join("target/sub/out.bin"), "x").unwrap();
-        std::fs::write(dir.path().join(".gitignore"), "*.log
-target/
-").unwrap();
+        std::fs::write(dir.path().join(".gitignore"), "*.log\ntarget/\n").unwrap();
         let nested = dir.path().join("vendor/lib");
         git2::Repository::init(&nested).unwrap();
         std::fs::write(nested.join("inner.txt"), "i").unwrap();

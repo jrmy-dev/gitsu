@@ -5,6 +5,7 @@ import { activeModal, openModal } from '../stores/appStore';
 import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
+import { abortCopy } from '../utils/dialogCopy';
 import { exclusive } from '../gitActions';
 import type { ConflictDetails, ConflictFile, RebaseProgress, RebaseResult } from '../types';
 
@@ -171,12 +172,7 @@ export function RepoStateBanner() {
     const id = activeRepoId();
     const kind = state.latest?.kind;
     if (!id || !kind || kind === 'none') return;
-    const ok = await confirm({
-      title: `Abort ${opLabel(kind).toLowerCase()}?`,
-      message: 'Any conflict resolutions will be discarded and the branch restored.',
-      confirmLabel: 'Abort',
-      dangerConfirm: true,
-    });
+    const ok = await confirm(abortCopy(opLabel(kind).toLowerCase(), getActiveRepo()?.branch));
     if (!ok) return;
     try {
       await exclusive(id, 'abort', async () => {

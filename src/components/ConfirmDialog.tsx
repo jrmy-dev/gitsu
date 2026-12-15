@@ -178,6 +178,10 @@ export interface PromptOptions {
   label?: string;
   initial?: string;
   placeholder?: string;
+  /** One line under the field saying what to type (instead of a generic "Enter a value"). */
+  hint?: string;
+  /** An empty value is accepted and resolves ''. */
+  optional?: boolean;
   confirmLabel?: string;
   /** Returns an error message to block submission, or null when the value is acceptable. */
   validate?: (value: string) => string | null;
@@ -200,6 +204,8 @@ export function promptText(opts: PromptOptions): Promise<string | null> {
 function PromptHost() {
   const [value, setValue] = createSignal('');
   const [error, setError] = createSignal<string | null>(null);
+  // A prefilled value is not an error before the user has typed: validation shows only after an edit.
+  const [touched, setTouched] = createSignal(false);
 
   const close = (result: string | null) => {
     const p = pendingPrompt();
@@ -207,20 +213,22 @@ function PromptHost() {
     p?.resolve(result);
   };
 
-  // Typing something invalid is flagged at once; an empty field only disables the button, with its reason.
-  const liveError = () => {
+  // Why the button is disabled; shown as an error only once the user has typed.
+  const blockReason = () => {
+    const p = pendingPrompt();
     const v = value().trim();
-    return v ? pendingPrompt()?.validate?.(v) ?? null : null;
+    if (!v) return p?.optional ? null : p?.validate?.('') ?? p?.hint ?? 'Enter a value';
+    return p?.validate?.(v) ?? null;
   };
-  const shownError = () => error() ?? liveError();
-  const emptyReason = () => (value().trim() ? null : pendingPrompt()?.validate?.('') ?? 'Enter a value');
-  const blocked = () => !value().trim() || !!liveError();
+  const shownError = () => error() ?? (touched() && value().trim() ? blockReason() : null);
+  const footerReason = () => (shownError() ? null : blockReason());
+  const blocked = () => !!blockReason();
 
   const submit = () => {
     const p = pendingPrompt();
     if (!p) return;
     const v = value().trim();
-    const err = !v ? 'Value required' : p.validate?.(v) ?? null;
+    const err = !v ? (p.optional ? null : 'Value required') : p.validate?.(v) ?? null;
     if (err) { setError(err); return; }
     close(v);
   };
@@ -230,6 +238,7 @@ function PromptHost() {
     if (!p) return;
     setValue(p.initial ?? '');
     setError(null);
+    setTouched(false);
   });
 
   return (
@@ -256,7 +265,7 @@ function PromptHost() {
                 placeholder={p().placeholder ?? ''}
                 aria-label={p().label ? undefined : p().title}
                 ref={(el) => { input = el; }}
-                onInput={(e) => { setValue(e.currentTarget.value); setError(null); }}
+                onInput={(e) => { setValue(e.currentTarget.value); setError(null); setTouched(true); }}
                 onKeyDown={(e) => {
                   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); }
                   else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.stopPropagation(); submit(); }
@@ -274,7 +283,7 @@ function PromptHost() {
               placeholder={p().placeholder ?? ''}
               aria-label={p().label ? undefined : p().title}
               ref={(el) => { input = el; }}
-              onInput={(e) => { setValue(e.currentTarget.value); setError(null); }}
+              onInput={(e) => { setValue(e.currentTarget.value); setError(null); setTouched(true); }}
               onKeyDown={(e) => {
                 // Stop here so an underlying modal / global shortcut doesn't also react.
                 if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(null); }
@@ -282,9 +291,10 @@ function PromptHost() {
               }}
             />
             </Show>
+            <Show when={p().hint && !shownError() && footerReason() !== p().hint}><div class="modal-hint" style="margin-top:4px">{p().hint}</div></Show>
             <Show when={shownError()}><div class="prompt-error form-error" role="alert">{shownError()}</div></Show>
             <div class="confirm-actions">
-              <Show when={emptyReason()}><span class="modal-why">{emptyReason()}</span></Show>
+              <Show when={footerReason()}><span class="modal-why">{footerReason()}</span></Show>
               <button class="btn-secondary" onClick={() => close(null)}>Cancel</button>
               <button class="btn-primary" disabled={blocked()} onClick={submit}>{p().confirmLabel ?? 'OK'}</button>
             </div>

@@ -612,8 +612,7 @@ mod tests {
     fn watcher_reports_external_changes_but_not_gitsu_operations() {
         let dir = tempfile::tempdir().unwrap();
         let repo = git2::Repository::init(dir.path()).unwrap();
-        std::fs::write(dir.path().join("a.txt"), "1
-").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "1\n").unwrap();
         let mut index = repo.index().unwrap();
         index.add_path(Path::new("a.txt")).unwrap();
         index.write().unwrap();
@@ -634,14 +633,11 @@ mod tests {
         let count = || lock(&changes).len();
         std::thread::sleep(Duration::from_millis(500));
 
-        std::fs::write(dir.path().join("a.txt"), "2
-").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "2\n").unwrap();
         assert!(wait_for(|| count() == 1), "external edit reported");
         assert_eq!(lock(&changes)[0].as_ref().unwrap().unstaged_count, 1);
 
-        std::fs::write(dir.path().join("a.txt"), "2
-3
-").unwrap();
+        std::fs::write(dir.path().join("a.txt"), "2\n3\n").unwrap();
         assert!(wait_for(|| count() == 2), "editing the modified file again is reported");
 
         // A Gitsu operation still updates the tab (a background tab has no other refresh),

@@ -348,7 +348,7 @@ mod tests {
         std::fs::write(&b, line("h.example", "ssh-ed25519", ED2)).unwrap();
         let content = read_all(&[a.clone(), dir.path().join("missing"), b.clone()]).unwrap();
         assert_eq!(check(&content, "h.example", 22, "ssh-ed25519", ED), HostKeyStatus::Known, "a matching entry in any file");
-        assert_eq!(check(&read_all(&[a.clone()]).unwrap(), "h.example", 22, "ssh-ed25519", ED), HostKeyStatus::Known);
+        assert_eq!(check(&read_all(std::slice::from_ref(&a)).unwrap(), "h.example", 22, "ssh-ed25519", ED), HostKeyStatus::Known);
         // Another key: changed, and the stale entry is reported in its own file.
         let files = read_each(&[dir.path().join("missing"), b.clone(), a.clone()]).unwrap();
         assert_eq!(files.len(), 2);

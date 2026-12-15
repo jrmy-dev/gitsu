@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { diff3Merge } from '../utils/diff3';
 import {
   buildOutput, changedConflicts, chunkText, conflictForSides, conflictRegions, conflictStatus, contentForSave, countMarkerBlocks,
-  initialState, mapPos, mapRanges, mergeToolReducer, resolutionChoice, suggestionChunk, type MergeToolState,
+  editLegend, editorTextCodec, initialState, mapPos, mapRanges, markerKindsOfLines, markerLineKinds, mergeToolReducer, resolutionChoice, sideDetail, sideRoles, suggestionChunk, type MergeToolState,
 } from '../utils/mergeTool';
 
 const L = (...lines: string[]) => lines.map(l => `${l}\n`).join('');
@@ -158,5 +158,76 @@ describe('suggestions in the merge tool', () => {
     const r = diff3Merge('1\nx', '1\na', '1\nb');
     expect(suggestionChunk(r, 0, 'merged\n')).toBe('merged');
     expect(suggestionChunk(result, 0, 'merged\r\n')).toBe('merged\n');
+  });
+});
+
+describe('side vocabulary', () => {
+  it('names the rebase sides after what they are', () => {
+    expect(sideRoles('merge')).toEqual({ current: 'Current', incoming: 'Incoming' });
+    expect(sideRoles('rebase')).toEqual({ current: 'Current (upstream)', incoming: 'Incoming (your commit)' });
+  });
+
+  it('does not repeat the role inside the side label', () => {
+    expect(sideDetail("Current branch 'main'")).toBe("'main'");
+    expect(sideDetail('Incoming 07eb78f feat: x')).toBe('07eb78f feat: x');
+    expect(sideDetail('Your commit 1a2b3c4 fix')).toBe('1a2b3c4 fix');
+    expect(sideDetail('Current HEAD')).toBe('HEAD');
+    expect(sideDetail('Current')).toBe('');
+    expect(sideDetail('Cherry-picked commit abc')).toBe('Cherry-picked commit abc');
+  });
+
+  it('explains the markers with the same names', () => {
+    const legend = editLegend(sideRoles('rebase'));
+    expect(legend).toContain('<<<<<<< and ======= are Current (upstream)');
+    expect(legend).toContain('======= and >>>>>>> are Incoming (your commit)');
+  });
+});
+
+describe('markerLineKinds', () => {
+  it('tells the sides of a conflict apart', () => {
+    expect(markerLineKinds(['a', '<<<<<<< HEAD', 'ours', '=======', 'theirs', '>>>>>>> topic', 'z'].join('\n')))
+      .toEqual([null, 'marker', 'current', 'marker', 'incoming', 'marker', null]);
+  });
+
+  it('knows the base section of diff3 markers', () => {
+    expect(markerLineKinds(['<<<<<<< a', 'o', '||||||| base', 'b', '=======', 't', '>>>>>>> b'].join('\n')))
+      .toEqual(['marker', 'current', 'marker', 'base', 'marker', 'incoming', 'marker']);
+  });
+
+  it('ignores a separator-looking line outside a conflict', () => {
+    expect(markerLineKinds(['Title', '=======', 'text'].join('\n'))).toEqual([null, null, null]);
+  });
+});
+
+describe('sideDetail word boundary', () => {
+  it('only strips a whole role word', () => {
+    expect(sideDetail('incoming-fixes')).toBe('incoming-fixes');
+    expect(sideDetail('upstream/main')).toBe('upstream/main');
+    expect(sideDetail('currentuser')).toBe('currentuser');
+    expect(sideDetail('Upstream')).toBe('');
+    expect(sideDetail("Upstream 'main' (with the commits already rebased)")).toBe("'main' (with the commits already rebased)");
+  });
+});
+
+describe('markerKindsOfLines', () => {
+  it('reads lines from any iterable', () => {
+    expect(markerKindsOfLines(new Set(['<<<<<<< a', 'x', '=======', 'y', '>>>>>>> b'])))
+      .toEqual(['marker', 'current', 'marker', 'incoming', 'marker']);
+  });
+});
+
+describe('editorTextCodec', () => {
+  it('writes CRLF files back with CRLF, trailing newline included', () => {
+    const file = 'a\r\nb\r\n';
+    const codec = editorTextCodec(file);
+    expect(codec.toEditor(file)).toBe('a\nb\n');
+    expect(codec.fromEditor(codec.toEditor(file))).toBe(file);
+    expect(codec.fromEditor('a\nb\nc')).toBe('a\r\nb\r\nc');
+  });
+
+  it('leaves LF files and a missing trailing newline alone', () => {
+    const codec = editorTextCodec('a\nb');
+    expect(codec.fromEditor(codec.toEditor('a\nb'))).toBe('a\nb');
+    expect(codec.fromEditor('a\nb\n')).toBe('a\nb\n');
   });
 });

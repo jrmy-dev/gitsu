@@ -320,7 +320,7 @@ pub fn list_agent_keys() -> Result<Vec<SshPublicKey>, String> {
 /// Reads a public key file (`.pub` only: private keys are never read).
 pub fn read_public_key_file(path: &str) -> Result<String, String> {
     let p = expand_home(path);
-    if p.extension().is_none_or(|x| x != "pub") {
+    if p.extension().map_or(true, |x| x != "pub") {
         return Err("Only public key files (.pub) can be read".into());
     }
     let text = std::fs::read_to_string(&p).map_err(|e| format!("Cannot read {}: {}", p.display(), e))?;

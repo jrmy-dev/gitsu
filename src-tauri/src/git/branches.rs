@@ -218,7 +218,7 @@ pub fn delete_info(repo_path: &str, names: &[String]) -> GitResult<Vec<BranchDel
                 unmerged: !super::engine::branch_merged(&repo, &branch),
                 merged_into_head: branch.get().target().is_some_and(in_head),
                 remote_branch,
-                remote_merged_into_head: upstream_tip.is_none_or(in_head),
+                remote_merged_into_head: upstream_tip.map_or(true, in_head),
             }
         })
         .collect())
@@ -404,10 +404,8 @@ pub(crate) mod tests {
         let seed = format!("{}/seed", r);
         std::fs::create_dir_all(&seed).unwrap();
         git(&seed, &["init", "-q", "--initial-branch=main"]);
-        for c in [&seed] {
-            git(c, &["config", "user.email", "s@s.com"]);
-            git(c, &["config", "user.name", "Seed"]);
-        }
+        git(&seed, &["config", "user.email", "s@s.com"]);
+        git(&seed, &["config", "user.name", "Seed"]);
         commit_file(&seed, "a.txt", "a\n");
         git(&seed, &["checkout", "-q", "-b", "feature"]);
         commit_file(&seed, "feat.txt", "feat\n");

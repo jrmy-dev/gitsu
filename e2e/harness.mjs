@@ -38,7 +38,9 @@ export async function launchApp() {
       stdio: process.env.E2E_VERBOSE ? 'inherit' : 'ignore',
       env: {
         ...process.env,
-        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT}`,
+        // Without the backgrounding flags, a window hidden behind others stops firing animation
+        // frames, so Playwright's "stable" checks and the graph render stall while the user works.
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${CDP_PORT} --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling`,
       },
     });
     // First launch compiles the Rust crate — allow plenty of time.

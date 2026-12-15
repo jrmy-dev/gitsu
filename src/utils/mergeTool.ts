@@ -2,7 +2,7 @@
 // output text built from it, conflict ranges kept in step with edits of the output, and the
 // checks done before saving. Pure, so other resolvers (e.g. suggestions) can drive it.
 import type { Diff3Result, MergeRegion } from './diff3';
-import { detectEol } from './textFile';
+import { applyEol, detectEol } from './textFile';
 
 /**
  * How one conflict is resolved: chosen lines of A and B (indexes within the conflict's lines
@@ -330,4 +330,54 @@ export function suggestionChunk(result: Diff3Result, index: number, resolution: 
     return text.replace(/\n$/, '');
   }
   return text;
+}
+
+// ── Side vocabulary ──────────────────────────────────────────────────────────
+// One naming everywhere: the side kept in place is "Current", the one brought in is "Incoming".
+
+export interface SideRoles { current: string; incoming: string }
+
+/** A rebase replays your commit on top of the upstream, so Current is the upstream there. */
+export function sideRoles(operation: string): SideRoles {
+  return operation === 'rebase'
+    ? { current: 'Current (upstream)', incoming: 'Incoming (your commit)' }
+    : { current: 'Current', incoming: 'Incoming' };
+}
+
+/** The part of a side label that adds to its role name: "Current branch 'main'" becomes "'main'". */
+export function sideDetail(label: string): string {
+  return label.replace(/^(?:Current branch|Current|Incoming|Upstream|Your commit)(?=\s|$)\s*/i, '').trim();
+}
+
+/** One-line key to the markers of a conflicted file, in the names the rest of the resolver uses. */
+export function editLegend(roles: SideRoles): string {
+  return `Lines between <<<<<<< and ======= are ${roles.current}; lines between ======= and >>>>>>> are ${roles.incoming}. Keep what you want and delete the three marker lines.`;
+}
+
+export type MarkerLineKind = 'marker' | 'current' | 'incoming' | 'base' | null;
+
+/** Role of every line of `text` (LF-separated) relative to the conflict markers it contains. */
+export function markerLineKinds(text: string): MarkerLineKind[] {
+  return markerKindsOfLines(text.split('\n'));
+}
+
+/** `markerLineKinds` over lines already split (an editor document iterates them without building one string). */
+export function markerKindsOfLines(lines: Iterable<string>): MarkerLineKind[] {
+  let zone: 'current' | 'base' | 'incoming' | null = null;
+  return Array.from(lines, (line): MarkerLineKind => {
+    if (/^<{7}(?: |\r?$)/.test(line)) { zone = 'current'; return 'marker'; }
+    if (zone === 'current' && /^\|{7}(?: |\r?$)/.test(line)) { zone = 'base'; return 'marker'; }
+    if (zone && zone !== 'incoming' && /^={7}\r?$/.test(line)) { zone = 'incoming'; return 'marker'; }
+    if (zone === 'incoming' && /^>{7}(?: |\r?$)/.test(line)) { zone = null; return 'marker'; }
+    return zone;
+  });
+}
+
+/**
+ * The editor holds LF text; the file keeps the line ending it came with, so editing a CRLF file
+ * never rewrites every line. A file that mixes both is written back with its dominant one.
+ */
+export function editorTextCodec(initial: string): { toEditor: (text: string) => string; fromEditor: (text: string) => string } {
+  const eol = detectEol(initial, 'lf');
+  return { toEditor: toEditorText, fromEditor: (text) => applyEol(text, eol) };
 }

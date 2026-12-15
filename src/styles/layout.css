@@ -135,6 +135,7 @@
 .dv-toolbar[data-hide="7"] .tb-p5,
 .dv-toolbar[data-hide="7"] .tb-p6,
 .dv-toolbar[data-hide="7"] .tb-p7 { display: none; }
+.dv-toolbar[data-hide="8"] :is(.tb-p1, .tb-p2, .tb-p3, .tb-p4, .tb-p5, .tb-p6, .tb-p7, .tb-p8) { display: none; }
 .dv-toolbar.has-overflow .tb-overflow { display: inline-flex; align-items: center; justify-content: center; }
 @container dv (max-width: 760px) {
   .dv-head .dv-meta { row-gap: 2px; }
@@ -240,8 +241,10 @@
 @media (max-height: 760px) {
   .conflict-hunks { padding: 8px; gap: 8px; }
   .conflict-hunk-header { padding: 6px 10px; }
-  .mt-panes { flex-basis: 30%; min-height: 56px; }
-  .mt-output { flex-basis: 70%; min-height: 130px; }
+  /* The A and B panes keep room for the conflict itself (header plus four lines); the output gives way first. */
+  .mt-panes { flex-basis: 40%; min-height: 108px; }
+  .mt-output { flex-basis: 60%; min-height: 110px; }
+  .conflict-hunk-card .ai-conflict-hint { display: none; }
 }
 
 /* ── Staging headers and composer at the minimum window size ───────────────── */
@@ -260,7 +263,7 @@
 @container composer (max-width: 330px) {
   .composer-breaking-note { display: none; }
 }
-.composer-subject-row.is-generating { border-color: var(--accent); }
+.composer-subject-row.is-generating { border-color: var(--focus-ring); }
 @media (max-height: 760px) {
   .staging-changes { min-height: 44px; }
   .composer-provider-chip { display: none; }
@@ -269,15 +272,21 @@
 }
 
 /* Even with every optional tier hidden the controls (line staging, view mode) wrap instead of clipping. */
-.dv-toolbar[data-hide="7"] .diff-toolbar-right { flex-wrap: wrap; overflow: visible; justify-content: flex-end; row-gap: 4px; }
+.dv-toolbar:is([data-hide="7"], [data-hide="8"]) .diff-toolbar-right { flex-wrap: wrap; overflow: visible; justify-content: flex-end; row-gap: 4px; }
 
-/* Conflict bulk actions read as buttons, with a gap before the primary "Resolve…". */
+/* Conflict actions read as buttons: "Resolve…" is the accent one, the bulk actions sit on their own row so the header never wraps. */
 .wt-conflicts .staging-section-header { row-gap: 6px; }
-.wt-conflicts .staging-action-btn:not(.accent) {
+.wt-conflicts .staging-action-btn {
   padding: 1px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-3); color: var(--fg-2);
 }
-.wt-conflicts .staging-action-btn:not(.accent):hover:not(:disabled) { color: var(--fg); border-color: var(--border-strong); }
-.wt-conflicts .staging-action-btn.accent { margin-left: auto; }
+.wt-conflicts .staging-action-btn:hover:not(:disabled) { color: var(--fg); border-color: var(--border-strong); }
+.wt-conflicts .staging-action-btn.accent { margin-left: auto; color: var(--accent-2); border-color: var(--accent); }
+.wt-conflicts .staging-action-btn.accent:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent); }
+.wt-bulk-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; padding: 2px 12px 6px; }
+.wt-bulk-row .wt-bulk-label { margin-right: auto; }
+/* Take current / incoming overwrite the files: danger outline, unlike the neutral Mark resolved / Clear. */
+.wt-conflicts .staging-action-btn.wt-bulk-danger { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 45%, transparent); }
+.wt-conflicts .staging-action-btn.wt-bulk-danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
 .staging-empty-hint .staging-action-btn { font-style: normal; }
 .sidebar-section.maximized > .sidebar-section-header .sidebar-section-label { color: var(--accent-2); }
 .sidebar-section.maximized > .sidebar-section-header { box-shadow: inset 2px 0 0 var(--accent); background: var(--bg-3); }

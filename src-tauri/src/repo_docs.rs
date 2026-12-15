@@ -186,7 +186,7 @@ pub fn parse_code_workspace(file: &str) -> Result<CodeWorkspace, String> {
             resolve(base, p)
         } else if let Some(uri) = entry.get("uri").and_then(|u| u.as_str()) {
             // `file://host/share` is a network location: only an empty host or `localhost` is local.
-            let local = url::Url::parse(uri).ok().filter(|u| u.scheme() == "file" && u.host_str().is_none_or(|h| h.is_empty() || h.eq_ignore_ascii_case("localhost")));
+            let local = url::Url::parse(uri).ok().filter(|u| u.scheme() == "file" && u.host_str().map_or(true, |h| h.is_empty() || h.eq_ignore_ascii_case("localhost")));
             match local.and_then(|u| u.to_file_path().ok()) {
                 Some(p) => p,
                 None => {

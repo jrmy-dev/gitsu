@@ -185,7 +185,8 @@ try {
     cmd_ai_preview: { acknowledged: true, provider: 'OpenRouter', model: 'openrouter/auto', endpoint: 'https://openrouter.ai/api/v1', files: 3, bytes: 1800, excluded: [] },
     cmd_ai_compose_prepare: composeDraft(),
   });
-  await page.getByRole('button', { name: 'Compose commits', exact: true }).first().click();
+  // The label shortens to "Compose" when the panel is narrow: match the button by its tooltip.
+  await page.locator('.ai-working-bar button[title^="Split the working changes"]').click();
   await page.locator('.ai-file-path').first().waitFor({ timeout: 10_000 });
   await settle(900);
   await capture('ai-compose');
@@ -237,7 +238,7 @@ try {
   await settle(900);
   await capture('conflicts');
   await page.locator('.conflict-chip', { hasText: 'Merge' }).click();
-  await page.getByRole('button', { name: 'A then B', exact: true }).waitFor({ timeout: 15_000 });
+  await page.getByRole('button', { name: 'Current + Incoming', exact: true }).waitFor({ timeout: 15_000 });
   await settle(900);
   await capture('merge-tool');
   await closeOverlays();

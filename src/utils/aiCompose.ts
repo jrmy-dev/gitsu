@@ -226,3 +226,6 @@ export function hunkLabel(label: string): string {
   const range = count <= 1 ? `line ${start}` : `lines ${start}–${start + count - 1}`;
   return m[3] ? `${m[3]} · ${range}` : range;
 }
+
+/** Sentence case, as the rest of the UI writes badges. */
+export const confidenceLabel = (c: string) => `${c.charAt(0).toUpperCase()}${c.slice(1)} confidence`;

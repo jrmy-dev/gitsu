@@ -13,17 +13,20 @@ import type { ConflictDetails, ConflictFile, RebaseResult } from '../types';
 import { AIConflictAssist } from './ai/AIConflictAssist';
 import { openMergeTool } from '../externalTools';
 import type { MergeSnapshot, MergeToolControl } from './mergetool/MergeTool';
-import { isRegularFileMode } from '../utils/mergeTool';
+import { editLegend, isRegularFileMode, sideDetail, sideRoles } from '../utils/mergeTool';
+import { abortCopy } from '../utils/dialogCopy';
+import { detectEol, hasMixedEol } from '../utils/textFile';
 
 const MergeTool = lazy(() => import('./mergetool/MergeTool'));
+const ConflictTextEditor = lazy(() => import('./mergetool/ConflictTextEditor'));
 
 type Choice = 'merge' | 'ours' | 'theirs' | 'both' | 'manual';
 
 const CHOICES: { value: Choice; label: string; hint: string }[] = [
   { value: 'merge',  label: 'Merge',  hint: 'Built-in 3-way merge: resolve each conflict, edit the result' },
-  { value: 'ours',   label: 'Current', hint: 'Keep the current branch version' },
-  { value: 'theirs', label: 'Incoming', hint: 'Take the incoming version' },
-  { value: 'both',   label: 'Both',   hint: 'Current followed by incoming' },
+  { value: 'ours',   label: 'Current', hint: 'Keep the Current version' },
+  { value: 'theirs', label: 'Incoming', hint: 'Take the Incoming version' },
+  { value: 'both',   label: 'Both',   hint: 'Current followed by Incoming' },
   { value: 'manual', label: 'Edit',   hint: 'Edit the merged file by hand' },
 ];
 
@@ -83,14 +86,17 @@ export function ConflictResolver() {
   const oursLabel = () => {
     const d = activePath() ? detailsFor(activePath()!)?.data : null;
     if (d?.ours_label) return d.ours_label;
-    return opState() === 'rebase' ? 'onto (upstream)' : getActiveRepo()?.branch ?? 'HEAD';
+    return opState() === 'rebase' ? 'the branch you rebase onto' : getActiveRepo()?.branch ?? 'HEAD';
   };
   const theirsLabel = () => {
     const d = activePath() ? detailsFor(activePath()!)?.data : null;
     if (d?.theirs_label) return d.theirs_label;
-    if (opState() === 'rebase') return 'commit being rebased';
+    if (opState() === 'rebase') return 'the commit being replayed';
     return fromBranch() ?? '';
   };
+
+  const roles = () => sideRoles(opState() === 'rebase' ? 'rebase' : 'merge');
+  const paneTitle = (role: string, label: string) => (sideDetail(label) ? `${role} · ${sideDetail(label)}` : role);
 
   // Text files on both sides open in the built-in merge tool; others keep whole-side choices.
   const mergeable = (path: string) => {
@@ -254,14 +260,7 @@ export function ConflictResolver() {
     const id = repoId();
     const state = opState();
     if (!id || state === 'none') return;
-    const ok = await confirm({
-      title: `Abort ${opLabel(state).toLowerCase()}?`,
-      message: continuesWithSequencer(state)
-        ? `The ${opLabel(state).toLowerCase()} will stop and the branch will be restored to where it was before it started.`
-        : `All conflict resolutions will be discarded and the branch restored to its state before the ${opLabel(state).toLowerCase()}.`,
-      confirmLabel: 'Abort',
-      dangerConfirm: true,
-    });
+    const ok = await confirm(abortCopy(opLabel(state).toLowerCase(), getActiveRepo()?.branch));
     if (!ok) return;
     setBusy('abort');
     try {
@@ -351,13 +350,13 @@ export function ConflictResolver() {
                 fallback={
                   <span>
                     {continuesWithSequencer(opState())
-                      ? `No conflicts left. Continue the ${opLabel(opState()).toLowerCase()} to apply the remaining commits.`
-                      : resolved().length ? 'All conflicts resolved.' : 'No conflicted files in this repository.'}
+                      ? `All conflicts resolved. Click “${finishLabel()}” to apply the remaining commits.`
+                      : resolved().length ? `All conflicts resolved. Click “${finishLabel()}” to close; the files are staged, ready to commit from the staging panel.` : 'No conflicted files in this repository.'}
                   </span>
                 }
               >
                 <div class="conflict-commit-box">
-                  <span>All conflicts resolved. Commit the {opLabel(opState()).toLowerCase()}:</span>
+                  <span>All conflicts resolved. Check the commit message, then click “{finishLabel()}”.</span>
                   <textarea
                     class="form-input conflict-commit-msg"
                     placeholder="Commit message (leave empty for git's default)"
@@ -433,6 +432,7 @@ export function ConflictResolver() {
                     path={file().path}
                     text={() => manualFor(file().path)}
                     onAccept={(t) => { setManualText(prev => ({ ...prev, [file().path]: t })); setChoice(file().path, 'manual'); }}
+                    roles={{ current: roles().current, incoming: roles().incoming }}
                     apply={choiceFor(file().path) === 'merge' ? (h, r) => applyInMergeTool(file().path, h.ours, h.theirs, r) : undefined}
                   />
                 </Show>
@@ -446,6 +446,7 @@ export function ConflictResolver() {
                         sources={{ base: data.base ?? '', ours: data.ours, theirs: data.theirs }}
                         workingText={data.current}
                         labels={{ a: oursLabel(), b: theirsLabel() }}
+                        roles={roles()}
                         busy={busy() !== null}
                         snapshot={snapshots.get(path)}
                         onSnapshot={(s) => { if (s) snapshots.set(path, s); else snapshots.delete(path); }}
@@ -464,7 +465,7 @@ export function ConflictResolver() {
                   fallback={
                     <div class="conflict-three-pane">
                       <div class="conflict-pane" classList={{ chosen: ['ours', 'both'].includes(choiceFor(file().path) ?? '') }}>
-                        <div class="conflict-pane-header conflict-ours">Current · {oursLabel()}</div>
+                        <div class="conflict-pane-header conflict-ours">{paneTitle(roles().current, oursLabel())}</div>
                         <pre class="conflict-pane-code">{file().ours}</pre>
                       </div>
                       <div class="conflict-pane conflict-pane-base">
@@ -472,22 +473,27 @@ export function ConflictResolver() {
                         <pre class="conflict-pane-code">{file().base ?? '(no common ancestor)'}</pre>
                       </div>
                       <div class="conflict-pane" classList={{ chosen: ['theirs', 'both'].includes(choiceFor(file().path) ?? '') }}>
-                        <div class="conflict-pane-header conflict-theirs">Incoming{theirsLabel() ? ` · ${theirsLabel()}` : ''}</div>
+                        <div class="conflict-pane-header conflict-theirs">{paneTitle(roles().incoming, theirsLabel())}</div>
                         <pre class="conflict-pane-code">{file().theirs}</pre>
                       </div>
                     </div>
                   }
                 >
                   <Show when={manualReady(file().path)} fallback={<div class="conflict-empty"><span class="spinner" /> Loading file…</div>}>
-                  <textarea
-                    class="conflict-editor"
-                    spellcheck={false}
-                    value={manualFor(file().path)}
-                    onInput={e => {
-                      const v = e.currentTarget.value;
-                      setManualText(prev => ({ ...prev, [file().path]: v }));
-                    }}
-                  />
+                  <div class="conflict-edit-legend" role="note">{editLegend(roles())}</div>
+                  <Show when={hasMixedEol(detailsFor(file().path)?.data?.current ?? '')}>
+                    <div class="dv-notice">This file mixes CRLF and LF line endings: saving writes {detectEol(detailsFor(file().path)?.data?.current ?? '', 'lf').toUpperCase()} everywhere.</div>
+                  </Show>
+                  <Show when={file().path} keyed>
+                    {(path) => (
+                      <Suspense fallback={<div class="conflict-empty"><span class="spinner" /> Loading file…</div>}>
+                        <ConflictTextEditor
+                          text={manualFor(path)}
+                          onInput={v => setManualText(prev => ({ ...prev, [path]: v }))}
+                        />
+                      </Suspense>
+                    )}
+                  </Show>
                   </Show>
                 </Show>
                 </Show>

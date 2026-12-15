@@ -358,7 +358,7 @@ mod tests {
 
     #[tokio::test]
     async fn bitbucket_next_links_stay_on_the_api() {
-        let page1 = format!("{{\"values\": [1], \"next\": \"https://evil.io/2.0/x?page=2\"}}");
+        let page1 = "{\"values\": [1], \"next\": \"https://evil.io/2.0/x?page=2\"}".to_string();
         let (base, server) = page_server(vec![(String::new(), page1)]).await;
         let api = Api::with_base(Account::public(ProviderType::Bitbucket), &base);
         let paged = api.send_paged(&Req::get("/x?pagelen=1"), 5).await.unwrap();

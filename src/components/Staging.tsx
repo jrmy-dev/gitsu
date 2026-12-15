@@ -1,4 +1,4 @@
-import { createSignal, createEffect, createMemo, For, Show, onCleanup, onMount } from 'solid-js';
+import { createSignal, createEffect, createMemo, createResource, For, Show, onCleanup, onMount } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { registerDropTarget, useDraggable } from '../dnd';
 import type { DropInfo } from '../dnd';
@@ -27,6 +27,7 @@ import { showToast } from './Toast';
 import { AIWorkingBar } from './ai/AIWorkingBar';
 import { openFileView } from '../stores/fileViewStore';
 import { confirmDestructive } from '../utils/destructive';
+import { toOpState } from './RepoStateBanner';
 import { copyFilePath, folderOf, openDiffTool, openInEditor, openMergeTool, openTerminal, revealInFileManager } from '../externalTools';
 import { stashPaths } from '../stashActions';
 import { ActionMenu, FileListBar, FolderRow } from './FileListParts';
@@ -42,15 +43,17 @@ interface StagingProps { repoId: string | null }
 
 const EMPTY: WorkdirSnapshot = { staged: [], unstaged: [], conflicted: [] };
 
-interface MenuState { x: number; y: number; entry: WorkdirEntry }
+interface MenuState { x: number; y: number; entry: WorkdirEntry; /** Opened from the keyboard: the first item takes focus. */ keyboard?: boolean }
 interface FolderMenuState { x: number; y: number; side: WorkdirEntry['side']; folder: TreeFolder<WorkdirEntry> }
 
 /** A context menu entry; `'-'` is a separator. */
-export type MenuItem = '-' | { label: string; run: () => void; danger?: boolean };
+export type MenuItem = '-' | { label: string; run: () => void; danger?: boolean; /** Full name for screen readers when the label leans on a group heading. */ aria?: string };
+/** The file menu also carries short group headings. */
+type FileMenuItem = MenuItem | { heading: string };
 
 /** File actions beyond staging: mode change, ignore rules, rename, delete. */
-function fileMenuItems(repoId: string, e: WorkdirEntry, extra: MenuItem[] = []): MenuItem[] {
-  const items: MenuItem[] = [...extra];
+function fileMenuItems(repoId: string, e: WorkdirEntry, extra: MenuItem[] = []): FileMenuItem[] {
+  const items: FileMenuItem[] = [...extra];
   const onDisk = e.status !== 'Deleted';
   items.push('-');
   if (onDisk) items.push({ label: 'Open in external editor', run: () => void openInEditor(repoId, e.path) });
@@ -66,20 +69,21 @@ function fileMenuItems(repoId: string, e: WorkdirEntry, extra: MenuItem[] = []):
   }
   if (e.side === 'conflicted') return items;
   const tracked = e.status !== 'Untracked' && !(e.side === 'staged' && e.status === 'Added');
-  items.push('-');
+  items.push('-', { heading: 'Ignore' });
   for (const c of ignoreChoices(e.path)) {
-    items.push({ label: `Ignore: ${c.label}`, run: () => void ignorePath(repoId, e.path, c.target) });
+    items.push({ label: c.label, aria: `Ignore ${c.label}`, run: () => void ignorePath(repoId, e.path, c.target) });
   }
-  items.push({ label: 'Ignore locally (.git/info/exclude)', run: () => void ignorePath(repoId, e.path, 'file', { localOnly: true }) });
+  items.push({ label: 'On this machine only (.git/info/exclude)', run: () => void ignorePath(repoId, e.path, 'file', { localOnly: true }) });
   if (tracked) {
+    items.push('-', { heading: 'Stop tracking and ignore' });
     for (const c of ignoreChoices(e.path)) {
-      items.push({ label: `Ignore and stop tracking: ${c.label}…`, run: () => void ignorePath(repoId, e.path, c.target, { untrack: true }), danger: true });
+      items.push({ label: `${c.label}…`, aria: `Stop tracking and ignore ${c.label}`, run: () => void ignorePath(repoId, e.path, c.target, { untrack: true }), danger: true });
     }
   }
   items.push('-', { label: 'Stash this file…', run: () => void stashPaths(repoId, [e.path]) });
   if (e.status !== 'Deleted') {
     items.push({ label: 'Rename / move…', run: () => void renamePath(repoId, e.path) });
-    items.push({ label: 'Delete (to trash)…', run: () => void deletePath(repoId, e.path), danger: true });
+    items.push({ label: 'Move to trash…', run: () => void deletePath(repoId, e.path), danger: true });
   }
   return items;
 }
@@ -151,6 +155,14 @@ export function Staging(props: StagingProps) {
     if (next.has(path)) next.delete(path); else next.add(path);
     setConflictSel(next);
   };
+  // In a rebase "ours" is the upstream being rebased onto and "theirs" is the user's own commit.
+  const [conflictOp] = createResource(
+    () => (snap().conflicted.length > 0 && props.repoId ? props.repoId : null),
+    async (repoId) => toOpState(await invoke<string>('cmd_get_operation_state', { repoId }).catch(() => 'clean')),
+  );
+  const sideVersion = (action: 'ours' | 'theirs') => conflictOp() === 'rebase'
+    ? (action === 'ours' ? 'the upstream (the branch being rebased onto)' : 'your commit’s')
+    : (action === 'ours' ? 'the current branch’s' : 'the incoming');
   async function bulkConflicts(action: 'ours' | 'theirs' | 'resolved') {
     const paths = [...conflictSel()];
     if (!paths.length) return;
@@ -158,7 +170,7 @@ export function Staging(props: StagingProps) {
     if (action !== 'resolved') {
       const ok = await confirmDestructive({
         title: `Take the ${action === 'ours' ? 'current' : 'incoming'} version for ${n}?`,
-        message: `Each file is replaced by ${action === 'ours' ? 'the current branch’s' : 'the incoming'} version and staged; edits made to the conflicted files are lost.`,
+        message: `Each file is replaced by ${sideVersion(action)} version and staged; edits made to the conflicted files are lost.`,
         detail: paths.slice(0, 20).join('\n'),
         confirmLabel: action === 'ours' ? 'Take current' : 'Take incoming',
       });
@@ -379,7 +391,7 @@ export function Staging(props: StagingProps) {
       disabled={busy()}
       onSelect={extra.onSelect ?? (() => selectWorkdirFile(e.path, e.side))}
       onContextMenu={(ev: MouseEvent) => { ev.preventDefault(); setMenu({ x: ev.clientX, y: ev.clientY, entry: e }); }}
-      onMenuKey={(el: HTMLElement) => setMenu({ ...menuPointFor(el), entry: e })}
+      onMenuKey={(el: HTMLElement) => setMenu({ ...menuPointFor(el), entry: e, keyboard: true })}
       onToggle={extra.onToggle}
       onDiscard={extra.onDiscard}
       pick={extra.pick}
@@ -409,18 +421,21 @@ export function Staging(props: StagingProps) {
           <div class="staging-section-header">
             <span class="staging-label wt-label-conflict">CONFLICTS</span>
             <span class="staging-count">{countLabel(snap().conflicted)}</span>
-            <Show when={conflictSel().size > 0} fallback={
+            <Show when={conflictSel().size === 0}>
               <button class="staging-action-btn" disabled={busy()} title="Select every conflicted file"
                 onClick={() => setConflictSel(new Set(snap().conflicted.map(e => e.path)))}>Select all</button>
-            }>
-              <span class="wt-bulk-label">{conflictSel().size} selected</span>
-              <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('ours')} title="Take the current branch’s version of the selected files">Take current</button>
-              <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('theirs')} title="Take the incoming version of the selected files">Take incoming</button>
-              <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('resolved')} title="Stage the selected files as they are on disk">Mark resolved</button>
-              <button class="staging-action-btn" onClick={() => setConflictSel(new Set<string>())}>Clear</button>
             </Show>
             <button class="staging-action-btn accent" onClick={() => openModal('conflicts')}>Resolve…</button>
           </div>
+          <Show when={conflictSel().size > 0}>
+            <div class="wt-bulk-row">
+              <span class="wt-bulk-label">{conflictSel().size} selected</span>
+              <button class="staging-action-btn wt-bulk-danger" disabled={busy()} onClick={() => void bulkConflicts('ours')} title={`Replace the selected files with ${sideVersion('ours')} version`}>Take current</button>
+              <button class="staging-action-btn wt-bulk-danger" disabled={busy()} onClick={() => void bulkConflicts('theirs')} title={`Replace the selected files with ${sideVersion('theirs')} version`}>Take incoming</button>
+              <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('resolved')} title="Stage the selected files as they are on disk">Mark resolved</button>
+              <button class="staging-action-btn" onClick={() => setConflictSel(new Set<string>())}>Clear</button>
+            </div>
+          </Show>
           <div class="staging-body">
             {renderEntries(() => snap().conflicted, 'conflicted', (e) => ({
               onSelect: () => openModal('conflicts'),
@@ -484,7 +499,7 @@ export function Staging(props: StagingProps) {
         </div>
       </div>
 
-      <Composer repoId={props.repoId} stagedCount={stagedCount()} changesCount={changesCount()} />
+      <Composer repoId={props.repoId} stagedCount={stagedCount()} changesCount={changesCount()} conflictedCount={snap().conflicted.length} />
 
       <Show when={folderMenu()} keyed>
         {(fm) => (
@@ -669,7 +684,7 @@ interface FileContextMenuProps {
   onBlame:   () => void;
   onEdit:    () => void;
   onCopyAbsolute: () => void;
-  extra:     MenuItem[];
+  extra:     FileMenuItem[];
 }
 
 function FileContextMenu(props: FileContextMenuProps) {
@@ -680,7 +695,8 @@ function FileContextMenu(props: FileContextMenuProps) {
   const copyPath = () => navigator.clipboard.writeText(path).catch(err => toastError(err, 'Copy failed'));
   let menuEl!: HTMLDivElement;
   const opener = document.activeElement as HTMLElement | null;
-  onMount(() => { fitMenu(menuEl, props.state.x, props.state.y); focusFirstMenuItem(menuEl); });
+  // A mouse-opened menu keeps focus on the container: a ring on the first item would look like a selection.
+  onMount(() => { fitMenu(menuEl, props.state.x, props.state.y); if (props.state.keyboard) focusFirstMenuItem(menuEl); else menuEl.focus({ preventScroll: true }); });
   onCleanup(() => { if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body || menuEl.contains(document.activeElement))) opener.focus({ preventScroll: true }); });
 
   return (
@@ -688,6 +704,7 @@ function FileContextMenu(props: FileContextMenuProps) {
       ref={menuEl}
       role="menu"
       class="wt-menu"
+      tabindex="-1"
       onKeyDown={ev => { if (ev.key === 'Tab') { ev.preventDefault(); props.onClose(); } else handleMenuKey(ev, menuEl); }}
       style={{ left: `${props.state.x}px`, top: `${props.state.y}px` }}
       onMouseDown={ev => ev.stopPropagation()}
@@ -708,7 +725,7 @@ function FileContextMenu(props: FileContextMenuProps) {
       </Show>
       <Show when={e().side === 'unstaged'}>
         <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(props.onDiscard)}>
-          {e().status === 'Untracked' ? 'Delete file…' : 'Discard changes…'}
+          {e().status === 'Untracked' ? 'Delete permanently…' : 'Discard changes…'}
         </button>
       </Show>
       <Show when={e().side !== 'conflicted' && !e().lfs}>
@@ -734,7 +751,9 @@ function FileContextMenu(props: FileContextMenuProps) {
       <For each={props.extra}>
         {(item) => item === '-'
           ? <div class="wt-menu-sep" />
-          : <button role="menuitem" class="wt-menu-item" classList={{ 'wt-danger': !!item.danger }} onClick={pick(item.run)}>{item.label}</button>}
+          : 'heading' in item
+          ? <div class="wt-menu-heading" role="presentation">{item.heading}</div>
+          : <button role="menuitem" class="wt-menu-item" classList={{ 'wt-danger': !!item.danger }} aria-label={item.aria} onClick={pick(item.run)}>{item.label}</button>}
       </For>
       <div class="wt-menu-sep" />
       <button role="menuitem" class="wt-menu-item" onClick={pick(copyPath)}>Copy relative path</button>

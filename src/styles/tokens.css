@@ -2605,12 +2605,12 @@ input, textarea, select { font-family: inherit; color: inherit; }
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg-3);
-  color: var(--fg-3);
+  color: var(--fg-2);
   cursor: pointer;
   transition: background 120ms, color 120ms;
 }
-.diff-stage-hunk:hover  { background: var(--accent-soft); color: var(--accent-2); }
-.diff-stage-hunk.staged { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-soft-2); }
+.diff-stage-hunk:hover  { background: var(--bg-2); color: var(--fg); border-color: var(--border-strong); }
+.diff-stage-hunk.staged { background: var(--bg-2); color: var(--fg); border-color: var(--border-strong); }
 .diff-hunk-lines { min-height: 20px; }
 .diff-split {
   display: grid;
@@ -2673,7 +2673,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
   transition: color 120ms;
 }
 .staging-action-btn:hover { color: var(--fg); }
-.staging-action-btn.accent { color: var(--accent-2); font-weight: 500; }
+.staging-action-btn.accent { color: var(--fg-2); font-weight: 500; }
+.staging-action-btn.accent:hover:not(:disabled) { color: var(--fg); }
 .staging-body {
   overflow-y: auto;
   min-height: 48px;
@@ -2785,8 +2786,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
   position: relative;
 }
 .composer-subject-row:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  border-color: var(--focus-ring);
+  box-shadow: 0 0 0 3px var(--focus-halo);
 }
 .composer-type-select {
   border: none; background: transparent; color: var(--feat);
@@ -2805,22 +2806,34 @@ input, textarea, select { font-family: inherit; color: inherit; }
   min-height: 24px;
 }
 .composer-subject-input::placeholder { color: var(--fg-4); }
+/* An unfocused long subject shows its start with an ellipsis instead of staying scrolled to the end. */
+.composer-subject-input:not(:focus) { text-overflow: ellipsis; }
 .composer-emoji-btn {
   border: none; background: transparent; cursor: pointer; font-size: 16px; padding: 0 2px;
 }
 .emoji-picker {
-  position: absolute; top: calc(100% + 10px); left: 0; z-index: 100;
-  display: grid; grid-template-columns: repeat(5, 32px);
-  gap: 4px; padding: 8px; border-radius: var(--radius-md);
+  position: fixed; z-index: 1300; width: 268px;
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 8px; border-radius: var(--radius-md);
   background: var(--bg-2); border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-pop);
 }
+.emoji-search {
+  flex-shrink: 0; width: 100%; box-sizing: border-box; padding: 4px 8px; font-size: 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg); color: var(--fg);
+}
+.emoji-search:focus { outline: none; border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-halo); }
+.emoji-list { display: flex; flex-direction: column; overflow-y: auto; min-height: 0; scrollbar-width: thin; }
 .emoji-option {
-  width: 32px; height: 32px;
-  border: none; background: transparent; cursor: pointer; font-size: 17px;
+  display: grid; grid-template-columns: 22px auto 1fr; align-items: baseline; gap: 6px; text-align: left;
+  padding: 4px 6px; border: none; background: transparent; cursor: pointer; color: var(--fg-2); font-size: 12px;
   border-radius: var(--radius-sm); transition: background 120ms;
 }
-.emoji-option:hover { background: var(--bg-3); }
+.emoji-option:hover, .emoji-option:focus-visible { background: var(--bg-3); color: var(--fg); }
+.emoji-glyph { font-size: 15px; text-align: center; }
+.emoji-code { font-family: 'Geist Mono', monospace; font-size: 11px; color: var(--fg-3); white-space: nowrap; }
+.emoji-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.emoji-empty { padding: 8px; font-size: 12px; color: var(--fg-4); }
 .composer-ruler {
   display: flex;
   align-items: center;
@@ -2856,7 +2869,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
   resize: vertical;
   outline: none;
 }
-.composer-body:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.composer-body:focus { border-color: var(--focus-ring); box-shadow: 0 0 0 3px var(--focus-halo); }
 .composer-ai-row {
   display: flex;
   align-items: center;
@@ -2869,16 +2882,17 @@ input, textarea, select { font-family: inherit; color: inherit; }
   gap: 5px;
   padding: 4px 10px;
   border-radius: var(--radius-md);
-  border: 1px solid var(--accent-soft-2);
-  background: var(--accent-soft);
-  color: var(--accent-2);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-3);
+  color: var(--fg-2);
   font-size: 12px;
   font-family: 'Geist', sans-serif;
   cursor: pointer;
   transition: background 120ms;
 }
-.composer-ai-btn:hover:not(:disabled) { background: var(--accent-soft-2); }
+.composer-ai-btn:hover:not(:disabled) { background: var(--bg-2); color: var(--fg); }
 .composer-ai-btn:disabled { opacity: 0.5; cursor: wait; }
+.composer-ai-btn:disabled:not(.is-generating) { cursor: not-allowed; }
 .composer-stop-btn,
 .composer-regen-btn {
   padding: 4px 10px;
@@ -3255,6 +3269,8 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .wt-menu-item.wt-danger { color: var(--danger); }
 .wt-menu-sep:first-child, .wt-menu-sep:last-child, .wt-menu-sep + .wt-menu-sep { display: none; }
 .wt-menu-item { white-space: nowrap; }
+.wt-menu:focus { outline: none; }
+.wt-menu-heading { padding: 4px 10px 2px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--fg-4); }
 .wt-menu-sep { height: 1px; background: var(--border-strong); margin: 4px 2px; flex-shrink: 0; }
 
 /* Composer additions */
@@ -3324,9 +3340,11 @@ input, textarea, select { font-family: inherit; color: inherit; }
 }
 .dv-file-path { font-family: var(--font-mono); font-size: 12px; color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dv-side-pill { font-size: 10.5px; padding: 1px 6px; border-radius: 8px; background: var(--bg-3); color: var(--fg-3); flex-shrink: 0; }
-.diff-tool-btn.accent { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-soft-2); }
-.diff-tool-btn.accent:hover:not(:disabled) { background: var(--accent-soft-2); }
-.diff-tool-btn.wt-danger:hover:not(:disabled) { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 40%, transparent); }
+.diff-tool-btn.accent { background: var(--bg-3); color: var(--fg); border-color: var(--border-strong); }
+.diff-tool-btn.accent:hover:not(:disabled) { background: var(--bg-2); }
+/* Destructive actions keep the danger hue at rest and the outline shape, so they differ from the neutral buttons beside them. */
+.diff-tool-btn.wt-danger, .diff-stage-hunk.wt-danger { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 45%, transparent); background: transparent; }
+.diff-tool-btn.wt-danger:hover:not(:disabled), .diff-stage-hunk.wt-danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); border-color: color-mix(in oklch, var(--danger) 70%, transparent); }
 .diff-tool-btn:disabled, .diff-stage-hunk:disabled { opacity: 0.5; cursor: default; }
 .dv-notice, .dv-hint { padding: 4px 12px; font-size: 11.5px; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 .dv-notice { color: var(--fix); background: color-mix(in oklch, var(--fix) 10%, transparent); }
@@ -3361,19 +3379,33 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .dv-row.add { background: color-mix(in oklch, var(--added) 16%, transparent); }
 .dv-row.add .dv-code { color: var(--fg); }
 .dv-row.add .dv-sym { color: var(--added); }
-.dv-row.add .dv-ln { background: color-mix(in oklch, var(--added) 12%, transparent); }
+.dv-row.add .dv-ln { background-image: linear-gradient(color-mix(in oklch, var(--added) 12%, transparent), color-mix(in oklch, var(--added) 12%, transparent)); }
 .dv-row.del { background: color-mix(in oklch, var(--removed) 16%, transparent); }
 .dv-row.del .dv-code { color: var(--fg); }
 .dv-row.del .dv-sym { color: var(--removed); }
-.dv-row.del .dv-ln { background: color-mix(in oklch, var(--removed) 12%, transparent); }
+.dv-row.del .dv-ln { background-image: linear-gradient(color-mix(in oklch, var(--removed) 12%, transparent), color-mix(in oklch, var(--removed) 12%, transparent)); }
 /* Changed words inside a modified line: a stronger tint of the line's own colour. */
 .dv-row.add .wd-change, .dv-srow .dv-code.add .wd-change { background: color-mix(in oklch, var(--added) 38%, transparent); border-radius: 2px; }
 .dv-row.del .wd-change, .dv-srow .dv-code.del .wd-change { background: color-mix(in oklch, var(--removed) 38%, transparent); border-radius: 2px; }
 .mt-pane-a .mt-conflict .wd-change { background: color-mix(in oklch, var(--added) 38%, transparent); border-radius: 2px; }
 .mt-pane-b .mt-conflict .wd-change { background: color-mix(in oklch, var(--lane-1) 38%, transparent); border-radius: 2px; }
 .dv-row.selectable { cursor: pointer; }
-.dv-row.selectable:hover { box-shadow: inset 3px 0 0 color-mix(in oklch, var(--added) 60%, transparent); }
-.dv-row.selected { background: color-mix(in oklch, var(--accent) 26%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+.dv-row.selectable:hover { box-shadow: inset 3px 0 0 var(--fg-4); }
+/* Same blue as the file view selection: persimmon would read as a removed line. */
+.dv-row.selected { background: color-mix(in oklch, var(--focus-ring) 22%, transparent); box-shadow: inset 3px 0 0 var(--focus-ring); }
+/* The gutter stays in view when a long line scrolls the body sideways. Sticky does not work on grid items (their
+   containing block is the grid area), so rows without blame are flex. The gutter is opaque: row cues are repeated on it. */
+.dv-lines:not(.with-blame) .dv-row { display: flex; }
+.dv-lines:not(.with-blame) .dv-row > .dv-ln { flex: 0 0 46px; box-sizing: border-box; position: sticky; z-index: 1; background-color: var(--bg); }
+.dv-lines:not(.with-blame) .dv-row > .dv-sym { flex: 0 0 18px; }
+.dv-lines:not(.with-blame) .dv-row > .dv-code { flex: 1 0 auto; }
+.dv-lines.wrap:not(.with-blame) .dv-row > .dv-code { flex: 1 1 0; min-width: 0; }
+.dv-lines:not(.with-blame) .dv-row > .dv-ln:nth-child(1) { left: 0; }
+.dv-lines:not(.with-blame) .dv-row > .dv-ln:nth-child(2) { left: 46px; }
+:root[data-line-numbers="off"] .dv-lines:not(.with-blame) .dv-row > .dv-ln { flex-basis: 0; position: static; overflow: hidden; }
+.dv-row.selected > .dv-ln { background-image: linear-gradient(color-mix(in oklch, var(--focus-ring) 22%, transparent), color-mix(in oklch, var(--focus-ring) 22%, transparent)); }
+.dv-row.selected > .dv-ln:first-child { box-shadow: inset 3px 0 0 var(--focus-ring); }
+.dv-row.selectable:hover > .dv-ln:first-child { box-shadow: inset 3px 0 0 var(--fg-4); }
 .dv-blame {
   padding: 0 8px; color: var(--fg-3); font-size: 10.5px; white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; border-right: 1px solid var(--border); background: var(--bg-2); user-select: none;
@@ -3979,9 +4011,10 @@ input, textarea, select { font-family: inherit; color: inherit; }
   --chore-soft: oklch(0.46 0.03 250 / 0.12);
   --added: oklch(0.48 0.13 150);
   --removed: oklch(0.52 0.19 25);
-  --danger: oklch(0.52 0.20 8);
-  --danger-strong: oklch(0.48 0.20 10);
-  --danger-soft: oklch(0.52 0.20 8 / 0.10);
+  /* Deeper and bluer than the accent so destructive reads apart from the persimmon primary. */
+  --danger: oklch(0.46 0.19 12);
+  --danger-strong: oklch(0.42 0.19 12);
+  --danger-soft: oklch(0.46 0.19 12 / 0.10);
   --on-semantic: #ffffff;
   --focus-ring: oklch(0.55 0.17 255);
   --focus-halo: oklch(0.55 0.17 255 / 0.25);

@@ -1026,9 +1026,9 @@ pub async fn cmd_mark_conflict_resolved(state: tauri::State<'_, crate::AppState>
 }
 
 #[tauri::command]
-pub async fn cmd_complete_merge(state: tauri::State<'_, crate::AppState>, repo_id: String, message: Option<String>, skip_hooks: Option<bool>) -> Result<String, String> {
+pub async fn cmd_complete_merge(state: tauri::State<'_, crate::AppState>, repo_id: String, message: Option<String>, skip_hooks: Option<bool>, sign: Option<bool>) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking_write(write_lock(&repo_path), move || GitEngine::complete_merge(&repo_path, message.as_deref(), skip_hooks.unwrap_or(false)).map_err(user_error)).await
+    blocking_write(write_lock(&repo_path), move || GitEngine::complete_merge_signed(&repo_path, message.as_deref(), skip_hooks.unwrap_or(false), sign.unwrap_or(false)).map_err(user_error)).await
 }
 
 #[tauri::command]

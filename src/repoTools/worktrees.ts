@@ -30,6 +30,8 @@ export async function lockWorktree(repoId: string, wt: WorktreeInfo): Promise<vo
     message: 'A locked worktree is never pruned, even while its folder is unreachable (removable drive, network share), and cannot be removed until unlocked.',
     label: 'Reason (optional)',
     placeholder: 'On the USB drive',
+    hint: 'Optional: why this worktree is locked.',
+    optional: true,
     confirmLabel: 'Lock',
   });
   if (reason === null) return;

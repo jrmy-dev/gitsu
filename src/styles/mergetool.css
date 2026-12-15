@@ -39,8 +39,15 @@
 .mt-auto-other { background: color-mix(in oklch, var(--fg) 4%, transparent); }
 .mt-auto-other .mt-code { opacity: 0.6; text-decoration: line-through; text-decoration-color: color-mix(in oklch, var(--fg) 30%, transparent); }
 .mt-auto-base { background: color-mix(in oklch, var(--fg) 5%, transparent); }
-.mt-conflict { background: color-mix(in oklch, var(--removed) 12%, transparent); border-left: 2px solid color-mix(in oklch, var(--removed) 60%, transparent); }
-.mt-conflict.current { background: color-mix(in oklch, var(--removed) 20%, transparent); border-left-color: var(--accent); }
+.mt-conflict { background: color-mix(in oklch, var(--fg) 7%, transparent); border-left: 2px solid color-mix(in oklch, var(--fg) 30%, transparent); }
+.mt-conflict.current { background: color-mix(in oklch, var(--fg) 12%, transparent); border-left-color: var(--accent); }
+/* Conflicting rows wear the hue of their pane (A green, B purple) rather than the danger red, with the word chips one shade stronger. */
+.mt-pane-a .mt-conflict { background: color-mix(in oklch, var(--added) 13%, transparent); border-left-color: color-mix(in oklch, var(--added) 65%, transparent); }
+.mt-pane-a .mt-conflict.current { background: color-mix(in oklch, var(--added) 20%, transparent); border-left-color: var(--accent); }
+.mt-pane-b .mt-conflict { background: color-mix(in oklch, var(--lane-1) 13%, transparent); border-left-color: color-mix(in oklch, var(--lane-1) 65%, transparent); }
+.mt-pane-b .mt-conflict.current { background: color-mix(in oklch, var(--lane-1) 20%, transparent); border-left-color: var(--accent); }
+.mt-pane.mt-pane-a .mt-conflict .wd-change { background: color-mix(in oklch, var(--added) 50%, transparent); }
+.mt-pane.mt-pane-b .mt-conflict .wd-change { background: color-mix(in oklch, var(--lane-1) 50%, transparent); }
 .mt-line-pick { cursor: pointer; }
 .mt-line-pick:hover { background: color-mix(in oklch, var(--accent) 12%, transparent); }
 .mt-line-pick:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
@@ -62,3 +69,13 @@
 .mt-out-conflict.unresolved { background: color-mix(in oklch, var(--removed) 14%, transparent); }
 .mt-out-conflict.current { box-shadow: inset 2px 0 0 var(--accent); }
 .mt-out-conflict.empty { background: transparent; box-shadow: inset 0 2px 0 color-mix(in oklch, var(--accent) 70%, transparent); }
+
+/* Edit mode of the resolver: the conflicted file with line numbers and the marker lines tinted by side. */
+.conflict-edit-legend { flex-shrink: 0; padding: 5px 12px; font-size: 11.5px; color: var(--fg-3); background: var(--bg-2); border-bottom: 1px solid var(--border); }
+.conflict-editor-host { flex: 1; min-height: 160px; overflow: hidden; }
+.conflict-editor-host .cm-editor { height: 100%; }
+.conflict-editor-host .cm-content { font-family: var(--font-mono); font-size: 12px; }
+.mt-edit-marker { background: color-mix(in oklch, var(--fg) 12%, transparent); font-weight: 600; }
+.mt-edit-current { background: color-mix(in oklch, var(--added) 13%, transparent); }
+.mt-edit-incoming { background: color-mix(in oklch, var(--lane-1) 13%, transparent); }
+.mt-edit-base { background: color-mix(in oklch, var(--fg) 5%, transparent); }

@@ -133,9 +133,9 @@ export function isTrashUnavailable(message: string): boolean {
 /** Moves a file or folder to the OS trash; when that is impossible, offers a permanent delete. */
 export async function deletePath(repoId: string, path: string): Promise<boolean> {
   const ok = await confirmDestructive({
-    title: 'Delete file?',
+    title: `Move ${path.split('/').pop() || path} to the trash?`,
     message: `${path} is moved to the trash.`,
-    confirmLabel: 'Delete',
+    confirmLabel: 'Move to trash',
   });
   if (!ok) return false;
   let fallback = false;

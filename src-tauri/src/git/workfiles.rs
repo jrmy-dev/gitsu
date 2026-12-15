@@ -847,11 +847,9 @@ mod tests {
         assert!(restore_from_commit(&p, "HEAD", &["../x".into()], None, true).is_err());
         // A file renamed since: its old path in the commit, written at the current path.
         git(&p, &["mv", "b.txt", "renamed.txt"]);
-        write(&p, "renamed.txt", "b2
-");
+        write(&p, "renamed.txt", "b2\n");
         commit_all(&p, "rename");
         restore_from_commit(&p, &first, &["renamed.txt".into()], Some(&["b.txt".into()]), true).unwrap();
-        assert_eq!(read(&p, "renamed.txt"), "b1
-");
+        assert_eq!(read(&p, "renamed.txt"), "b1\n");
     }
 }

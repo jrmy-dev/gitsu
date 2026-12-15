@@ -477,7 +477,7 @@ mod tests {
 
         // Same pair again: served from the cache; a new commit on HEAD is a new pair.
         assert!(predict(&p, "topic", "target", DEFAULT_BUDGET).unwrap().cached);
-        write(&p, "f.txt", &BASE.replace("4\n", "4\n"));
+        write(&p, "f.txt", BASE);
         git(&p, &["commit", "-qam", "back to base for line 4"]);
         let again = predict(&p, "topic", "target", DEFAULT_BUDGET).unwrap();
         assert!(!again.cached);

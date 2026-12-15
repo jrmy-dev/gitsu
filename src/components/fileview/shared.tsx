@@ -148,7 +148,7 @@ export function DiffViewControls(props: { navigable?: boolean }): JSX.Element {
   const p = diffPrefs;
   return (
     <>
-      <div class="diff-seg" role="group" aria-label="Diff layout">
+      <div class="diff-seg tb-p8" role="group" aria-label="Diff layout">
         <button class="diff-seg-btn" classList={{ active: p().layout === 'hunks' }} aria-pressed={p().layout === 'hunks'}
           title="Only the changed parts" onClick={() => setDiffPrefs({ layout: 'hunks' })}>Hunks</button>
         <button class="diff-seg-btn" classList={{ active: p().layout === 'full' }} aria-pressed={p().layout === 'full'}
@@ -160,9 +160,9 @@ export function DiffViewControls(props: { navigable?: boolean }): JSX.Element {
       <button class="diff-tool-btn tb-p7" classList={{ active: diffWrap() }} aria-pressed={diffWrap()}
         title="Wrap long lines" onClick={() => setDiffPrefs({ wrap: !diffWrap() })}>Wrap</button>
       <Show when={props.navigable !== false}>
-        <button class="diff-tool-btn icon" title={`Previous change (${shortcutHint('diff.prevChange') || 'Alt+↑'})`} aria-label="Previous change"
+        <button class="diff-tool-btn icon tb-p8" title={`Previous change (${shortcutHint('diff.prevChange') || 'Alt+↑'})`} aria-label="Previous change"
           onClick={() => navigateChange(-1)}>↑</button>
-        <button class="diff-tool-btn icon" title={`Next change (${shortcutHint('diff.nextChange') || 'Alt+↓'})`} aria-label="Next change"
+        <button class="diff-tool-btn icon tb-p8" title={`Next change (${shortcutHint('diff.nextChange') || 'Alt+↓'})`} aria-label="Next change"
           onClick={() => navigateChange(1)}>↓</button>
       </Show>
     </>

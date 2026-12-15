@@ -294,6 +294,13 @@ Gitsu is a single-user desktop app with no backend service and no account, so fe
 
 ## Bug Fixes & Stabilization
 
+### UI audit round 2 follow-up — 2026-12-15
+
+- ✅ Conflict resolver: the editor keeps the file's line endings (a mixed file is flagged and saved with its dominant ending), undo history is per file, the merge tool scrolls to the current conflict, and rebase conflicts name the sides correctly ("the upstream" / "your commit") in Take current / Take incoming and in the abort confirmation.
+- ✅ Staging and composer: merge, cherry-pick and revert commits concluded with Git's prepared message are signed when signing is on; the operation banner ignores the previous repository after a tab switch; Regenerate is offered only while the AI message is still in the composer; typing only a body over Git's prepared message asks for a subject; the diff gutter stays sticky and hides when line numbers are off.
+- ✅ Dialogs: prefilled prompt values are not flagged before the user types, optional prompts accept an empty value, discard confirmations list what Undo cannot restore one path per line and say "permanently" only when it is true, worktree creation says what is missing and has its own Cancel, and the diverged-checkout dialog lists the safe choices first.
+- ✅ Tooling: clippy warnings resolved and multi-line test fixtures written with escaped newlines.
+
 ### UI audit round 2 and parity review fixes — 2026-12-02
 
 - ✅ Graph and file views: menus refit when their content grows, disabled reasons sit on their own line, disabled destructive items are grey, the drag ghost says why a drop is refused, toolbars no longer clip at the minimum window size, binary files hide Encoding and Copy, the blame annotation runs once per run, the author filter keeps its list, and a load error shows a clearer message with technical details. — 60e5e67
