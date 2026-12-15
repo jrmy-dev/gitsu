@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.0](https://github.com/jrmy-dev/gitsu/compare/v0.2.0...v1.0.0) (2026-12-15)
+
+### ⚠ BREAKING CHANGES
+
+* first stable release.
+
+### Features
+
+* deep links, log viewer, sidebar sections and a second audit pass ([3fa1f7b](https://github.com/jrmy-dev/gitsu/commit/3fa1f7bad9193998277a896934e611b3d1cd81ad))
+* drop menus, signed updates, notifications and a 1.0 landing page ([12f9e7d](https://github.com/jrmy-dev/gitsu/commit/12f9e7d68d810e2e33f44084379e4368b77e5f3d))
+
+### Bug Fixes
+
+* conflict editor, staging and dialog follow-ups for 1.0 ([f3d8534](https://github.com/jrmy-dev/gitsu/commit/f3d85346054501a16a0b595079b1870af40f9b92))
+* detect undo checkout conflicts and 8.3 worktree paths ([4edae3c](https://github.com/jrmy-dev/gitsu/commit/4edae3c6d8a00b6fea0a980ed9bf1d4e32ba5f80))
+* UI audit pass on dialogs, working tree, graph and settings ([a51bdf1](https://github.com/jrmy-dev/gitsu/commit/a51bdf12e15bbd6a7713764d36c53f08f20292ff))
+* update dependencies for security advisories ([a9099d8](https://github.com/jrmy-dev/gitsu/commit/a9099d8af05d2821f44f039329651c150d6c9ad4))
+
 ## [0.2.0](https://github.com/jrmy-dev/gitsu/compare/v0.1.1...v0.2.0) (2026-10-03)
 
 ### Features
