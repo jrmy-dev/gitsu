@@ -6,6 +6,8 @@
 
 Gitsu is a fast, full-featured desktop Git client for Windows, macOS and Linux. It is free and open source (MIT), with no account, no subscription and no telemetry.
 
+Website: [gitsu.byjrmy.dev](https://gitsu.byjrmy.dev)
+
 It pairs a lane-based commit graph that scales to large histories with a complete everyday workflow: staging down to single lines, a three-way merge tool, interactive rebase and history rewriting from the graph, stash, bisect, worktrees, submodules, Git LFS, signing, pull requests and issues for GitHub, GitLab and Bitbucket, an integrated terminal, and side-by-side coding-agent sessions. An optional AI assistant talks only to the provider you configure (a local Ollama server included) and only when you click.
 
 Gitsu is built with Tauri 2, Rust (libgit2 plus the Git command line where Git's own behavior matters) and SolidJS.
@@ -47,10 +49,10 @@ The screenshots are captured from the real app on a generated fixture repository
 
 **Terminal and agents**
 - Integrated terminal with several sessions per repository and Git autocomplete
-- Agent sessions: run Claude Code, Codex, Gemini CLI, OpenCode, GitHub Copilot CLI, Cursor Agent or any command in its own worktree and terminal, with live status for Claude Code
+- Agent sessions: run Claude Code, Codex, Gemini CLI, OpenCode, GitHub Copilot CLI, Cursor Agent or any command in its own worktree and terminal, with live status for Claude Code, Codex, GitHub Copilot CLI and OpenCode
 
 **AI (optional)**
-- Commit messages, commit composition (split working changes into atomic commits), explanations of commits, branches, stashes and changes, conflict resolution suggestions, pull request descriptions, release notes and stash messages, with OpenRouter, Anthropic, OpenAI or a local Ollama server
+- Commit messages, commit composition (split working changes into atomic commits), explanations of commits, branches, stashes and changes, conflict resolution suggestions, pull request descriptions, release notes and stash messages, with OpenRouter, Anthropic, OpenAI, Google Gemini, Azure OpenAI or a local Ollama server
 
 **Everyday comfort**
 - Command palette with every action, rebindable shortcuts, Dark / Light / System themes, density, zoom, date formats, desktop notifications for long background operations, automatic update checks
@@ -63,9 +65,9 @@ Installers for every release are attached to [GitHub Releases](https://github.co
 
 | Platform | Files |
 |----------|-------|
-| Windows 10 / 11 (x64) | `.msi` or `-setup.exe` |
+| Windows 10 / 11 (x64, ARM64) | `.msi` or `-setup.exe` |
 | macOS (universal: Apple Silicon and Intel) | `.dmg` |
-| Linux (x86_64) | `.AppImage`, `.deb`, `.rpm` |
+| Linux (x86_64, ARM64) | `.AppImage`, `.deb`, `.rpm` |
 
 The installers are **not code-signed**:
 

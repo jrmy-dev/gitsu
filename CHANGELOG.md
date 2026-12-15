@@ -4,34 +4,34 @@
 
 ### Features
 
-* redesign the landing page around the product's real screens ([8e7439d](https://github.com/jrmy-dev/gitsu/commit/8e7439d04a89fc766285ce787e2876f75e6ffa58))
+* redesign the landing page around the product's real screens ([f40a503](https://github.com/jrmy-dev/gitsu/commit/f40a50336e94ed4da045b3e9f5fa00579301d9e2))
 
 ## [0.1.1](https://github.com/jrmy-dev/gitsu/compare/v0.1.0...v0.1.1) (2026-10-03)
 
 ### Bug Fixes
 
-* add the macOS icon the bundler requires ([3f00432](https://github.com/jrmy-dev/gitsu/commit/3f00432fcadba937edde381223b1fac2ed7dc494))
-* vendor OpenSSL so the macOS universal installer builds ([4c1c1a7](https://github.com/jrmy-dev/gitsu/commit/4c1c1a70c7fa8190ae525b1f3c79ee8d8d64238b))
+* add the macOS icon the bundler requires ([e3f9fca](https://github.com/jrmy-dev/gitsu/commit/e3f9fca8d236162da89051980b4b36f79217c972))
+* vendor OpenSSL so the macOS universal installer builds ([d846d6d](https://github.com/jrmy-dev/gitsu/commit/d846d6d21fdf259b4be3be716cb657e03c2c1ff9))
 
 ## [0.1.0](https://github.com/jrmy-dev/gitsu/compare/v0.0.0...v0.1.0) (2026-10-03)
 
 ### Features
 
-* app shell, sidebar, settings and repository management ([a5b743c](https://github.com/jrmy-dev/gitsu/commit/a5b743c263912a48921f73b331df1c9b62b0e489))
-* complete git operations UI with conflict resolution and shortcuts ([85afaa4](https://github.com/jrmy-dev/gitsu/commit/85afaa4ff797314bd8b5f584d4b24a18c5972470))
-* commit graph ([d12a38f](https://github.com/jrmy-dev/gitsu/commit/d12a38f469ca53534fdb6a8d1c33bd94e5655f42))
-* welcome screen, resizable panels, branch switcher and accessibility pass ([8d57991](https://github.com/jrmy-dev/gitsu/commit/8d579915f7773f60154d8a14ccee24bf00e611f3))
+* app shell, sidebar, settings and repository management ([b709b54](https://github.com/jrmy-dev/gitsu/commit/b709b54e65e71b90fb336f69d28727d65b2c10ec))
+* complete git operations UI with conflict resolution and shortcuts ([05fe3c5](https://github.com/jrmy-dev/gitsu/commit/05fe3c58feb79172dda92dccea631de76c3e4e70))
+* commit graph ([aad0a6a](https://github.com/jrmy-dev/gitsu/commit/aad0a6ad4bb6e47c79c109efcff4c7461ba6f882))
+* welcome screen, resizable panels, branch switcher and accessibility pass ([ab25df5](https://github.com/jrmy-dev/gitsu/commit/ab25df577205f223c5a655e97f47ccb1791c946a))
 
 ### Bug Fixes
 
-* auto-fetch no longer blocks user actions; clearer discard warnings ([f0c795d](https://github.com/jrmy-dev/gitsu/commit/f0c795de5ef48dcd5df6090944346d5c24cb1f06))
-* closed repository tabs no longer reopen on startup ([d08216b](https://github.com/jrmy-dev/gitsu/commit/d08216bddde283e846f60185cc128ada07cc2fab))
-* detect renames in commit details and diffs ([4d2752c](https://github.com/jrmy-dev/gitsu/commit/4d2752cfb755c638628e52b7d71cc9c188c5c6a9))
-* frontend correctness, new backend APIs and UX polish ([c7be717](https://github.com/jrmy-dev/gitsu/commit/c7be7175737d8f9448c892131d7dc5c67d5f99e6))
-* harden backend security and finish git operation semantics ([99de0f0](https://github.com/jrmy-dev/gitsu/commit/99de0f09eb6fba74c843fd7745f7faa6479d9eb4))
-* honor RUST_LOG and link Bitbucket access tokens ([8f1a935](https://github.com/jrmy-dev/gitsu/commit/8f1a93515d1f73d0e003c27bbfa647ef1879b68e))
-* make backend git operations safe, correct and non-blocking ([3be4304](https://github.com/jrmy-dev/gitsu/commit/3be4304622acc3b0fa7cc466e0350b9e72c0f292))
-* secure the release workflow and use a compatible changelog preset ([73a413c](https://github.com/jrmy-dev/gitsu/commit/73a413c1085f980baf855b3ce32048d84e46855e))
-* working tree, diff viewer and commit composer ([56d5940](https://github.com/jrmy-dev/gitsu/commit/56d5940fc81d59273b46a7b350c32404b62ca412))
+* auto-fetch no longer blocks user actions; clearer discard warnings ([9c7cde1](https://github.com/jrmy-dev/gitsu/commit/9c7cde149f0bd25a8c93ec6e79952c40a05231bb))
+* closed repository tabs no longer reopen on startup ([d321e55](https://github.com/jrmy-dev/gitsu/commit/d321e55e97db41441e5763c4e3185c7443910e54))
+* detect renames in commit details and diffs ([c16c79f](https://github.com/jrmy-dev/gitsu/commit/c16c79f5db077d7c8cd20aff422e24d1e9f22d44))
+* frontend correctness, new backend APIs and UX polish ([6cdd7b3](https://github.com/jrmy-dev/gitsu/commit/6cdd7b3fb6b6beca71f9ef334a1c3df4ec7643c7))
+* harden backend security and finish git operation semantics ([6c95fe7](https://github.com/jrmy-dev/gitsu/commit/6c95fe7d39255a29d8e780f1ac18c25d3d98dca0))
+* honor RUST_LOG and link Bitbucket access tokens ([5dea2ac](https://github.com/jrmy-dev/gitsu/commit/5dea2ac6399a8ab1b41424f175988c0f3d46889e))
+* make backend git operations safe, correct and non-blocking ([8970d8e](https://github.com/jrmy-dev/gitsu/commit/8970d8ecc633dbc50ecd717e4438b33a9690433e))
+* secure the release workflow and use a compatible changelog preset ([2f38761](https://github.com/jrmy-dev/gitsu/commit/2f38761d5330468c4e91206eef39b411fc06e50e))
+* working tree, diff viewer and commit composer ([61d554a](https://github.com/jrmy-dev/gitsu/commit/61d554a59a85cf42629937a4f5becec2fb2f7474))
 
 This file is generated by [semantic-release](https://github.com/semantic-release/semantic-release) from the Conventional Commits on `main`, starting with v0.1.0. Do not edit it by hand.

@@ -4,9 +4,10 @@
 Gitsu is a fast, full-featured desktop Git client with optional AI assistance, built with Tauri (Rust) + SolidJS. Free and open source, with no account and no subscription.
 
 **Key Tech Stack:**
-- Backend: Rust + git2-rs + Tauri
+- Backend: Rust + git2-rs + Tauri 2
 - Frontend: SolidJS + plain CSS with design tokens (`src/styles/tokens.css`)
-- Testing: Vitest (frontend), cargo test (backend)
+- Landing page: `web/` (React + Vite), deployed by Vercel from `main`
+- Testing: Vitest (frontend), cargo test (backend), e2e suite driving the real app
 
 **Repository**: github.com/jrmy-dev/gitsu  
 **Lead Developer**: Jérémy (jrmy-dev)
@@ -17,129 +18,45 @@ Gitsu is a fast, full-featured desktop Git client with optional AI assistance, b
 
 ### Single Source of Truth: `FEATURES.md`
 
-Every feature, bug fix, and change **must** be reflected in `./FEATURES.md`. This file is your contract with future you and the project maintainers.
+Every feature, bug fix, and change **must** be reflected in `./FEATURES.md`. Every status in it is checked against the code: never mark something ✅ that the UI cannot do end to end.
+
+### Structure
+
+- Feature sections by area (Repository management, History graph, Commit, AI, …), one `- [x] ✅` / `- [ ] 🚧` / `- [ ] 📋` line per feature
+- `## Not planned (cloud and team features)` and `## Removed`
+- `## Bug Fixes & Stabilization`: one dated `### <topic> — YYYY-MM-DD` section per batch of fixes, newest first
+- The landing page counts the ✅ and 🚧 lines above "Not planned" at build time (`web/vite.config.ts`), so keep that format
+
+| Status | Meaning |
+|--------|---------|
+| ✅ Complete | Works end to end from the UI |
+| 🚧 Partial | Usable, with the limitation stated |
+| 📋 Planned | Not implemented (or backend only, no UI) |
+| ❌ Removed | Removed from the codebase; kept for history |
 
 ### When to Update FEATURES.md
 
-**On every commit that involves features:**
+1. **New feature**: add a line in the right section, ✅ when it works from the UI, 🚧 with the limitation otherwise
+2. **Changed feature**: update its line
+3. **Removed feature**: move it to `## Removed` with ❌, the date and the reason
+4. **Bug fix**: add it to the current dated section of "Bug Fixes & Stabilization" (create one if needed)
+5. Bump **Last updated** at the top
 
-1. **Adding a New Feature**
-   - Add entry under appropriate section
-   - Mark status as `📋 Planned` or `🚧 In Development`
-   - Include Pilier number if applicable
-   - When complete, change to `✅ Complete` and add commit hash + date
-
-2. **Modifying Existing Feature**
-   - Update the entry with what changed
-   - Add date and commit hash
-   - If fixing a bug within a feature, move relevant line to "Bug Fixes & Stabilization"
-
-3. **Removing a Feature**
-   - Replace `[x]` with `[-]` and mark **DEPRECATED** 
-   - Add deprecation date and reason
-   - Keep in history for reference
-
-4. **Fixing a Bug**
-   - Add to "Bug Fixes & Stabilization" section
-   - Include: date, commit hash, affected files, solution summary
-
-### Pre-Commit Checklist (Do This Before `git commit`)
-
-```bash
-# 1. Verify FEATURES.md reflects your changes
-rtk git diff FEATURES.md
-
-# 2. If you've added/modified a feature, update it:
-# - Edit FEATURES.md with your changes
-# - Add commit date and hash
-# - Stage it
-rtk git add FEATURES.md
-
-# 3. Then commit your actual changes
-rtk git commit -m "feat: <description>" 
-
-# 4. Verify FEATURES.md was included
-rtk git show --name-only
-```
-
-### Example Commit Message Format
-
-```
-feat: Interactive Rebase UI full implementation
-
-- Add RebaseEngine in rebase.rs with 7 git2-rs commands
-- Implement InteractiveRebaseModal 4-step wizard in SolidJS
-- Wire onInteractiveRebase handler to ActionToolbar
-- Update FEATURES.md: Pilier 7 marked ✅ Complete
-```
-
-### FEATURES.md Structure Reference
-
-| Status | Emoji | Usage |
-|--------|-------|-------|
-| Planned | 📋 | Not started, requirements still being defined |
-| In Development | 🚧 | Active work, may be partially complete |
-| Complete | ✅ | Shipped, tested, and merged to main |
-| Deprecated | ❌ | Removed from codebase (keep for history) |
+Stage `FEATURES.md` with the change it describes, in the same commit.
 
 ---
 
-## Workflow Patterns
+## Git, Commits and Releases
 
-### Starting New Feature Work
-```bash
-# 1. Create feature branch
-rtk git checkout -b feat/description
-
-# 2. Create FEATURES.md entry (if not already exists)
-# Add with status: 🚧 In Development
-
-# 3. Work on implementation
-# ... code ...
-
-# 4. Before committing, update FEATURES.md
-# Mark status ✅ Complete, add date/commit info
-
-# 5. Commit with FEATURES.md included
-rtk git add <files> FEATURES.md
-rtk git commit -m "feat: ..."
-```
-
-### Fixing a Bug
-```bash
-# 1. Work on fix
-# ... code ...
-
-# 2. Update FEATURES.md "Bug Fixes & Stabilization" section
-# Include: issue description, fix summary, commit hash
-
-# 3. Commit with FEATURES.md update
-rtk git add <files> FEATURES.md
-rtk git commit -m "fix: <issue>"
-```
-
-### Code Review Handoff
-When requesting code review, include in PR description:
-
-```markdown
-## Feature Updates
-See `./FEATURES.md` for all features modified in this PR:
-- [x] Feature A — Added May 12, commit xyz
-- [x] Feature B — Bug fix applied
-```
+- [Conventional Commits](https://www.conventionalcommits.org/), in English, no invented scopes, no AI attribution or trailers
+- **semantic-release** runs on every green CI push to `main` (`.github/workflows/release.yml`): `feat` → minor, `fix`/`perf` → patch, a `BREAKING CHANGE:` footer → major. It writes `CHANGELOG.md`, bumps versions (`scripts/set-version.mjs`), tags, and builds the installers (Windows x64/arm64, macOS universal, Linux x64/arm64)
+- `docs`, `test`, `chore`, `refactor`, `style` commits do not release
+- Work on a `feat/…` or `fix/…` branch, merge into `main` when the gates pass; prefer regular commits over merge commits on `main`
+- Never commit `src-tauri/gen/schemas/*.json` changes made by a local build (`git checkout --` them)
 
 ---
 
 ## Architecture Notes
-
-### Pilier System
-Features are organized by "Pilier" (pillar) for major milestones:
-
-- **Pilier 1 (MVP)**: Core git operations (commit, push, branch, graph, diff)
-- **Pilier 3 (UX Polish)**: Settings, auth, theme, title bar integration
-- **Pilier 6 (Multi-Repo)**: Workspace architecture, repo manager, tabs
-- **Pilier 7 (Advanced Git)**: Interactive rebase, worktrees, submodules
-- **Pilier 8 (Stability)**: v1.0.0 release hardening
 
 ### File Organization
 
@@ -158,41 +75,40 @@ Features are organized by "Pilier" (pillar) for major milestones:
   - `providers/` — GitHub / GitLab / Bitbucket APIs
   - `ai/`, `agents/`, `terminal/`, `tools/`, `workspace/` — AI features, agent sessions, integrated terminal, external tools, workspaces
   - `settings.rs`, `settings_manager.rs` — Settings persistence
+  - `updates.rs`, `deeplink.rs`, `watcher.rs` — Self-update, `gitsu://` links, file watching
   - `error.rs` — Error handling
 
 **Tests:**
 - Rust tests live next to the code in `#[cfg(test)]` modules (`cargo test`)
 - `src/__tests__/` — Vitest tests
-- `e2e/` — End-to-end suite driving the real app (`pnpm e2e`, Windows)
+- `e2e/` — End-to-end suite driving the real app through WebView2's DevTools port (Windows only); `e2e/screenshots.mjs` writes the README and landing screenshots to `docs/assets/`
+
+**Landing page (`web/`):**
+- Vercel project root is `web/` with "Include files outside the root directory" on: the build reads `../docs/assets` (screenshots, via `scripts/sync-shots.mjs`) and `../FEATURES.md`
+- `web/legal.html` is the privacy and legal page, served at `/legal`
 
 ---
 
 ## Common Tasks
 
-### Running Tests
+### Quality Gates (all must pass before merging to `main`)
 ```bash
-# Frontend (when tests exist)
-rtk vitest
-
-# Backend
-rtk cargo test
+rtk tsc                    # TypeScript errors
+rtk pnpm test              # Vitest
+rtk cargo test             # in src-tauri/
+rtk cargo clippy           # in src-tauri/
+pnpm e2e                   # real app, Windows
 ```
+CI runs the same checks on a Windows runner as the built-in Administrator, with 8.3 short temp paths: tests must not depend on the account or on the path spelling.
 
 ### Building
 ```bash
-# Dev mode (hot reload)
-pnpm tauri dev
-
-# Production build
-pnpm tauri build
+pnpm tauri dev             # dev mode (hot reload)
+pnpm tauri build           # installers in src-tauri/target/release/bundle
+pnpm screenshots           # regenerate docs/assets/*.png (shows the app's version)
 ```
 
-### Checking Code Quality
-```bash
-rtk cargo clippy   # Rust warnings
-rtk tsc            # TypeScript errors
-rtk prettier --check  # Formatting
-```
+`src-tauri/target` grows fast (tens of GB): delete it when a build is no longer needed.
 
 ---
 
@@ -202,20 +118,19 @@ rtk prettier --check  # Formatting
 When async operations complete, guard against stale state:
 
 ```tsx
-// In Diff.tsx pattern (see: c172a1c)
 const [files, setFiles] = createSignal([]);
 
 createEffect(async () => {
   const currentRepoId = props.repoId;
   const currentCommit = props.selectedCommit;
-  
+
   const result = await invoke(...);
-  
+
   // Guard: props may have changed during await
   if (props.repoId !== currentRepoId || props.selectedCommit !== currentCommit) {
     return; // Silent bail, don't update stale data
   }
-  
+
   setFiles(result);
 });
 ```
@@ -231,11 +146,8 @@ if (error.message.match(/revspec|not found|Object not found/)) {
 }
 ```
 
-### Feature Flags via FEATURES.md
-Don't use code feature flags. Instead:
-1. List feature in FEATURES.md with status
-2. If planned but not started, keep it as a planning reference
-3. When implementing, change status to 🚧 In Development
+### No Feature Flags
+Don't use code feature flags. A feature that is not ready stays 📋 or 🚧 in FEATURES.md.
 
 ---
 
@@ -247,6 +159,7 @@ Don't use code feature flags. Instead:
 - **Contributing Guide**: ./docs/CONTRIBUTING.md
 - **Feature Registry**: ./FEATURES.md (THIS IS YOUR SOURCE OF TRUTH)
 - **Repository**: https://github.com/jrmy-dev/gitsu
+- **Website**: https://gitsu.byjrmy.dev
 - **Tauri Docs**: https://tauri.app
 - **git2-rs**: https://docs.rs/git2/latest/git2/
 - **SolidJS**: https://docs.solidjs.com
@@ -257,5 +170,4 @@ Don't use code feature flags. Instead:
 
 - **Token Optimization**: Use `rtk` prefix for all commands (see parent CLAUDE.md)
 - **Stale State is a Gotcha**: When refactoring async effects, guard against stale props
-- **FEATURES.md is Not Optional**: Update it on every feature commit
-- **Merge Commits**: Prefer regular commits over merge commits for clarity
+- **FEATURES.md is Not Optional**: Update it on every feature or fix commit

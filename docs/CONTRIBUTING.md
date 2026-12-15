@@ -6,7 +6,7 @@ Thanks for helping. Gitsu is a small project: focused pull requests with tests a
 
 - **Bugs**: search the [issues](https://github.com/jrmy-dev/gitsu/issues) first. A good report includes the OS, the Gitsu version (Settings › About), the steps to reproduce, what you expected, what happened, and the exact error message.
 - **Features**: open an issue before writing a large feature, so the design can be agreed on first. Check [FEATURES.md](../FEATURES.md) — it may already be planned or partially there.
-- **Security issues**: do not open a public issue; report them privately to the maintainer.
+- **Security issues**: do not open a public issue; follow [SECURITY.md](../SECURITY.md).
 
 ## Workflow
 
