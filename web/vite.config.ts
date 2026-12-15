@@ -38,4 +38,12 @@ export default defineConfig({
   plugins: [featureCounts()],
   // The app's PostCSS/Tailwind config one folder up is not for this page.
   css: { postcss: {} },
+  build: {
+    rollupOptions: {
+      input: {
+        main: fileURLToPath(new URL("./index.html", import.meta.url)),
+        legal: fileURLToPath(new URL("./legal.html", import.meta.url)),
+      },
+    },
+  },
 });

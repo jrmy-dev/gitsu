@@ -1560,3 +1560,38 @@ html.motion [data-reveal].is-in {
     align-items: end;
   }
 }
+
+/* ── Legal page ──────────────────────────────────────────────────────── */
+
+.legal {
+  max-width: calc(44rem + 2 * var(--gutter));
+  padding-block: var(--space-5) var(--space-6);
+}
+
+.legal h1 {
+  font-size: var(--step-4);
+}
+
+.legal h2 {
+  margin: var(--space-4) 0 var(--space-1);
+  font-size: var(--step-2);
+}
+
+.legal p,
+.legal li {
+  color: var(--fg-2);
+}
+
+.legal ul {
+  margin: var(--space-2) 0 0;
+  padding-left: 1.25rem;
+}
+
+.legal li + li {
+  margin-top: var(--space-1);
+}
+
+.legal-updated {
+  margin-top: var(--space-1);
+  color: var(--fg-3);
+}
