@@ -82,7 +82,7 @@ export default function App() {
             <li><a href={`${REPO_URL}/blob/main/FEATURES.md`}>Feature registry</a></li>
             <li><a href={`${REPO_URL}/blob/main/CHANGELOG.md`}>Changelog</a></li>
             <li><a href={`${REPO_URL}/issues/new`}>Report a problem</a></li>
-            <li><a href="/legal.html">Privacy &amp; legal</a></li>
+            <li><a href="/legal">Privacy &amp; legal</a></li>
           </ul>
         </div>
       </footer>
