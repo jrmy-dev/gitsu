@@ -11,7 +11,7 @@ rust-version = "1.77.2"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-git2 = { version = "0.19", features = ["vendored-libgit2", "vendored-openssl"] }
+git2 = { version = "0.20", features = ["vendored-libgit2", "vendored-openssl"] }
 serde = { version = "1", features = ["derive"] }
 # preserve_order: settings files of other tools (Claude Code) keep their key order when edited.
 serde_json = { version = "1", features = ["preserve_order"] }

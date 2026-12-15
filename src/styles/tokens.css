@@ -1,19 +1,19 @@
 /* ============================================================
    Geist font-face declarations
-   Paths are relative from src/styles/ to node_modules/geist/
+   Vendored from the geist package (SIL OFL 1.1, see assets/fonts/geist/OFL.txt)
    ============================================================ */
 
 /* Geist Sans — variable */
 @font-face {
   font-family: "Geist";
-  src: url("../../node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2") format("woff2");
+  src: url("../assets/fonts/geist/Geist-Variable.woff2") format("woff2");
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Geist";
-  src: url("../../node_modules/geist/dist/fonts/geist-sans/Geist-Italic[wght].woff2") format("woff2");
+  src: url("../assets/fonts/geist/Geist-Italic[wght].woff2") format("woff2");
   font-weight: 100 900;
   font-style: italic;
   font-display: swap;
@@ -22,14 +22,14 @@
 /* Geist Mono — variable */
 @font-face {
   font-family: "Geist Mono";
-  src: url("../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Variable.woff2") format("woff2");
+  src: url("../assets/fonts/geist/GeistMono-Variable.woff2") format("woff2");
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
 @font-face {
   font-family: "Geist Mono";
-  src: url("../../node_modules/geist/dist/fonts/geist-mono/GeistMono-Italic[wght].woff2") format("woff2");
+  src: url("../assets/fonts/geist/GeistMono-Italic[wght].woff2") format("woff2");
   font-weight: 100 900;
   font-style: italic;
   font-display: swap;
