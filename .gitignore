@@ -6,3 +6,5 @@ docs/superpowers/
 design_handoff_*
 web/dist
 web/node_modules
+.vercel
+.env*
