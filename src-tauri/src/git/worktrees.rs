@@ -208,7 +208,11 @@ pub struct WorktreeRemoval {
 /// `git worktree list` prints forward slashes (and Linux paths in WSL); the UI may pass either.
 fn same_path(listed: &str, given: &str) -> bool {
     let norm = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_lowercase();
-    norm(listed) == norm(given) || norm(given).ends_with(&norm(listed))
+    if norm(listed) == norm(given) || norm(given).ends_with(&norm(listed)) {
+        return true;
+    }
+    // Git prints long names; the caller may hold an 8.3 short one (C:\Users\RUNNER~1) or a link.
+    matches!((std::fs::canonicalize(listed), std::fs::canonicalize(given)), (Ok(a), Ok(b)) if a == b)
 }
 
 fn reject_option_like(values: &[&str]) -> Result<(), String> {

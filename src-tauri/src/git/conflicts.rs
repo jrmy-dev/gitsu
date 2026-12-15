@@ -167,6 +167,7 @@ impl GitEngine {
 
     /// Creates the commit concluding a merge (MERGE_HEAD parents), cherry-pick
     /// (original author) or revert, then clears the operation state.
+    #[cfg(test)]
     pub fn complete_merge(repo_path: &str, message: Option<&str>, skip_hooks: bool) -> GitResult<String> {
         Self::complete_merge_signed(repo_path, message, skip_hooks, false)
     }

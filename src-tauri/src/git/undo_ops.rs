@@ -757,12 +757,37 @@ pub(crate) fn undo_newest(repo_path: &str) -> GitResult<bool> {
     }
 }
 
-/// Whether a HEAD checkout of `target` would overwrite local changes (dry run).
+/// Whether a HEAD checkout of `target` would overwrite local changes: a path the checkout
+/// changes is also modified, staged or untracked here, or one of them is a directory holding
+/// the other. libgit2 1.9 no longer reports conflicts in a dry-run checkout, so this compares
+/// the two sets itself.
 pub(crate) fn checkout_would_conflict(repo: &Repository, target: Oid) -> bool {
-    let Ok(commit) = repo.find_commit(target) else { return false };
-    let mut cb = git2::build::CheckoutBuilder::new();
-    cb.safe().dry_run();
-    repo.checkout_tree(commit.as_object(), Some(&mut cb)).is_err()
+    let Ok(target_tree) = repo.find_commit(target).and_then(|c| c.tree()) else { return false };
+    let head_tree = repo.head().and_then(|h| h.peel_to_tree()).ok();
+    let Ok(diff) = repo.diff_tree_to_tree(head_tree.as_ref(), Some(&target_tree), None) else { return false };
+    let ignore_case = repo.config().and_then(|c| c.get_bool("core.ignorecase")).unwrap_or(false);
+    let norm = |p: &str| {
+        let p = p.trim_end_matches('/');
+        if ignore_case { p.to_lowercase() } else { p.to_string() }
+    };
+    let changed: Vec<String> = diff
+        .deltas()
+        .flat_map(|d| [d.old_file().path(), d.new_file().path()])
+        .flatten()
+        .filter_map(|p| p.to_str())
+        .map(norm)
+        .collect();
+    if changed.is_empty() {
+        return false;
+    }
+    // Untracked directories are reported once (`dir/`), not walked: a prefix match covers them.
+    let mut opts = git2::StatusOptions::new();
+    opts.include_untracked(true).recurse_untracked_dirs(false).include_ignored(false);
+    let Ok(statuses) = repo.statuses(Some(&mut opts)) else { return true };
+    let nested = |outer: &str, inner: &str| inner.len() > outer.len() && inner.starts_with(outer) && inner.as_bytes()[outer.len()] == b'/';
+    statuses.iter().filter_map(|e| e.path().map(norm)).any(|local| {
+        changed.iter().any(|c| *c == local || nested(c, &local) || nested(&local, c))
+    })
 }
 
 #[cfg(test)]
@@ -798,6 +823,41 @@ mod tests {
 
     fn write(p: &str, f: &str, c: &[u8]) {
         std::fs::write(Path::new(p).join(f), c).unwrap();
+    }
+
+    #[test]
+    fn checkout_conflict_covers_untracked_directories_and_case() {
+        let (_d, p) = repo();
+        let repo_at = || Repository::open(&p).unwrap();
+        let commit_with = |file: &str| {
+            git(&p, &["checkout", "-q", "--detach", "main"]);
+            if let Some(dir) = Path::new(file).parent() {
+                std::fs::create_dir_all(Path::new(&p).join(dir)).unwrap();
+            }
+            write(&p, file, b"tracked\n");
+            git(&p, &["add", "--", file]);
+            git(&p, &["commit", "-q", "-m", file]);
+            let sha = git(&p, &["rev-parse", "HEAD"]);
+            git(&p, &["checkout", "-q", "main"]);
+            Oid::from_str(&sha).unwrap()
+        };
+        let adds_file = commit_with("build");
+        let adds_nested = commit_with("out/log.txt");
+        let adds_upper = commit_with("README.md");
+
+        std::fs::create_dir_all(Path::new(&p).join("build")).unwrap();
+        write(&p, "build/out.txt", b"local\n");
+        assert!(checkout_would_conflict(&repo_at(), adds_file), "untracked dir where a file lands");
+        std::fs::remove_dir_all(Path::new(&p).join("build")).unwrap();
+
+        write(&p, "out", b"local\n");
+        assert!(checkout_would_conflict(&repo_at(), adds_nested), "untracked file where a dir lands");
+        std::fs::remove_file(Path::new(&p).join("out")).unwrap();
+
+        assert!(!checkout_would_conflict(&repo_at(), adds_upper), "clean tree");
+        git(&p, &["config", "core.ignorecase", "true"]);
+        write(&p, "readme.md", b"local\n");
+        assert!(checkout_would_conflict(&repo_at(), adds_upper), "case-only clash under core.ignorecase");
     }
 
     #[test]
@@ -1192,3 +1252,4 @@ mod tests {
         assert!(git(&p, &["for-each-ref", "refs/gitsu-backup/tags/"]).contains("v1"), "a small set is left alone");
     }
 }
+

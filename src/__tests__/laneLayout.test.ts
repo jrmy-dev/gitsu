@@ -179,7 +179,8 @@ describe('computeLaneLayout', () => {
     expect(l.rows.length).toBe(input.length);
     expect(best).toBeLessThan(250);
     validate(input, l);
-  });
+    // validate() runs ~100k expect() calls; that, not the layout, needs the extra time.
+  }, 60_000);
 });
 
 /** Main line with overlapping feature branches merged back, newest first. */

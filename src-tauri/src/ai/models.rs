@@ -453,12 +453,14 @@ mod tests {
         assert!(list_target(&AIProvider::OpenAI, Some("https://attacker.example/v1".into()), None, Some(&cfg), || Ok("K".into())).is_err());
     }
 
-    /// A local server answering `count` requests with `body`.
-    fn serve(body: String, count: usize) -> String {
+    /// A local server answering `count` requests with `body`. Join the handle to know the
+    /// port is closed: until the thread drops the listener, a new connection is still
+    /// accepted and then reset, which is not the "unreachable" case the tests mean.
+    fn serve(body: String, count: usize) -> (String, std::thread::JoinHandle<()>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             for _ in 0..count {
                 let Ok((mut s, _)) = listener.accept() else { return };
                 let mut buf = [0u8; 4096];
@@ -466,17 +468,18 @@ mod tests {
                 let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
             }
         });
-        format!("http://{addr}")
+        (format!("http://{addr}"), handle)
     }
 
     #[test]
     fn lists_are_cached_and_fall_back_when_unreachable() {
-        let base = serve(openrouter_fixture().to_string(), 1);
+        let (base, server) = serve(openrouter_fixture().to_string(), 1);
         let p = AIProvider::OpenRouter;
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
 
         let first = rt.block_on(list_models(&p, &base, "", false));
         assert_eq!((first.source, first.models.len()), ("live", 6));
+        server.join().unwrap();
         // The server is gone: the cached list is served.
         let second = rt.block_on(list_models(&p, &base, "", false));
         assert_eq!((second.source, second.models.len()), ("cached", 6));

@@ -715,7 +715,10 @@ fpr:::::::::12121212121212121212121212125555666677778888:
         #[cfg(windows)]
         {
             let sid = owner_only::current_user_sid().unwrap();
-            assert_eq!(owner_only::dacl_sddl(&path), format!("D:P(A;;FA;;;{})", sid), "protected, one entry for the owner");
+            let dacl = owner_only::dacl_sddl(&path);
+            // SDDL writes the built-in Administrator account (RID 500, as on CI runners) as "LA".
+            let alias_ok = sid.ends_with("-500") && dacl == "D:P(A;;FA;;;LA)";
+            assert!(dacl == format!("D:P(A;;FA;;;{})", sid) || alias_ok, "protected, one entry for the owner: {dacl}");
             assert!(!owner_only::dacl_sddl(std::path::Path::new(&key.public_path)).starts_with("D:P"), "the public key keeps inherited access");
         }
     }
