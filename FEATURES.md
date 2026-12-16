@@ -1,6 +1,6 @@
 # Gitsu Feature Registry
 
-**Last updated**: 2026-12-15 · **Version line**: 0.x, preparing 1.0.0
+**Last updated**: 2026-12-16 · **Version line**: 1.x
 
 Single source of truth for what Gitsu can do. Every status below was checked against the code. "Backend only" means a Tauri command exists and is tested but no UI calls it yet.
 
@@ -88,7 +88,7 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [ ] 🚧 **Encoding** — File view encoding selector (Auto = UTF-8 or the BOM, UTF-16 LE/BE, Windows-1252, ISO-8859-15, Windows-1251/1250, KOI8-R, Shift_JIS, EUC-JP, GBK, Big5, EUC-KR) decoded in the backend with `encoding_rs`, kept when saving from the editor; chosen per file for the session. Diffs, blame and history stay UTF-8 (lossy). — 2026-10-12
 - [x] ✅ **Editor preferences** — Settings › Editor: code font (monospace list or custom), size, tab size, line numbers, default word wrap, line endings for new files (auto / LF / CRLF), syntax highlighting; applied to diffs, file, blame and editor views. — 2026-10-12
 - [x] ✅ **Word-level diff highlighting** — Changed words inside paired removed / added lines, in inline and split diffs, file history and the merge tool panes; lines over 600 characters are skipped. Settings › Editor "Highlight changed words inside modified lines" (on by default), palette "Diff: highlight changed words". — 2026-12-02
-- [ ] 🚧 **Find in views** — Ctrl+F find bar (count, Enter / Shift+Enter, Aa for case, Esc) in the diff, file view, blame and file history; CodeMirror search panel in the file editor and the merge output editor. Ctrl+F still focuses the graph filter unless focus is in a view; palette "Find in file or diff". Limitation: image diffs and the Markdown preview are not searchable line by line. — 2026-12-02
+- [ ] 🚧 **Find in views** — Ctrl+F find bar (count, Enter / Shift+Enter, Aa for case, Esc) in the diff, file view, blame and file history; CodeMirror search panel in the file editor and the merge output editor. Ctrl+F still focuses the graph filter unless focus is in a view; palette "Find in file or diff". The Markdown preview is searched as rendered text. Limitation: image diffs are not searchable. — 2026-12-16
 
 ## Working tree and staging
 
@@ -263,7 +263,7 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [x] ✅ **Auto-update** — Checks shortly after startup and every 6 hours (Settings › About: switch and **Check for updates**); a bar above the status bar offers the new version with **View release**, **Remind me later** (24 h) and **Skip this version** (`update_state.json`, semver comparison and GitHub release JSON parsing in `updates.rs`). Signed builds (valid `plugins.updater.pubkey`) register `tauri-plugin-updater` and offer **Download and install** with progress and **Restart now** (restart through `AppHandle::request_restart`, no process plugin or webview permission); `release.yml` generates the signed packages and `latest.json` when `plugins.updater.pubkey` is set and the `TAURI_SIGNING_PRIVATE_KEY` secret exists. The signing key pair has been generated (kept outside the repository) and the `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets are set. The public key is committed in `tauri.conf.json` (signed auto-updates enabled for 1.0, 2026-10-14); a build without it runs in notify-only mode (the release page opens in the browser); process in DEVELOPMENT.md. Palette: **Check for updates**. — 2026-10-14
 - [x] ✅ **E2E suite** — `pnpm e2e`: 31 tests against the real app driven over WebView2 CDP, results checked with the Git CLI (Windows, not in CI). — 2026-10-03; count checked 2026-12-02
 - [x] ✅ **Generated screenshots** — `pnpm screenshots` regenerates the README and landing screenshots in `docs/assets/` (graph dark and light, graph search, conflicts, line staging, merge tool, palette, pull request view, AI compose, terminal and agents) from the real app on the e2e fixture (Windows). — 2026-10-03
-- [ ] 🚧 **ARM64 release builds** — `release.yml` builds Windows ARM64 and Linux ARM64. Limitation: not yet run in CI. — 2026-12-02
+- [ ] 🚧 **ARM64 release builds** — `release.yml` builds Windows ARM64 (NSIS, MSI) and Linux ARM64 (AppImage, .deb, .rpm); published since 1.0.0. Limitation: not yet tested on ARM hardware. — 2026-12-16
 
 ## Landing Page (web/)
 
