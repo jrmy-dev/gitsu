@@ -578,7 +578,7 @@ Gitsu is a single-user desktop app with no backend service and no account, so fe
 
 ## How to Update This File
 
-Update this file in the **same commit** as the change (see `.claude/CLAUDE.md` and [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md)).
+Update this file in the **same commit** as the change (see [docs/CONTRIBUTING.md](./docs/CONTRIBUTING.md)).
 
 **Adding a feature**
 
