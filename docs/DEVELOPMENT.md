@@ -42,6 +42,7 @@ The first `tauri dev` compiles the whole Rust dependency tree (including a vendo
 | `pnpm test:watch` | Vitest in watch mode |
 | `pnpm e2e` | End-to-end suite against the real app (Windows only, see below) |
 | `pnpm screenshots` | Regenerates `docs/assets/*.png` from the real app (Windows only, see below) |
+| `pnpm demo` | Records the README demo (`docs/assets/demo.mp4`, `demo.gif`) from the real app (Windows only, needs ffmpeg, see below) |
 | `pnpm exec tsc --noEmit -p .` | Type check (what CI runs) |
 
 Rust, from `src-tauri/`:
@@ -121,6 +122,10 @@ Caveats:
 | `conflicts.png` | The conflict resolver during a merge of the fixture's conflicting branch |
 
 The fixture tab is closed at the end. Run it after a visible UI change and commit the updated PNGs with it.
+
+### Demo recording — `pnpm demo`
+
+`e2e/demo.mjs` records the animation at the top of the README from the real app and the showcase repository: it scrolls the graph, stages a single line, then merges a conflicting branch and resolves it in the merge tool. Same requirements as `pnpm e2e`, plus `ffmpeg` on `PATH`. CDP input draws no pointer, so the page gets a fake cursor while recording. It writes `docs/assets/demo.mp4` (1280 × 720) and `docs/assets/demo.gif` (960 px wide). Run it when the flows it shows change visibly.
 
 ## Quality gates
 
