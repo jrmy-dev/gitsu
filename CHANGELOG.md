@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.1.0](https://github.com/jrmy-dev/gitsu/compare/v1.0.0...v1.1.0) (2026-12-22)
+
+### Features
+
+* add a pipelines view for GitHub Actions and GitLab CI ([b63f086](https://github.com/jrmy-dev/gitsu/commit/b63f0860e5ac7bcb4d178196b5651c22acced413))
+* add colour palettes over the dark and light themes ([ac4de06](https://github.com/jrmy-dev/gitsu/commit/ac4de060f3c4f99c72c9cdd39dbb2fedce752f42))
+* offer to stash local changes that block a checkout ([6cc9393](https://github.com/jrmy-dev/gitsu/commit/6cc9393969e954bb47d54cf0fd94e0bace131a4e))
+* sort tags by version, newest first ([6349fe6](https://github.com/jrmy-dev/gitsu/commit/6349fe67632202fef0491d615098af56f63d4d44))
+
 ## [1.0.0](https://github.com/jrmy-dev/gitsu/compare/v0.2.0...v1.0.0) (2026-12-15)
 
 ### ⚠ BREAKING CHANGES
