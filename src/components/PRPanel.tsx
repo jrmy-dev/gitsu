@@ -13,6 +13,7 @@ import { Icon } from '../icons';
 import { formatDate } from '../utils/dateFormat';
 import { openPullRequest } from '../hosting/pullRequests';
 import { openIssues } from '../hosting/issues';
+import { openPipelines } from '../hosting/pipelines';
 import { PullRequestCreateForm } from './hosting/PullRequestCreateForm';
 import { ErrorNotice, StateNotice } from './hosting/shared';
 import { promptText } from './ConfirmDialog';
@@ -134,6 +135,9 @@ export function PRPanel(props: PRPanelProps) {
           </Show>
           <Show when={result()?.kind === 'ok'}>
             <button class="btn-secondary pr-header-btn" onClick={() => void openIssues()} title="Issues of this repository">Issues</button>
+            <Show when={remote()?.provider !== 'bitbucket'}>
+              <button class="btn-secondary pr-header-btn" onClick={() => void openPipelines()} title="CI runs of this repository">Pipelines</button>
+            </Show>
           </Show>
           <button class="btn-secondary pr-header-btn" onClick={() => { setPrPanelOpen(false); openModal('launchpad'); }} title="Your pull requests and issues across connected accounts">Launchpad</button>
           <button class="pr-icon-btn" title="Refresh" aria-label="Refresh" onClick={() => refetch()} disabled={result.loading}>↻</button>

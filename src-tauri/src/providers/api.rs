@@ -228,6 +228,33 @@ impl Api {
         self.raw(req).await?.text().await.map_err(|e| e.to_string())
     }
 
+    /// GET `req` whose answer may be a redirect to another host (GitHub serves job logs from its
+    /// storage through a short-lived signed URL): the target is fetched without the token.
+    pub async fn send_text_via_redirect(&self, req: &Req) -> Result<String, String> {
+        let url = format!("{}{}", self.base, req.path);
+        let resp = self.builder(Method::Get, &url).send().await.map_err(|e| format!("{}: {}", self.account.label(), e))?;
+        if resp.status().is_redirection() {
+            let location = resp
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .filter(|l| l.starts_with("https://") || cfg!(test))
+                .ok_or_else(|| format!("{}: the log download did not say where to go", self.account.label()))?
+                .to_string();
+            let target = self.client.get(&location).send().await.map_err(|e| format!("{}: {}", self.account.label(), e))?;
+            if !target.status().is_success() {
+                return Err(format!("{}: {}", self.account.label(), target.status()));
+            }
+            return target.text().await.map_err(|e| e.to_string());
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let data: Value = resp.json().await.unwrap_or_default();
+            return Err(format!("{}: {}", self.account.label(), error_message(&data).unwrap_or_else(|| status.to_string())));
+        }
+        resp.text().await.map_err(|e| e.to_string())
+    }
+
     /// GitHub GraphQL call (same host and token as the REST API).
     pub async fn graphql(&self, query: &str, variables: Value) -> Result<Value, String> {
         let url = hosts::graphql_url(self.account.host.as_deref());

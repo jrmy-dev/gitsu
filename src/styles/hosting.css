@@ -172,3 +172,29 @@
 .hx-stack-list li { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .hx-stack-list li.current .hx-stack-title { font-weight: 600; color: var(--fg); }
 .hx-stack-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+
+/* Pipelines */
+.pl-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; align-self: center; display: inline-block; background: var(--fg-4); }
+.pl-dot.pl-success { background: var(--added); }
+.pl-dot.pl-failure { background: var(--removed); }
+.pl-dot.pl-running { background: var(--accent); animation: pl-pulse 1.4s ease-in-out infinite; }
+.pl-dot.pl-queued, .pl-dot.pl-manual { background: transparent; border: 2px solid var(--fg-3); box-sizing: border-box; }
+.pl-dot.pl-cancelled, .pl-dot.pl-skipped { background: var(--fg-4); }
+@keyframes pl-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .pl-dot.pl-running { animation: none; } }
+:root[data-reduce-motion] .pl-dot.pl-running { animation: none; }
+.pl-state.pl-success { color: var(--added); }
+.pl-state.pl-failure { color: var(--removed); }
+.pl-state.pl-running { color: var(--accent); }
+.pl-stage { display: flex; flex-direction: column; gap: 2px; }
+.pl-stage-name { font-size: 11px; font-weight: 600; color: var(--fg-3); margin-top: 4px; }
+.pl-job-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; border-radius: 6px; padding: 5px 8px; color: var(--fg-2); font-size: 12.5px; cursor: pointer; }
+.pl-job-row:hover { background: var(--bg-2); }
+.pl-job-row.active { background: var(--bg-3); color: var(--fg); }
+.pl-job-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-steps { margin: 2px 0 6px 26px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--fg-3); }
+.pl-steps li { display: flex; align-items: center; gap: 6px; }
+.pl-log-box { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.pl-log-head { align-items: center; }
+.pl-log-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-log { margin: 0; max-height: 46vh; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--fg-2); }

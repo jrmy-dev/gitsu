@@ -149,6 +149,58 @@ pub async fn cmd_open_counts(target: RepoTarget) -> Result<crate::providers::iss
     crate::providers::issues::open_counts(&target.api()?, &target.owner, &target.name).await
 }
 
+// ── Pipelines (GitHub Actions, GitLab CI) ─────────────────────────────────────
+
+use crate::providers::pipelines::{self, PipelineFilter, PipelineJob, PipelineRun, Workflow};
+
+#[tauri::command]
+pub async fn cmd_list_pipelines(target: RepoTarget, filter: PipelineFilter) -> Result<Vec<PipelineRun>, String> {
+    pipelines::list(&target.api()?, &target.owner, &target.name, &filter).await
+}
+
+#[tauri::command]
+pub async fn cmd_pipeline_run(target: RepoTarget, id: u64) -> Result<PipelineRun, String> {
+    pipelines::run(&target.api()?, &target.owner, &target.name, id).await
+}
+
+#[tauri::command]
+pub async fn cmd_pipeline_jobs(target: RepoTarget, id: u64) -> Result<Vec<PipelineJob>, String> {
+    pipelines::jobs(&target.api()?, &target.owner, &target.name, id).await
+}
+
+#[tauri::command]
+pub async fn cmd_pipeline_job_log(target: RepoTarget, job: u64) -> Result<String, String> {
+    pipelines::log(&target.api()?, &target.owner, &target.name, job).await
+}
+
+/// `action`: `cancel`, `rerun` or `rerun_failed`.
+#[tauri::command]
+pub async fn cmd_pipeline_action(target: RepoTarget, id: u64, action: String) -> Result<(), String> {
+    let api = target.api()?;
+    let req = pipelines::run_action_req(&api.account.provider, &target.owner, &target.name, id, &action)?;
+    api.send(&req).await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn cmd_pipeline_retry_job(target: RepoTarget, job: u64) -> Result<(), String> {
+    let api = target.api()?;
+    let req = pipelines::retry_job_req(&api.account.provider, &target.owner, &target.name, job)?;
+    api.send(&req).await.map(|_| ())
+}
+
+#[tauri::command]
+pub async fn cmd_pipeline_workflows(target: RepoTarget) -> Result<Vec<Workflow>, String> {
+    pipelines::workflows(&target.api()?, &target.owner, &target.name).await
+}
+
+/// Starts a run on `git_ref`: the GitHub workflow `workflow` or a GitLab pipeline.
+#[tauri::command]
+pub async fn cmd_trigger_pipeline(target: RepoTarget, git_ref: String, workflow: Option<u64>) -> Result<(), String> {
+    let api = target.api()?;
+    let req = pipelines::trigger_req(&api.account.provider, &target.owner, &target.name, &git_ref, workflow)?;
+    api.send(&req).await.map(|_| ())
+}
+
 // ── Issues ────────────────────────────────────────────────────────────────────
 
 use crate::providers::issues::{self, Issue, IssueDetail, IssueFilter, NewIssue};
