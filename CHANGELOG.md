@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1](https://github.com/jrmy-dev/gitsu/compare/v1.1.0...v1.1.1) (2026-12-22)
+
+### Bug Fixes
+
+* check again sooner while a release's installers are uploading ([f79ac19](https://github.com/jrmy-dev/gitsu/commit/f79ac19b86fbc3c143108acb5f92ec875af0b356))
+
 ## [1.1.0](https://github.com/jrmy-dev/gitsu/compare/v1.0.0...v1.1.0) (2026-12-22)
 
 ### Features
