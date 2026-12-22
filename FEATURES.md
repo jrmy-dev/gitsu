@@ -246,6 +246,7 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [x] ✅ **Keyboard accessibility** — Dialogs trap and restore focus; sidebar tree navigable with arrows; Shift+F10 / Menu key opens context menus (graph, sidebar, files). — 2026-10-03
 - [x] ✅ **Minimum window size** — 1024 × 640; layout holds down to it. — 2026-10-03
 - [x] ✅ **Themes** — Dark, Light, System (live).
+- [ ] 🚧 **Colour palettes** — Nord, Dracula, Tokyo Night, Gruvbox Dark, Catppuccin Mocha, Catppuccin Latte and Gruvbox Light on top of the dark or light theme (Settings › Appearance and palette **Switch theme…**); the terminal follows them. Limitation: contrast not yet checked in the running app. — 2026-12-22
 - [x] ✅ **Density** — Compact, regular, comfy (graph rows follow).
 - [x] ✅ **Keyboard shortcuts** — Bound through the action registry (see Navigation); Ctrl/⌘ per platform; layout-aware (physical key fallback for `, comma, slash and digits); single keys never fire while typing; Ctrl+letter left to the shell in the terminal (Windows / Linux); only zoom, full screen and terminal work while a dialog is open; a shortcut for an unavailable action says why. — 2026-10-12
 - [x] ✅ **Custom key bindings** — Settings › Shortcuts: every registered action (graph navigation included) can be rebound by recording a combo, removed, or reset (one or all); conflicts are refused with the name of the other action and an option to take the combo from it; single keys only for graph navigation; stored in `settings.json` (`key_bindings`) and applied live. — 2026-10-12

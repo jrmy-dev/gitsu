@@ -9,6 +9,7 @@ pub mod issues;
 pub mod keys;
 pub mod launchpad;
 pub mod links;
+pub mod pipelines;
 pub mod pull_detail;
 pub mod pulls;
 pub mod repos;
