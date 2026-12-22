@@ -1,8 +1,7 @@
 // Sidebar section listing GitFlow branches by type, with start / finish and a paused finish.
 import { For, Show } from 'solid-js';
-import { invoke } from '@tauri-apps/api/core';
 import { activeRepoId } from '../../stores/repoStore';
-import { runRepoAction } from '../../gitActions';
+import { checkoutWithStashOffer } from '../../gitActions';
 import { Icon } from '../../icons';
 import { matchesFilter } from '../../utils/shellUtils';
 import { EmptyRow, SidebarSection, TreeRow, type MenuItem } from '../Sidebar';
@@ -21,7 +20,7 @@ export function GitFlowSection(props: { filter: string }) {
 
   const checkout = (b: FlowBranch) => {
     const repoId = activeRepoId();
-    if (repoId) void runRepoAction(repoId, () => invoke('cmd_checkout', { repoId, refName: b.branch }), `Checked out ${b.branch}`, 'Checkout failed');
+    if (repoId) void checkoutWithStashOffer(repoId, b.branch);
   };
 
   const menu = (b: FlowBranch): MenuItem[] => [

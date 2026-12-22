@@ -1,7 +1,7 @@
 // Branch, remote and tag actions shared by the sidebar, the toolbar, the graph's ref menus and
 // the command palette. Each runs under the repository lock and toasts its outcome.
 import { invoke } from '@tauri-apps/api/core';
-import { exclusive, openConflictsIfNeeded, runRepoAction } from '../gitActions';
+import { checkoutWithStashOffer, exclusive, openConflictsIfNeeded, runRepoAction } from '../gitActions';
 import { showToast } from '../components/Toast';
 import { errorMessage, toastError } from './errorHandler';
 import { confirm } from '../components/ConfirmDialog';
@@ -312,7 +312,7 @@ export async function checkoutRemoteBranch(repoId: string, remoteBranch: string,
     return false;
   }
   if (st.is_head) return false;
-  return runRepoAction(repoId, () => invoke('cmd_checkout', { repoId, refName: st.local_exists ? st.local : remoteBranch }), `Checked out ${st.local}`, 'Checkout failed');
+  return checkoutWithStashOffer(repoId, st.local_exists ? st.local : remoteBranch, st.local);
 }
 
 async function runOnRemotes(repoId: string, op: string, cmd: string, args: Record<string, unknown>, done: string, failTitle: string): Promise<boolean> {

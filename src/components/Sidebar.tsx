@@ -26,7 +26,7 @@ import { loadPullRequests } from './PRPanel';
 import { openPullRequest } from '../hosting/pullRequests';
 import { BranchPrPill } from './hosting/BranchPrPill';
 import type { PRLoadResult } from './PRPanel';
-import { exclusive } from '../gitActions';
+import { checkoutWithStashOffer, exclusive } from '../gitActions';
 import { Icon } from '../icons';
 import { focusFirstMenuItem, handleMenuKey, isContextMenuKey, menuPointFor, nextIndex } from '../utils/a11y';
 import { fitMenu } from '../utils/menuPlacement';
@@ -469,11 +469,13 @@ export function Sidebar() {
 
   // ── Branch actions ──
 
-  const checkout = (refName: string, label = refName) => guarded(`checkout:${refName}`, () =>
-    runOp('Checkout failed', async () => {
-      await invoke('cmd_checkout', { repoId: repoId(), refName });
-      return `Checked out ${label}`;
-    }));
+  // Not `guarded`: the helper takes the repository lock itself, twice when it offers a stash.
+  const checkout = async (refName: string, label = refName) => {
+    const id = repoId();
+    if (busy() || !id) return;
+    setBusy(`checkout:${refName}`);
+    try { await checkoutWithStashOffer(id, refName, label); } finally { setBusy(null); }
+  };
 
   /** A remote branch whose local branch differs opens the reconcile dialog. */
   const checkoutRemote = (remoteBranch: string) => {
