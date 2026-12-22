@@ -298,6 +298,10 @@ Gitsu is a single-user desktop app with no backend service and no account, so fe
 
 ## Bug Fixes & Stabilization
 
+### Auto-update — 2026-12-22
+
+- ✅ A check made while a release's installers were still uploading offered only **Release notes** (no **Download and install**) for the next 6 hours: signed builds now flag the offer as `installer_pending` and check again every 10 minutes until this platform's signed package is in `latest.json` (`commands/updates.rs` `cmd_check_for_update`, `updateStore.ts` `retryWhilePending`).
+
 ### UI audit round 2 follow-up — 2026-12-15
 
 - ✅ Conflict resolver: the editor keeps the file's line endings (a mixed file is flagged and saved with its dominant ending), undo history is per file, the merge tool scrolls to the current conflict, and rebase conflicts name the sides correctly ("the upstream" / "your commit") in Take current / Take incoming and in the abort confirmation.
