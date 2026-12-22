@@ -210,6 +210,7 @@ fn main() {
             cmd_delete_branch,
             cmd_rename_branch,
             cmd_checkout,
+            cmd_checkout_with_stash,
             cmd_merge,
             cmd_rebase,
             // Pilier 2 — Advanced ops

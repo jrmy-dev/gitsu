@@ -2485,6 +2485,25 @@ impl GitEngine {
         Ok(())
     }
 
+    /// Checkout blocked by local changes: stashes them (untracked files included), checks
+    /// `ref_name` out and, with `bring_changes`, pops them onto it. A failed checkout pops
+    /// the stash back, so the tree is as before. Returns a warning when the changes stay
+    /// stashed (pop conflicts on the new branch).
+    pub fn checkout_with_stash(repo_path: &str, ref_name: &str, bring_changes: bool) -> GitResult<Option<String>> {
+        let name = ref_name.strip_prefix("refs/heads/").unwrap_or(ref_name);
+        Self::stash_create(repo_path, Some(&format!("Before checking out {}", name)), true, false)?;
+        if let Err(e) = Self::checkout(repo_path, ref_name) {
+            return Err(match Self::stash_pop(repo_path, 0) {
+                Ok(()) => e,
+                Err(pop) => git_err(format!("{} Your changes are kept in stash@{{0}} ({}).", e, pop)),
+            });
+        }
+        if !bring_changes {
+            return Ok(None);
+        }
+        Ok(Self::stash_pop(repo_path, 0).err().map(|e| e.to_string()))
+    }
+
     /// What `git clone` does once the files are checked out: post-checkout with a null
     /// previous HEAD.
     pub fn after_clone(repo_path: &str) -> GitResult<()> {
@@ -4612,6 +4631,42 @@ mod tests {
         assert!(err.contains("would be overwritten"), "{}", err);
         assert_eq!(read(&path, "a.txt"), "mine\n");
         assert_eq!(git(&path, &["symbolic-ref", "--short", "HEAD"]), "main");
+    }
+
+    #[test]
+    fn checkout_with_stash_leaves_or_brings_the_changes() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "base\n");
+        git(&path, &["checkout", "-b", "other"]);
+        make_commit(&path, "b.txt", "other\n");
+        git(&path, &["checkout", "main"]);
+        std::fs::write(format!("{}/a.txt", path), "mine\n").unwrap();
+        std::fs::write(format!("{}/new.txt", path), "untracked\n").unwrap();
+
+        // Left behind: clean checkout, the changes wait in stash@{0}.
+        assert_eq!(GitEngine::checkout_with_stash(&path, "other", false).unwrap(), None);
+        assert_eq!(git(&path, &["symbolic-ref", "--short", "HEAD"]), "other");
+        assert_eq!(read(&path, "a.txt"), "base\n");
+        assert!(!std::path::Path::new(&format!("{}/new.txt", path)).exists());
+        assert!(git(&path, &["stash", "list"]).contains("Before checking out other"));
+
+        // Brought along: popped onto the target, no stash left.
+        git(&path, &["stash", "pop"]);
+        assert_eq!(GitEngine::checkout_with_stash(&path, "main", true).unwrap(), None);
+        assert_eq!(git(&path, &["symbolic-ref", "--short", "HEAD"]), "main");
+        assert_eq!(read(&path, "a.txt"), "mine\n");
+        assert_eq!(read(&path, "new.txt"), "untracked\n");
+        assert_eq!(git(&path, &["stash", "list"]), "");
+    }
+
+    #[test]
+    fn checkout_with_stash_restores_the_changes_when_the_checkout_fails() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "base\n");
+        std::fs::write(format!("{}/a.txt", path), "mine\n").unwrap();
+        assert!(GitEngine::checkout_with_stash(&path, "no-such-branch", true).is_err());
+        assert_eq!(read(&path, "a.txt"), "mine\n");
+        assert_eq!(git(&path, &["stash", "list"]), "");
     }
 
     #[test]

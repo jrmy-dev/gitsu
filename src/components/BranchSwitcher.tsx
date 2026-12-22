@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type { BranchInfo } from '../types';
 import { getActiveRepo } from '../stores/repoStore';
 import { openModal } from '../stores/appStore';
-import { runRepoAction } from '../gitActions';
+import { checkoutWithStashOffer } from '../gitActions';
 import { checkoutRemoteBranch } from '../utils/refActions';
 import { errorMessage } from '../utils/errorHandler';
 import { matchesFilter } from '../utils/shellUtils';
@@ -32,7 +32,7 @@ export function branchEntries(branches: BranchInfo[], query: string): Entry[] {
  */
 export async function checkoutBranch(repoId: string, b: BranchInfo, all: BranchInfo[]): Promise<boolean> {
   if (!b.is_local) return checkoutRemoteBranch(repoId, b.name, all.filter(x => x.is_local).map(x => x.name));
-  return runRepoAction(repoId, () => invoke('cmd_checkout', { repoId, refName: b.name }), `Checked out ${b.name}`, 'Checkout failed');
+  return checkoutWithStashOffer(repoId, b.name);
 }
 
 /** Toolbar branch pill: a filterable checkout dropdown. */

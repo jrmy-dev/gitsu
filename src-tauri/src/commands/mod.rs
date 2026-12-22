@@ -776,6 +776,20 @@ pub async fn cmd_checkout(state: tauri::State<'_, crate::AppState>, repo_id: Str
     .await
 }
 
+/// Checkout that stashes the local changes first; `Some(warning)` when they stay stashed.
+#[tauri::command]
+pub async fn cmd_checkout_with_stash(state: tauri::State<'_, crate::AppState>, repo_id: String, ref_name: String, bring_changes: bool) -> Result<Option<String>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking_write(write_lock(&repo_path), move || {
+        let warning = lfs_sync(&repo_path, GitEngine::checkout_with_stash(&repo_path, &ref_name, bring_changes).map_err(user_error))?;
+        if let Some(e) = crate::git::submodules::update_after(&repo_path) {
+            tracing::warn!(error = %e, "submodule update after checkout failed");
+        }
+        Ok(warning)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn cmd_merge(state: tauri::State<'_, crate::AppState>, repo_id: String, from_branch: String, commit_message: Option<String>) -> Result<MergeResult, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;

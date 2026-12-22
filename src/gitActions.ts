@@ -2,7 +2,7 @@ import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { activeRepoId, getActiveRepo, notifyRepoChanged, openRepos, refreshRepoStatus, type ManagedRepo } from './stores/repoStore';
 import { showToast } from './components/Toast';
-import { confirm } from './components/ConfirmDialog';
+import { confirm, confirmChoice } from './components/ConfirmDialog';
 import { undoSentence } from './utils/dialogCopy';
 import { appSettings, openModal, type PullMode } from './stores/appStore';
 import { effectiveSettings } from './stores/repoSettings';
@@ -76,6 +76,53 @@ export async function runRepoAction(
       ok = true;
     } catch (e) {
       toastError(e, errorTitle);
+    }
+  });
+  return ok;
+}
+
+/** The backend's refusal to check out over local changes it would overwrite. */
+export function isCheckoutBlockedByChanges(msg: string): boolean {
+  return /would be overwritten by checkout/i.test(msg);
+}
+
+/**
+ * Checks out `refName`. When local changes block it, offers to stash them first, then either
+ * bring them onto the target (popped there; kept stashed if that conflicts) or leave them in
+ * the stash list. Resolves true when the checkout happened.
+ */
+export async function checkoutWithStashOffer(repoId: string, refName: string, label = refName): Promise<boolean> {
+  let ok = false;
+  let blocked: string | null = null;
+  await exclusive(repoId, 'checkout', async () => {
+    try {
+      await invoke('cmd_checkout', { repoId, refName });
+      showToast(`Checked out ${label}`, 'success');
+      ok = true;
+    } catch (e) {
+      const msg = errorMessage(e);
+      if (isCheckoutBlockedByChanges(msg)) blocked = msg;
+      else toastError(e, 'Checkout failed');
+    }
+  });
+  if (blocked === null) return ok;
+  const choice = await confirmChoice({
+    title: `Local changes block checking out ${label}`,
+    message: `Stash them first? "Bring them along" re-applies them on ${label}; "Leave them stashed" keeps them under Stashes for later.`,
+    detail: blocked,
+    confirmLabel: 'Stash and bring them along',
+    extraLabel: 'Leave them stashed',
+  });
+  if (choice === 'cancel') return false;
+  const bringChanges = choice === 'confirm';
+  await exclusive(repoId, 'checkout', async () => {
+    try {
+      const warning = await invoke<string | null>('cmd_checkout_with_stash', { repoId, refName, bringChanges });
+      if (warning) showToast(`Checked out ${label}; your changes stay stashed`, 'info', warning);
+      else showToast(`Checked out ${label}`, 'success', bringChanges ? 'Your changes came along' : 'Your changes are under Stashes');
+      ok = true;
+    } catch (e) {
+      toastError(e, 'Checkout failed');
     }
   });
   return ok;

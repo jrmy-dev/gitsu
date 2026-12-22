@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { confirm, promptText } from '../ConfirmDialog';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
-import { runRepoAction } from '../../gitActions';
+import { checkoutWithStashOffer, runRepoAction } from '../../gitActions';
 import { prepareStashApply } from '../../stashActions';
 import { getActiveRepo } from '../../stores/repoStore';
 import { MenuShell, MenuHeader, MenuItem, MenuSep } from './GraphMenu';
@@ -70,12 +70,7 @@ export async function checkoutRef(repoId: string, g: RefGroup) {
     await checkoutRemoteBranch(repoId, target, (branches ?? []).filter(b => b.is_local).map(b => b.name));
     return;
   }
-  await runRepoAction(
-    repoId,
-    () => invoke('cmd_checkout', { repoId, refName: target }),
-    `Checked out ${target}`,
-    'Checkout failed',
-  );
+  await checkoutWithStashOffer(repoId, target);
 }
 
 export function RefContextMenu(props: RefContextMenuProps) {
