@@ -34,6 +34,52 @@ impl Lease {
 /// Pseudo-SHA used by the graph for the working-directory row.
 pub const WIP_SHA: &str = "WIP";
 
+/// The dotted number run starting at the first digit of a tag name (`v1.10.2-rc.1` →
+/// `[1, 10, 2]`, `"-rc.1"`), or None for a name without digits.
+fn tag_version(name: &str) -> Option<(Vec<u128>, &str)> {
+    let start = name.find(|c: char| c.is_ascii_digit())?;
+    let mut parts = Vec::new();
+    let mut rest = &name[start..];
+    loop {
+        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        // Absurdly long runs saturate instead of failing: they only need to sort high.
+        parts.push(rest[..end].parse::<u128>().unwrap_or(u128::MAX));
+        rest = &rest[end..];
+        match rest.strip_prefix('.') {
+            Some(next) if next.starts_with(|c: char| c.is_ascii_digit()) => rest = next,
+            _ => return Some((parts, rest)),
+        }
+    }
+}
+
+/// Newest version first, like `git tag --sort=-v:refname`, so prefixes (`v`, `release-`)
+/// do not decide the order and `v1.10.0` comes before `v1.9.2`. A release comes before its
+/// pre-releases (`v1.0.0` before `v1.0.0-rc.1`); names without digits go last, by name.
+pub(crate) fn compare_tag_names(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    match (tag_version(a), tag_version(b)) {
+        (Some((va, ra)), Some((vb, rb))) => vb
+            .cmp(&va)
+            .then_with(|| match (ra.is_empty(), rb.is_empty()) {
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+                // One key for every suffix keeps the order total (sort_by may panic otherwise):
+                // the label before its number (rc before beta), then rc.10 before rc.9.
+                _ => {
+                    fn key(s: &str) -> (&str, Option<Vec<u128>>) {
+                        (&s[..s.find(|c: char| c.is_ascii_digit()).unwrap_or(s.len())], tag_version(s).map(|(v, _)| v))
+                    }
+                    let ((la, na), (lb, nb)) = (key(ra), key(rb));
+                    lb.cmp(la).then_with(|| nb.cmp(&na)).then_with(|| rb.cmp(ra))
+                }
+            })
+            .then_with(|| a.cmp(b)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.cmp(b),
+    }
+}
+
 /// How a pull integrates the upstream when it is not a fast-forward.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PullMode {
@@ -1625,6 +1671,7 @@ impl GitEngine {
                 true
             })?;
 
+        result.sort_by(|a, b| compare_tag_names(&a.name, &b.name));
         Ok(result)
     }
 
@@ -3906,6 +3953,48 @@ mod tests {
         let engine = GitEngine::open_repo(&path).unwrap();
         let tags = engine.list_tags().unwrap();
         assert!(tags.is_empty());
+    }
+
+    #[test]
+    fn tag_names_sort_by_version_newest_first() {
+        let mut names = vec![
+            "v1.9.2", "nightly", "v1.10.0", "release-1.9.10", "v1.0.0-rc.1", "v1.0.0",
+            "v1.0.0-rc.10", "alpha", "v2", "99999999999999999999999999999999999999999999",
+        ];
+        names.sort_by(|a, b| compare_tag_names(a, b));
+        assert_eq!(names, vec![
+            "99999999999999999999999999999999999999999999", "v2", "v1.10.0", "release-1.9.10",
+            "v1.9.2", "v1.0.0", "v1.0.0-rc.10", "v1.0.0-rc.1", "alpha", "nightly",
+        ]);
+
+        // Mixed pre-release labels: a consistent order, rc above beta whatever the numbers.
+        let mut pre = vec!["v1.0.0-beta.20", "v1.0.0-final", "v1.0.0-rc9", "v1.0.0-rc.1", "v1.0.0-beta10"];
+        pre.sort_by(|a, b| compare_tag_names(a, b));
+        assert_eq!(pre, vec!["v1.0.0-rc.1", "v1.0.0-rc9", "v1.0.0-final", "v1.0.0-beta.20", "v1.0.0-beta10"]);
+        for a in &pre {
+            for b in &pre {
+                for c in &pre {
+                    use std::cmp::Ordering::Less;
+                    if compare_tag_names(a, b) == Less && compare_tag_names(b, c) == Less {
+                        assert_eq!(compare_tag_names(a, c), Less, "{} < {} < {}", a, b, c);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn list_tags_returns_newest_version_first() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a");
+        let repo = Repository::open(&path).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        for name in ["v1.9.2", "v1.10.0", "v1.2.0"] {
+            repo.tag_lightweight(name, head.as_object(), false).unwrap();
+        }
+        let engine = GitEngine::open_repo(&path).unwrap();
+        let names: Vec<String> = engine.list_tags().unwrap().into_iter().map(|t| t.name).collect();
+        assert_eq!(names, vec!["v1.10.0", "v1.9.2", "v1.2.0"]);
     }
 
     #[test]
