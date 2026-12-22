@@ -3184,7 +3184,7 @@ input, textarea, select { font-family: inherit; color: inherit; }
 .settings-content { padding: 0 16px; overflow-y: auto; }
 .settings-section { display: flex; flex-direction: column; gap: 8px; }
 .settings-section-title { font-size: 12px; font-weight: 600; color: var(--fg-3); margin: 0; }
-.theme-cards { display: flex; gap: 10px; }
+.theme-cards { display: flex; flex-wrap: wrap; gap: 10px; }
 .theme-card { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-3); cursor: pointer; transition: border-color 120ms; font-size: 12px; color: var(--fg-2); }
 .theme-card:hover  { border-color: var(--border-strong); }
 .theme-card.active { border-color: var(--accent); background: var(--accent-soft); }

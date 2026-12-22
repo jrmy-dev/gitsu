@@ -4,7 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { BranchInfo, CommitInfo } from '../types';
 import { activeRepoId, getActiveRepo, loadRecentRepos, openRepo, openRepos, repoVersion, switchRepo } from '../stores/repoStore';
-import { appSettings, updateAppSettings, type ThemeSetting } from '../stores/appStore';
+import { appSettings, updateAppSettings, THEME_CHOICES, type ThemeSetting } from '../stores/appStore';
 import { tabLabel } from '../stores/tabStore';
 import { checkoutBranch } from '../components/BranchSwitcher';
 import { toastError } from '../utils/errorHandler';
@@ -132,11 +132,7 @@ export async function openWorkspace(ws: Workspace): Promise<void> {
 
 // ── Registration ─────────────────────────────────────────────────────────────
 
-const THEMES: { id: ThemeSetting; label: string }[] = [
-  { id: 'dark', label: 'Dark' },
-  { id: 'light', label: 'Light' },
-  { id: 'system', label: 'System (follow the OS)' },
-];
+const THEMES: { id: ThemeSetting; label: string }[] = THEME_CHOICES.map(t => (t.id === 'system' ? { ...t, label: 'System (follow the OS)' } : t));
 
 export function registerPickers(): void {
   registerPicker({

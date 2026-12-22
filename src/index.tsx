@@ -12,6 +12,7 @@ import "./styles/forms.css";
 import "./styles/shell.css";
 import "./styles/layout.css";
 import "./styles/dialogContent.css";
+import "./styles/palettes.css";
 import { startExitMotion } from "./utils/exitMotion";
 
 startExitMotion();

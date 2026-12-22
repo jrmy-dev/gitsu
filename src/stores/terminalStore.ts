@@ -185,7 +185,7 @@ if (typeof window !== 'undefined') {
   new MutationObserver(() => {
     const theme = themeFromTokens();
     for (const rt of runtimes.values()) rt.term.options.theme = theme;
-  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] });
 }
 
 // ── Lifecycle ────────────────────────────────────────────────────────────────

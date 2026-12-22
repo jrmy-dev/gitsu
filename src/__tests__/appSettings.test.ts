@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
-import { settingsFromBackend, settingsToBackend, resolveTheme } from '../stores/appStore';
+import { settingsFromBackend, settingsToBackend, resolveTheme, paletteAttr } from '../stores/appStore';
 
 describe('settings mapping', () => {
   it('falls back to compact_mode when the backend has no density field', () => {
@@ -20,6 +20,14 @@ describe('settings mapping', () => {
     expect(s.theme).toBe('dark');
     expect(s.ai_provider).toBe('');
     expect(s.auto_fetch_interval_secs).toBe(0);
+  });
+
+  it('keeps palette themes and resolves them to their base', () => {
+    expect(settingsFromBackend({ theme: 'tokyo_night' }, null).theme).toBe('tokyo_night');
+    expect(resolveTheme('tokyo_night', false)).toBe('dark');
+    expect(resolveTheme('catppuccin_latte', true)).toBe('light');
+    expect(paletteAttr('tokyo_night')).toBe('tokyo-night');
+    expect(paletteAttr('system')).toBeNull();
   });
 
   it('round-trips unknown backend fields and syncs compact_mode', () => {
