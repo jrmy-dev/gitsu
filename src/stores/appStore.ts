@@ -36,7 +36,31 @@ export function flashAction(msg: string, durationMs = 3000) {
 }
 
 // ── App settings ──────────────────────────────────────────────────────────
-export type ThemeSetting = 'dark' | 'light' | 'system';
+/** Colour palettes drawn over the dark or light base theme (`styles/palettes.css`). */
+export const PALETTES = [
+  { id: 'nord', label: 'Nord', base: 'dark' },
+  { id: 'dracula', label: 'Dracula', base: 'dark' },
+  { id: 'tokyo_night', label: 'Tokyo Night', base: 'dark' },
+  { id: 'gruvbox_dark', label: 'Gruvbox Dark', base: 'dark' },
+  { id: 'catppuccin_mocha', label: 'Catppuccin Mocha', base: 'dark' },
+  { id: 'catppuccin_latte', label: 'Catppuccin Latte', base: 'light' },
+  { id: 'gruvbox_light', label: 'Gruvbox Light', base: 'light' },
+] as const;
+export type PaletteId = (typeof PALETTES)[number]['id'];
+export type ThemeSetting = 'dark' | 'light' | 'system' | PaletteId;
+
+/** Every theme choice with its label, in picker order (Settings and the command palette). */
+export const THEME_CHOICES: { id: ThemeSetting; label: string }[] = [
+  { id: 'dark', label: 'Dark' },
+  { id: 'light', label: 'Light' },
+  { id: 'system', label: 'System' },
+  ...PALETTES.map(p => ({ id: p.id, label: p.label })),
+];
+
+/** The palette's attribute value in CSS (`tokyo_night` → `tokyo-night`), or null for a base theme. */
+export function paletteAttr(theme: ThemeSetting): string | null {
+  return PALETTES.some(p => p.id === theme) ? theme.replace(/_/g, '-') : null;
+}
 export type AvatarStyle = 'initials' | 'blobatar';
 export type Density = 'compact' | 'regular' | 'comfy';
 
@@ -302,7 +326,7 @@ function isDensity(v: unknown): v is Density {
 }
 
 function isTheme(v: unknown): v is ThemeSetting {
-  return v === 'dark' || v === 'light' || v === 'system';
+  return THEME_CHOICES.some(t => t.id === v);
 }
 
 /** Keeps only well-formed entries: { actionId: string[] }. */
@@ -543,11 +567,15 @@ const systemDark = typeof window !== 'undefined' && window.matchMedia
 
 export function resolveTheme(theme: ThemeSetting, prefersDark: boolean): 'dark' | 'light' {
   if (theme === 'system') return prefersDark ? 'dark' : 'light';
-  return theme;
+  if (theme === 'dark' || theme === 'light') return theme;
+  return PALETTES.find(p => p.id === theme)?.base ?? 'dark';
 }
 
 function applyTheme(theme: ThemeSetting) {
-  document.documentElement.dataset.theme = resolveTheme(theme, systemDark?.matches ?? true);
+  const root = document.documentElement.dataset;
+  root.theme = resolveTheme(theme, systemDark?.matches ?? true);
+  const palette = paletteAttr(theme);
+  if (palette) root.palette = palette; else delete root.palette;
 }
 
 // Follow live OS theme changes while the "system" theme is selected.

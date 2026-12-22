@@ -10,7 +10,7 @@ import { checkForUpdates } from '../stores/updateStore';
 import { getVersion } from '@tauri-apps/api/app';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './modals/ModalFrame';
-import { closeModal, openModal, activeModal, appSettings, updateAppSettings, resetAppSettings } from '../stores/appStore';
+import { closeModal, openModal, activeModal, appSettings, updateAppSettings, resetAppSettings, paletteAttr, THEME_CHOICES } from '../stores/appStore';
 import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
@@ -50,11 +50,6 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'about',      label: 'About' },
 ];
 
-const THEMES: { id: AppSettings['theme']; label: string }[] = [
-  { id: 'dark', label: 'Dark' },
-  { id: 'light', label: 'Light' },
-  { id: 'system', label: 'System' },
-];
 
 const DENSITIES: AppSettings['density'][] = ['compact', 'regular', 'comfy'];
 
@@ -162,7 +157,7 @@ export function SettingsPanel() {
             <div class="settings-section" style="padding-top:8px">
               <h3 class="settings-section-title">Theme</h3>
               <div class="theme-cards">
-                <For each={THEMES}>
+                <For each={THEME_CHOICES}>
                   {(t) => (
                     <button
                       class="theme-card"
@@ -171,7 +166,7 @@ export function SettingsPanel() {
                       classList={{ active: s().theme === t.id }}
                       onClick={() => updateAppSettings({ theme: t.id })}
                     >
-                      <div class="theme-card-preview" data-theme={t.id} />
+                      <div class="theme-card-preview" data-theme={paletteAttr(t.id) ? undefined : t.id} data-palette={paletteAttr(t.id) ?? undefined} />
                       <span>{t.label}</span>
                     </button>
                   )}

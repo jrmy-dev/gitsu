@@ -1,0 +1,131 @@
+/* ============================================================
+   Gitsu — colour palettes (loaded after forms.css)
+   A palette only swaps colour tokens: <html data-theme> stays "dark" or "light" so every
+   rule written for the base theme still applies, and data-palette recolours it.
+   Colours come from each theme's published specification.
+   ============================================================ */
+
+/* Dark bases */
+:root[data-palette="nord"] {
+  --bg: #2e3440; --bg-2: #3b4252; --bg-3: #434c5e;
+  --border: rgb(76 86 106 / 0.6); --border-strong: #4c566a;
+  --fg: #eceff4; --fg-2: #d8dee9; --fg-3: #a5afc2; --fg-4: #7b88a1;
+  --accent: #88c0d0; --accent-2: #81a1c1; --accent-fg: #2e3440;
+  --added: #a3be8c; --removed: #bf616a; --feat: #a3be8c; --fix: #d08770;
+  --danger: #bf616a; --danger-strong: #bf616a;
+  --lane-0: #88c0d0; --lane-1: #b48ead; --lane-2: #a3be8c; --lane-3: #ebcb8b; --lane-4: #d08770;
+  --control-bg: #3b4252; --control-bg-hover: #434c5e; --control-border: #616e88; --control-border-hover: #7b88a1;
+  --switch-track: #4c566a; --switch-track-hover: #5a657c;
+}
+
+:root[data-palette="dracula"] {
+  --bg: #282a36; --bg-2: #343746; --bg-3: #44475a;
+  --border: rgb(68 71 90 / 0.7); --border-strong: #44475a;
+  --fg: #f8f8f2; --fg-2: #e2e2dc; --fg-3: #b0b4cc; --fg-4: #7a86b8;
+  --accent: #bd93f9; --accent-2: #ff79c6; --accent-fg: #282a36;
+  --added: #50fa7b; --removed: #ff5555; --feat: #50fa7b; --fix: #ffb86c;
+  --danger: #ff5555; --danger-strong: #e04848;
+  --lane-0: #bd93f9; --lane-1: #ff79c6; --lane-2: #50fa7b; --lane-3: #8be9fd; --lane-4: #ffb86c;
+  --control-bg: #343746; --control-bg-hover: #44475a; --control-border: #6272a4; --control-border-hover: #7a86b8;
+  --switch-track: #44475a; --switch-track-hover: #525670;
+}
+
+:root[data-palette="tokyo-night"] {
+  --bg: #1a1b26; --bg-2: #24283b; --bg-3: #292e42;
+  --border: rgb(59 66 97 / 0.6); --border-strong: #3b4261;
+  --fg: #c0caf5; --fg-2: #a9b1d6; --fg-3: #8890b8; --fg-4: #646c99;
+  --accent: #7aa2f7; --accent-2: #bb9af7; --accent-fg: #1a1b26;
+  --added: #9ece6a; --removed: #f7768e; --feat: #9ece6a; --fix: #ff9e64;
+  --danger: #f7768e; --danger-strong: #db4b4b;
+  --lane-0: #7aa2f7; --lane-1: #bb9af7; --lane-2: #9ece6a; --lane-3: #e0af68; --lane-4: #7dcfff;
+  --control-bg: #1f2335; --control-bg-hover: #292e42; --control-border: #414868; --control-border-hover: #565f89;
+  --switch-track: #3b4261; --switch-track-hover: #414868;
+}
+
+:root[data-palette="gruvbox-dark"] {
+  --bg: #282828; --bg-2: #3c3836; --bg-3: #504945;
+  --border: rgb(80 73 69 / 0.7); --border-strong: #504945;
+  --fg: #ebdbb2; --fg-2: #d5c4a1; --fg-3: #bdae93; --fg-4: #928374;
+  --accent: #fabd2f; --accent-2: #fe8019; --accent-fg: #282828;
+  --added: #b8bb26; --removed: #fb4934; --feat: #b8bb26; --fix: #fe8019;
+  --danger: #fb4934; --danger-strong: #cc241d;
+  --lane-0: #fabd2f; --lane-1: #d3869b; --lane-2: #b8bb26; --lane-3: #83a598; --lane-4: #fe8019;
+  --control-bg: #32302f; --control-bg-hover: #3c3836; --control-border: #665c54; --control-border-hover: #7c6f64;
+  --switch-track: #504945; --switch-track-hover: #665c54;
+}
+
+:root[data-palette="catppuccin-mocha"] {
+  --bg: #1e1e2e; --bg-2: #313244; --bg-3: #45475a;
+  --border: rgb(69 71 90 / 0.6); --border-strong: #45475a;
+  --fg: #cdd6f4; --fg-2: #bac2de; --fg-3: #a6adc8; --fg-4: #7f849c;
+  --accent: #cba6f7; --accent-2: #b4befe; --accent-fg: #1e1e2e;
+  --added: #a6e3a1; --removed: #f38ba8; --feat: #a6e3a1; --fix: #fab387;
+  --danger: #f38ba8; --danger-strong: #e06c8f;
+  --lane-0: #cba6f7; --lane-1: #89b4fa; --lane-2: #a6e3a1; --lane-3: #f9e2af; --lane-4: #fab387;
+  --control-bg: #181825; --control-bg-hover: #313244; --control-border: #585b70; --control-border-hover: #6c7086;
+  --switch-track: #45475a; --switch-track-hover: #585b70;
+}
+
+/* Light bases */
+:root[data-palette="catppuccin-latte"] {
+  --bg: #eff1f5; --bg-2: #e6e9ef; --bg-3: #dce0e8;
+  --border: rgb(188 192 204 / 0.7); --border-strong: #bcc0cc;
+  --fg: #4c4f69; --fg-2: #5c5f77; --fg-3: #6c6f85; --fg-4: #8c8fa1;
+  --accent: #8839ef; --accent-2: #7287fd; --accent-fg: #ffffff;
+  --added: #40a02b; --removed: #d20f39; --feat: #40a02b; --fix: #fe640b;
+  --danger: #d20f39; --danger-strong: #b00d30;
+  --lane-0: #8839ef; --lane-1: #1e66f5; --lane-2: #40a02b; --lane-3: #df8e1d; --lane-4: #e64553;
+  --control-bg: #ffffff; --control-bg-hover: #e6e9ef; --control-border: #acb0be; --control-border-hover: #8c8fa1;
+  --switch-track: #ccd0da; --switch-track-hover: #bcc0cc;
+}
+
+:root[data-palette="gruvbox-light"] {
+  --bg: #fbf1c7; --bg-2: #f2e5bc; --bg-3: #ebdbb2;
+  --border: rgb(213 196 161 / 0.8); --border-strong: #d5c4a1;
+  --fg: #3c3836; --fg-2: #504945; --fg-3: #665c54; --fg-4: #7c6f64;
+  --accent: #af3a03; --accent-2: #b57614; --accent-fg: #fbf1c7;
+  --added: #79740e; --removed: #9d0006; --feat: #79740e; --fix: #af3a03;
+  --danger: #9d0006; --danger-strong: #9d0006;
+  --lane-0: #af3a03; --lane-1: #8f3f71; --lane-2: #79740e; --lane-3: #076678; --lane-4: #b57614;
+  --control-bg: #fbf1c7; --control-bg-hover: #f2e5bc; --control-border: #bdae93; --control-border-hover: #928374;
+  --switch-track: #d5c4a1; --switch-track-hover: #bdae93;
+}
+
+/* Tokens derived from the palette's own colours, so each palette above stays a plain list. */
+:root[data-palette] {
+  --accent-soft: color-mix(in srgb, var(--accent) 14%, transparent);
+  --accent-soft-2: color-mix(in srgb, var(--accent) 24%, transparent);
+  --danger-soft: color-mix(in srgb, var(--danger) 16%, transparent);
+  --feat-soft: color-mix(in srgb, var(--feat) 16%, transparent);
+  --fix-soft: color-mix(in srgb, var(--fix) 16%, transparent);
+  --btn-primary-bg: var(--accent);
+  --btn-primary-bg-hover: color-mix(in srgb, var(--accent) 86%, var(--fg));
+  --btn-primary-fg: var(--accent-fg);
+  --switch-knob: var(--fg);
+  --placeholder: var(--fg-4);
+}
+:root[data-palette][data-theme="light"] {
+  --switch-knob: #ffffff;
+  --btn-primary-bg-hover: color-mix(in srgb, var(--accent) 86%, black);
+}
+
+/* Surfaces the base themes colour with fixed values instead of tokens. */
+:root[data-palette] ::-webkit-scrollbar-thumb { background: var(--bg-3); background-clip: content-box; }
+:root[data-palette] ::-webkit-scrollbar-thumb:hover { background: var(--fg-4); background-clip: content-box; }
+:root[data-palette][data-theme="light"] .titlebar { background: var(--bg-2); }
+:root[data-palette][data-theme="light"] .tab.active,
+:root[data-palette][data-theme="light"] .tab.active::after { background: var(--bg); }
+:root[data-palette][data-theme="light"] .graph-row { border-bottom-color: var(--border); }
+:root[data-palette][data-theme="light"] .graph-row.wip,
+:root[data-palette][data-theme="light"] .diff-hunk-head { background: var(--bg-2); }
+:root[data-palette][data-theme="light"] .toast { background: color-mix(in srgb, var(--bg-2) 94%, transparent); }
+
+/* Theme picker swatches (Settings › Appearance): the card shows the palette's own colours. */
+.theme-card-preview[data-palette] { position: relative; }
+.theme-card-preview[data-palette="nord"] { background: linear-gradient(135deg, #2e3440 60%, #88c0d0 60%); }
+.theme-card-preview[data-palette="dracula"] { background: linear-gradient(135deg, #282a36 60%, #bd93f9 60%); }
+.theme-card-preview[data-palette="tokyo-night"] { background: linear-gradient(135deg, #1a1b26 60%, #7aa2f7 60%); }
+.theme-card-preview[data-palette="gruvbox-dark"] { background: linear-gradient(135deg, #282828 60%, #fabd2f 60%); }
+.theme-card-preview[data-palette="catppuccin-mocha"] { background: linear-gradient(135deg, #1e1e2e 60%, #cba6f7 60%); }
+.theme-card-preview[data-palette="catppuccin-latte"] { background: linear-gradient(135deg, #eff1f5 60%, #8839ef 60%); }
+.theme-card-preview[data-palette="gruvbox-light"] { background: linear-gradient(135deg, #fbf1c7 60%, #af3a03 60%); }

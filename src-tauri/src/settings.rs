@@ -139,6 +139,14 @@ pub enum Theme {
     Dark,
     Light,
     System,
+    // Colour palettes over the dark or light base (see `src/styles/palettes.css`).
+    Nord,
+    Dracula,
+    TokyoNight,
+    GruvboxDark,
+    CatppuccinMocha,
+    CatppuccinLatte,
+    GruvboxLight,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
