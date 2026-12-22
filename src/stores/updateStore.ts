@@ -16,12 +16,26 @@ export interface AvailableUpdate {
   date: number | null;
   /** Signed build: the update can be downloaded and installed from Gitsu. */
   can_install: boolean;
+  /** Signed build, but this platform's installer is not published yet: checked again sooner. */
+  installer_pending: boolean;
 }
 
 export type InstallPhase = 'idle' | 'downloading' | 'ready' | 'error';
 
 export const STARTUP_DELAY_MS = 30_000;
 export const CHECK_EVERY_MS = 6 * 3600_000;
+/** Installers finish uploading about half an hour after the release is published. */
+export const PENDING_RETRY_MS = 10 * 60_000;
+
+let pendingRetry: ReturnType<typeof setTimeout> | undefined;
+
+function retryWhilePending(found: AvailableUpdate | null) {
+  if (!found?.installer_pending || pendingRetry) return;
+  pendingRetry = setTimeout(() => {
+    pendingRetry = undefined;
+    if (appSettings().check_for_updates) void checkForUpdates(false);
+  }, PENDING_RETRY_MS);
+}
 
 export const [availableUpdate, setAvailableUpdate] = createSignal<AvailableUpdate | null>(null);
 export const [installPhase, setInstallPhase] = createSignal<InstallPhase>('idle');
@@ -34,6 +48,7 @@ export async function checkForUpdates(manual: boolean): Promise<AvailableUpdate 
   try {
     const found = await invoke<AvailableUpdate | null>('cmd_check_for_update', { manual });
     if (found || manual) setAvailableUpdate(found);
+    retryWhilePending(found);
     return found;
   } catch (e) {
     if (manual) throw e;
@@ -84,5 +99,10 @@ export function scheduleUpdateChecks(): () => void {
   const run = () => { if (appSettings().check_for_updates) void checkForUpdates(false); };
   const first = setTimeout(run, STARTUP_DELAY_MS);
   const every = setInterval(run, CHECK_EVERY_MS);
-  return () => { clearTimeout(first); clearInterval(every); };
+  return () => {
+    clearTimeout(first);
+    clearInterval(every);
+    clearTimeout(pendingRetry);
+    pendingRetry = undefined;
+  };
 }

@@ -23,6 +23,9 @@ pub struct AvailableUpdate {
     pub date: Option<i64>,
     /// Signed build: Gitsu can download, verify and install it.
     pub can_install: bool,
+    /// Signed build whose installer for this platform is not in `latest.json` yet (still
+    /// uploading after the release was published): the UI checks again sooner.
+    pub installer_pending: bool,
 }
 
 fn release_page(version: &str) -> String {
@@ -76,6 +79,7 @@ pub async fn cmd_check_for_update(app: tauri::AppHandle, manual: Option<bool>) -
                     url: release_page(&version.to_string()),
                     date: update.date.map(|d| d.unix_timestamp()),
                     can_install: true,
+                    installer_pending: false,
                 };
                 *crate::util::lock(&updates_state.pending) = Some(update);
                 return Ok(Some(info));
@@ -99,6 +103,7 @@ pub async fn cmd_check_for_update(app: tauri::AppHandle, manual: Option<bool>) -
         url: release.url,
         date: release.published_at,
         can_install: false,
+        installer_pending: updates_state.can_install,
     }))
 }
 
