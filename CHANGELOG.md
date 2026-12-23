@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.0](https://github.com/jrmy-dev/gitsu/compare/v1.2.0...v1.3.0) (2026-12-23)
+
+### Features
+
+* load more issues beyond the first page ([#26](https://github.com/jrmy-dev/gitsu/issues/26)) ([e4311be](https://github.com/jrmy-dev/gitsu/commit/e4311be9c8b3a33289568c4c76eda1cf9a1c6f45)), closes [#5](https://github.com/jrmy-dev/gitsu/issues/5)
+* mark Bitbucket draft pull requests ready for review ([#25](https://github.com/jrmy-dev/gitsu/issues/25)) ([31d044a](https://github.com/jrmy-dev/gitsu/commit/31d044a2b78addf41eecc6784e9f68f14f580418)), closes [#4](https://github.com/jrmy-dev/gitsu/issues/4)
+
 ## [1.2.0](https://github.com/jrmy-dev/gitsu/compare/v1.1.1...v1.2.0) (2026-12-23)
 
 ### Features
