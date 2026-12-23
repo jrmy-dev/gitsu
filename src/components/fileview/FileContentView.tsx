@@ -7,7 +7,7 @@ import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { repoVersion } from '../../stores/repoStore';
 import { diffWrap } from '../../stores/diffPrefs';
-import { showFileViewTab, WORKTREE } from '../../stores/fileViewStore';
+import { chosenEncoding, showFileViewTab, WORKTREE } from '../../stores/fileViewStore';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { detectEol, formatBytes, isImagePath, isMarkdownPath } from '../../utils/textFile';
 import { externalHref, renderMarkdown } from '../../utils/markdown';
@@ -41,9 +41,6 @@ export const ENCODINGS: { label: string; value: string }[] = [
 /** Max size the editor accepts (the backend refuses larger writes too). */
 const MAX_EDIT_BYTES = 2 * 1024 * 1024;
 const LARGE_FILE_LINES = 5000;
-
-// Encoding picked per file for this session.
-const chosenEncoding = new Map<string, string>();
 
 export function FileContentView(props: { repoId: string; path: string; rev: string; edit: boolean }): JSX.Element {
   const key = () => `${props.repoId}:${props.path}`;

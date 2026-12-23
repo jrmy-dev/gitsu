@@ -97,6 +97,28 @@ describe('file view switching while editing', () => {
   });
 });
 
+describe('blame uses the encoding chosen in the file view', () => {
+  it('passes the per-file encoding to cmd_get_file_blame', async () => {
+    mockInvoke.mockImplementation((cmd: string) =>
+      cmd === 'cmd_read_file' ? Promise.resolve(content('café')) : Promise.resolve(null));
+    const [view, setView] = createSignal<FileViewState>({ repoId: 'r1', path: 'enc.txt', tab: 'file', rev: WORKTREE });
+    dispose = render(() => <FileViewPanel view={view()} />, host);
+    await flush(); await flush();
+    const select = host.querySelector<HTMLSelectElement>('.fv-encoding select')!;
+    select.value = 'windows-1252';
+    select.dispatchEvent(new Event('change'));
+    await flush();
+
+    setView({ repoId: 'r1', path: 'enc.txt', tab: 'blame', rev: WORKTREE });
+    await flush();
+    expect(mockInvoke).toHaveBeenCalledWith('cmd_get_file_blame', { repoId: 'r1', path: 'enc.txt', rev: null, encoding: 'windows-1252' });
+
+    setView({ repoId: 'r1', path: 'other.txt', tab: 'blame', rev: WORKTREE });
+    await flush();
+    expect(mockInvoke).toHaveBeenCalledWith('cmd_get_file_blame', { repoId: 'r1', path: 'other.txt', rev: null, encoding: null });
+  });
+});
+
 describe('file history actions use the path of the selected commit', () => {
   it('opens blame / file view at the old name for commits before a rename', async () => {
     const entry = (sha: string, path: string, status: string, old_path: string | null = null): FileHistoryEntry =>
