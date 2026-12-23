@@ -1,10 +1,10 @@
 // Settings › Agents: the coding agent preselected for new agent sessions, a custom agent
 // command, and the Claude Code hooks that report live status to Gitsu.
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createResource, createSignal, For, Index, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { appSettings, updateAppSettings } from '../stores/appStore';
-import { CUSTOM_AGENT, type AgentCli } from '../stores/agentStore';
+import { agentsScanning, CUSTOM_AGENT, detectedAgents as agents, rescanAgents } from '../stores/agentStore';
 import { errorMessage } from '../utils/errorHandler';
 import { settled } from '../utils/resource';
 import { LoadError } from './LoadError';
@@ -14,7 +14,7 @@ interface HooksState { installed: boolean; settings_path: string; backup_path: s
 
 export function AgentSettings(): JSX.Element {
   const s = appSettings;
-  const [agents] = createResource(() => invoke<AgentCli[]>('cmd_detect_agents').catch(() => [] as AgentCli[]));
+  rescanAgents();
   const [hooks, { mutate, refetch }] = createResource(() => invoke<HooksState>('cmd_claude_hooks_state'));
   const [integrations, { mutate: mutateIntegrations, refetch: refetchIntegrations }] = createResource(() =>
     invoke<AgentIntegration[]>('cmd_agent_integrations').catch(() => [] as AgentIntegration[]));
@@ -51,15 +51,22 @@ export function AgentSettings(): JSX.Element {
   return (
     <div class="settings-section modal-form" style="padding-top:8px">
       <label class="form-label" for="settings-agent">Agent for new agent sessions</label>
-      <select id="settings-agent" class="form-input" style="width:280px" value={s().agent_default}
-        onChange={e => void updateAppSettings({ agent_default: e.currentTarget.value })}>
-        <For each={agents() ?? []}>{(a) => <option value={a.id}>{a.name}{a.path ? '' : ' (not found)'}</option>}</For>
-        <option value={CUSTOM_AGENT}>Custom command</option>
-      </select>
+      <div style="display:flex; gap:8px; align-items:center">
+        <select id="settings-agent" class="form-input" style="width:280px" value={s().agent_default}
+          onChange={e => void updateAppSettings({ agent_default: e.currentTarget.value })}>
+          {/* The list arrives after `value` was applied, hence `selected`; Index keeps the option elements
+              on rescan, so the selected one is not replaced. */}
+          <Index each={agents() ?? []}>
+            {(a) => <option value={a().id} selected={a().id === s().agent_default}>{a().name}{a().path ? '' : ' (not found)'}</option>}
+          </Index>
+          <option value={CUSTOM_AGENT}>Custom command</option>
+        </select>
+        <button class="btn-secondary" disabled={agentsScanning()} onClick={rescanAgents}>{agentsScanning() ? 'Scanning…' : 'Rescan'}</button>
+      </div>
       <p class="settings-hint">
-        Detected on Gitsu's PATH: <For each={(agents() ?? []).filter(a => a.path)} fallback={<span>none</span>}>
+        Detected on PATH: <For each={(agents() ?? []).filter(a => a.path)} fallback={<span>none</span>}>
           {(a, i) => <><Show when={i() > 0}>, </Show><code>{a.program}</code></>}
-        </For>. Agents installed after Gitsu started are found after a restart.
+        </For>. Use Rescan after installing an agent.
       </p>
 
       <div style="display:flex; gap:12px; margin-top:8px">

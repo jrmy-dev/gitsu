@@ -1,8 +1,9 @@
 //! Coding agent command-line tools Gitsu can start in a terminal session, found on PATH.
 //!
-//! Detection uses Gitsu's own PATH, which can differ from the one of the user's shell (a tool
-//! installed after Gitsu started, or added to PATH by a shell profile): an agent that is not
-//! detected can still be started as a custom command.
+//! Detection uses Gitsu's own PATH, which can differ from the one of the user's shell (a folder
+//! added to PATH by a shell profile, or on macOS / Linux by an installer after Gitsu started): an
+//! agent that is not detected can still be started as a custom command. On Windows the current
+//! user and machine PATH from the registry are searched too, since installers only change those.
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -82,8 +83,136 @@ pub fn detect_in(dirs: &[PathBuf], extensions: &[String]) -> Vec<AgentCli> {
 
 pub fn detect() -> Vec<AgentCli> {
     let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    #[cfg(windows)]
+    let dirs = merge_path_dirs(dirs, &registry::path_values(), |name| {
+        stored_or_process_var(name, 2, &registry::variable, &|n| std::env::var(n).ok())
+    });
     let pathext = std::env::var("PATHEXT").ok();
     detect_in(&dirs, &executable_extensions(pathext.as_deref(), cfg!(windows)))
+}
+
+/// Replaces each `%NAME%` with `lookup(NAME)`, keeping undefined references as written, like
+/// Windows does when it builds PATH.
+#[cfg(any(windows, test))]
+fn expand_env_refs(value: &str, lookup: impl Fn(&str) -> Option<String>) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('%') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('%') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = &after[..end];
+        match (!name.is_empty()).then(|| lookup(name)).flatten() {
+            Some(v) => {
+                out.push_str(&v);
+                rest = &after[end + 1..];
+            }
+            None => {
+                // The closing `%` may open the next reference (`%UNSET%%DEFINED%`).
+                out.push('%');
+                out.push_str(name);
+                rest = &after[end..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The value of `name` for expanding a stored PATH: the stored (registry) one first, its own
+/// references expanded, since a variable an installer created or changed after Gitsu started
+/// (NVM_HOME, PNPM_HOME...) is only there; then Gitsu's environment, which also holds the ones
+/// Windows sets per session (USERPROFILE, LOCALAPPDATA...).
+#[cfg(any(windows, test))]
+fn stored_or_process_var(
+    name: &str,
+    depth: u8,
+    stored: &dyn Fn(&str) -> Option<String>,
+    process: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    match stored(name) {
+        // Bounded so that variables referring to each other cannot loop.
+        Some(v) if depth > 0 => Some(expand_env_refs(&v, |n| stored_or_process_var(n, depth - 1, stored, process))),
+        Some(v) => Some(v),
+        None => process(name),
+    }
+}
+
+/// The process PATH followed by the folders of `extra` (`;`-separated PATH values, `%VAR%`
+/// expanded) that it lacks. Windows compares folders without case or trailing separator.
+#[cfg(any(windows, test))]
+fn merge_path_dirs(process: Vec<PathBuf>, extra: &[String], lookup: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let key = |p: &str| p.trim_end_matches(['\\', '/']).to_lowercase();
+    let mut seen: std::collections::HashSet<String> = process.iter().map(|p| key(&p.to_string_lossy())).collect();
+    let mut dirs = process;
+    for value in extra {
+        for entry in expand_env_refs(value, &lookup).split(';') {
+            let entry = entry.trim().trim_matches('"');
+            if !entry.is_empty() && seen.insert(key(entry)) {
+                dirs.push(PathBuf::from(entry));
+            }
+        }
+    }
+    dirs
+}
+
+#[cfg(windows)]
+mod registry {
+    use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
+
+    const MACHINE: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    const USER: &str = "Environment";
+
+    /// The machine then the user `Path` as stored now (the order Windows joins them in), skipping
+    /// the ones that cannot be read.
+    pub fn path_values() -> Vec<String> {
+        [(HKEY_LOCAL_MACHINE, MACHINE), (HKEY_CURRENT_USER, USER)]
+            .into_iter()
+            .filter_map(|(root, key)| read_string(root, key, "Path"))
+            .collect()
+    }
+
+    /// A variable as stored now, unexpanded; the user's value wins over the machine's, like Windows.
+    pub fn variable(name: &str) -> Option<String> {
+        read_string(HKEY_CURRENT_USER, USER, name).or_else(|| read_string(HKEY_LOCAL_MACHINE, MACHINE, name))
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// A REG_SZ / REG_EXPAND_SZ value, unexpanded: RegGetValueW would expand it with Gitsu's own
+    /// environment too, but expanding in Rust keeps that step tested.
+    fn read_string(root: HKEY, key: &str, name: &str) -> Option<String> {
+        let (key, name) = (wide(key), wide(name));
+        let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+        let mut buf: Vec<u16> = vec![0; 2048];
+        // The value can grow between the size query and the read: retry a few times.
+        for _ in 0..4 {
+            let mut bytes = (buf.len() * 2) as u32;
+            // SAFETY: both names are NUL-terminated and `bytes` is the size of `buf` in bytes.
+            let status = unsafe {
+                RegGetValueW(root, key.as_ptr(), name.as_ptr(), flags, std::ptr::null_mut(), buf.as_mut_ptr().cast(), &mut bytes)
+            };
+            match status {
+                ERROR_SUCCESS => {
+                    let len = (bytes as usize / 2).min(buf.len());
+                    let value = &buf[..len];
+                    let end = value.iter().position(|&c| c == 0).unwrap_or(value.len());
+                    return Some(String::from_utf16_lossy(&value[..end]));
+                }
+                ERROR_MORE_DATA => buf.resize((bytes as usize).div_ceil(2) + 1, 0),
+                _ => return None,
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -123,6 +252,56 @@ mod tests {
         assert!(path_of("codex").is_some());
         assert_eq!(path_of("gemini"), None);
         assert_eq!(found.iter().find(|f| f.id == "cursor").unwrap().program, "cursor-agent");
+    }
+
+    #[test]
+    fn env_references_are_expanded_like_windows() {
+        let lookup = |name: &str| match name {
+            "USERPROFILE" => Some(r"C:\Users\me".to_string()),
+            "SystemRoot" => Some(r"C:\Windows".to_string()),
+            _ => None,
+        };
+        assert_eq!(expand_env_refs(r"%USERPROFILE%\bin;%SystemRoot%\System32", lookup), r"C:\Users\me\bin;C:\Windows\System32");
+        assert_eq!(expand_env_refs(r"%UNSET%\bin;100%", lookup), r"%UNSET%\bin;100%");
+        assert_eq!(expand_env_refs(r"%UNSET%%USERPROFILE%;%%", lookup), r"%UNSET%C:\Users\me;%%");
+    }
+
+    #[test]
+    fn stored_variables_win_over_the_process_environment_and_are_expanded() {
+        let stored = |name: &str| match name {
+            "NVM_HOME" => Some(r"%APPDATA%\nvm".to_string()),
+            "PNPM_HOME" => Some(r"%NVM_HOME%\pnpm".to_string()),
+            "LOOP_A" => Some("%LOOP_B%".to_string()),
+            "LOOP_B" => Some("%LOOP_A%".to_string()),
+            _ => None,
+        };
+        let process = |name: &str| match name {
+            "APPDATA" => Some(r"C:\Users\me\AppData\Roaming".to_string()),
+            "NVM_HOME" => Some(r"C:\old\nvm".to_string()),
+            _ => None,
+        };
+        let var = |name: &str| stored_or_process_var(name, 2, &stored, &process);
+        assert_eq!(var("NVM_HOME").as_deref(), Some(r"C:\Users\me\AppData\Roaming\nvm"));
+        assert_eq!(var("PNPM_HOME").as_deref(), Some(r"C:\Users\me\AppData\Roaming\nvm\pnpm"));
+        assert_eq!(var("APPDATA").as_deref(), Some(r"C:\Users\me\AppData\Roaming"));
+        assert_eq!(var("UNSET"), None);
+        assert!(var("LOOP_A").is_some());
+    }
+
+    #[test]
+    fn registry_path_is_merged_after_the_process_path_without_duplicates() {
+        let lookup = |name: &str| (name == "LOCALAPPDATA").then(|| r"C:\Users\me\AppData\Local".to_string());
+        let process = vec![PathBuf::from(r"C:\Windows\System32"), PathBuf::from(r"C:\Tools\")];
+        let extra = vec![
+            r"c:\windows\system32;C:\Tools;;C:\New\bin".to_string(),
+            r#"%LOCALAPPDATA%\Programs\codex; "C:\Quoted" ;C:\new\bin\"#.to_string(),
+        ];
+        let merged = merge_path_dirs(process, &extra, lookup);
+        let expected: Vec<PathBuf> = [r"C:\Windows\System32", r"C:\Tools\", r"C:\New\bin", r"C:\Users\me\AppData\Local\Programs\codex", r"C:\Quoted"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert_eq!(merged, expected);
     }
 
     #[test]
