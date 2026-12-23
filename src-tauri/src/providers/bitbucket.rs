@@ -153,7 +153,10 @@ pub fn parse_build_state(s: &str) -> StatusState {
 }
 
 pub fn parse_pr(pr: &serde_json::Value) -> PR {
+    let draft = pr["draft"].as_bool().unwrap_or(false);
+    // A Bitbucket draft is an OPEN pull request with the draft flag.
     let state = match pr["state"].as_str().unwrap_or("OPEN") {
+        "OPEN" if draft => PRState::Draft,
         "OPEN" => PRState::Open,
         "MERGED" => PRState::Merged,
         _ => PRState::Closed,
@@ -170,7 +173,7 @@ pub fn parse_pr(pr: &serde_json::Value) -> PR {
         url: pr["links"]["html"]["href"].as_str().unwrap_or("").to_string(),
         created_at: epoch(&pr["created_on"]),
         updated_at: epoch(&pr["updated_on"]),
-        draft: pr["draft"].as_bool().unwrap_or(false),
+        draft,
         head_sha: pr["source"]["commit"]["hash"].as_str().map(str::to_string),
         author_login: pr["author"]["nickname"].as_str().or(pr["author"]["username"].as_str()).unwrap_or("").to_string(),
         assignees: Vec::new(),
