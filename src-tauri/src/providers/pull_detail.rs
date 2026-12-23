@@ -922,6 +922,11 @@ pub fn strip_draft_prefix(title: &str) -> String {
     t.to_string()
 }
 
+/// Only the draft flag is sent, so the title and description are not rewritten.
+pub fn bb_ready_req(owner: &str, repo: &str, number: u32) -> Result<Req, String> {
+    Ok(Req::with(Method::Put, bb_pull(owner, repo, number)?, json!({ "draft": false })))
+}
+
 pub const GH_READY_MUTATION: &str =
     "mutation($id: ID!) { markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } } }";
 
@@ -938,7 +943,7 @@ pub async fn mark_ready(api: &Api, owner: &str, repo: &str, number: u32) -> Resu
             let title = strip_draft_prefix(mr["title"].as_str().unwrap_or(""));
             api.send(&Req::with(Method::Put, base, json!({ "title": title }))).await.map(|_| ())
         }
-        ProviderType::Bitbucket => Err("Draft pull requests are not supported for Bitbucket here".into()),
+        ProviderType::Bitbucket => api.send(&bb_ready_req(owner, repo, number)?).await.map(|_| ()),
     }
 }
 
@@ -1152,6 +1157,9 @@ mod tests {
         assert_eq!(strip_draft_prefix("Draft: Add x"), "Add x");
         assert_eq!(strip_draft_prefix("[Draft] Add x"), "Add x");
         assert_eq!(strip_draft_prefix("Add x"), "Add x");
+        let r = bb_ready_req("t", "a", 7).unwrap();
+        assert_eq!((r.method, r.path.as_str()), (Method::Put, "/repositories/t/a/pullrequests/7"));
+        assert_eq!(r.body.unwrap(), json!({"draft": false}));
     }
 
     #[test]

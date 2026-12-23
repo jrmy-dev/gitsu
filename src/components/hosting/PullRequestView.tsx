@@ -226,7 +226,7 @@ export function PullRequestView(props: PrViewProps) {
                         <h4 class="hx-h">Merge</h4>
                         <Show when={det().pr.state === 'Draft'}>
                           <p class="hx-hint">This {noun()} is a draft.</p>
-                          <button class="btn-secondary" disabled={!!busy() || provider() === 'bitbucket'} onClick={() => act('ready', () => call('cmd_pr_mark_ready'), 'Marked ready for review', 'Could not mark ready')}>Ready for review</button>
+                          <button class="btn-secondary" disabled={!!busy()} onClick={() => act('ready', () => call('cmd_pr_mark_ready'), 'Marked ready for review', 'Could not mark ready')}>Ready for review</button>
                         </Show>
                         <Show when={parent()}>{(p) => <p class="hx-hint hx-warn" role="status">Stacked on {prRef(provider(), p().number)} ({p().head_branch}): merge it first, or this one lands in that branch instead of {det().pr.base_branch}.</p>}</Show>
                         <Show when={stackMergeNotice(det().pr, dependents(), det().pr.base_branch)}>{(n) => <p class="hx-hint" role="status">{n()}</p>}</Show>

@@ -308,6 +308,9 @@ mod tests {
         assert_eq!((prs[0].number, prs[0].state.clone()), (5, PRState::Merged));
         assert_eq!(prs[0].author_login, "ann");
         assert_eq!(prs[0].head_sha.as_deref(), Some("123"));
+        let draft = json!({"values": [{"id": 6, "title": "D", "state": "OPEN", "draft": true}]});
+        let prs = parse_list(&ProviderType::Bitbucket, &draft, "open");
+        assert_eq!((prs[0].state.clone(), prs[0].draft), (PRState::Draft, true));
     }
 
     fn user(id: &str, login: &str) -> UserRef {
