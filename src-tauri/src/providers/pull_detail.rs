@@ -922,9 +922,10 @@ pub fn strip_draft_prefix(title: &str) -> String {
     t.to_string()
 }
 
-/// Only the draft flag is sent, so the title and description are not rewritten.
-pub fn bb_ready_req(owner: &str, repo: &str, number: u32) -> Result<Req, String> {
-    Ok(Req::with(Method::Put, bb_pull(owner, repo, number)?, json!({ "draft": false })))
+/// The reference marks no field required, but PUT has been reported to reject a body without
+/// `title`, so the current title is sent back unchanged; the description is left out and kept.
+pub fn bb_ready_req(owner: &str, repo: &str, number: u32, title: &str) -> Result<Req, String> {
+    Ok(Req::with(Method::Put, bb_pull(owner, repo, number)?, json!({ "title": title, "draft": false })))
 }
 
 pub const GH_READY_MUTATION: &str =
@@ -943,7 +944,11 @@ pub async fn mark_ready(api: &Api, owner: &str, repo: &str, number: u32) -> Resu
             let title = strip_draft_prefix(mr["title"].as_str().unwrap_or(""));
             api.send(&Req::with(Method::Put, base, json!({ "title": title }))).await.map(|_| ())
         }
-        ProviderType::Bitbucket => api.send(&bb_ready_req(owner, repo, number)?).await.map(|_| ()),
+        ProviderType::Bitbucket => {
+            let pr = api.send(&Req::get(bb_pull(owner, repo, number)?)).await?;
+            let title = pr["title"].as_str().ok_or("Bitbucket: missing pull request title")?;
+            api.send(&bb_ready_req(owner, repo, number, title)?).await.map(|_| ())
+        }
     }
 }
 
@@ -1157,9 +1162,9 @@ mod tests {
         assert_eq!(strip_draft_prefix("Draft: Add x"), "Add x");
         assert_eq!(strip_draft_prefix("[Draft] Add x"), "Add x");
         assert_eq!(strip_draft_prefix("Add x"), "Add x");
-        let r = bb_ready_req("t", "a", 7).unwrap();
+        let r = bb_ready_req("t", "a", 7, "Add x").unwrap();
         assert_eq!((r.method, r.path.as_str()), (Method::Put, "/repositories/t/a/pullrequests/7"));
-        assert_eq!(r.body.unwrap(), json!({"draft": false}));
+        assert_eq!(r.body.unwrap(), json!({"title": "Add x", "draft": false}));
     }
 
     #[test]
