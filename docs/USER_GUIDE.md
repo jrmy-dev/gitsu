@@ -724,7 +724,7 @@ Token notes: GitHub needs access to the repository (classic tokens: the `repo` s
 - Left: search, **Show** (All, Assigned to me, Created by me, Mentioning me — GitHub only), state (Open, Closed, All), labels (comma separated; not on Bitbucket), **New issue**.
 - Right: the selected issue — state, author, assignees, labels, milestone, description, comments, **Comment** (**Mod+Enter**), **Close issue** / **Reopen**, **Open in browser**.
 - **Create branch…** proposes `<number>-<slug of the title>` (for example `42-fix-crash-on-start`) from the default base branch; pick another base if needed, and tick **Open it in a new worktree** to create the branch in a worktree next to the repository (opened in a tab) instead of checking it out.
-- **New issue**: title, description (Markdown), labels and assignees (Bitbucket: title and description). Bitbucket issues need the repository's issue tracker enabled. Lists show 50 issues and 100 comments.
+- **New issue**: title, description (Markdown), labels and assignees (Bitbucket: title and description). Bitbucket issues need the repository's issue tracker enabled. Lists show 50 issues at a time (**Load more** under the list fetches the next page) and 100 comments.
 
 **Launchpad** — palette **Launchpad…** (or **Launchpad** in the pull request panel) gathers, for every connected account, the open pull requests that need your review, are assigned to you or that you opened, and the open issues assigned to you or opened by you, across all their repositories.
 

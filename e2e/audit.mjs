@@ -576,7 +576,7 @@ async function mockHosting(extra = {}) {
     cmd_pr_files: { diff: git(fx.repo, ['diff', 'v1.1.0', 'v1.2.0']), files: 4, truncated: false },
     cmd_pr_metadata: { users: [{ login: 'maya-chen', name: 'Maya Chen' }, { login: 'leo-martins', name: 'Leo Martins' }], labels: [{ name: 'bug', color: 'd73a4a' }, { name: 'ui', color: '0e8a16' }], milestones: [{ id: '1', title: '1.3' }] },
     cmd_pr_templates: [],
-    cmd_list_issues: ISSUES,
+    cmd_list_issues: { issues: ISSUES, has_more: false, page: 1 },
     cmd_issue_detail: { issue: ISSUES[0], comments: [{ id: 'i1', author: 'maya-chen', body: 'On it — fuzzy matching is in #42.', created_at: hours(5) }], warnings: [] },
     cmd_launchpad: { items: LAUNCH, warnings: [] },
     cmd_remotes_by_path: [],
@@ -2417,7 +2417,7 @@ scene('integrations', 'issues-no-match', async () => {
   await page.getByLabel('Search issues').fill('zzz-nothing');
   await settle(500);
 }, { close: leaveHosting });
-scene('integrations', 'issues-empty', async () => { await mockHosting({ cmd_list_issues: [] }); await palette('Issues…'); await settle(1200); }, { close: leaveHosting });
+scene('integrations', 'issues-empty', async () => { await mockHosting({ cmd_list_issues: { issues: [], has_more: false, page: 1 } }); await palette('Issues…'); await settle(1200); }, { close: leaveHosting });
 scene('integrations', 'issues-error', async () => {
   await mockHosting({ cmd_list_issues: { __error: 'GitHub API rate limit exceeded (resets in 12 minutes)' } });
   await palette('Issues…');

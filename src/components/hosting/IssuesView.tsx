@@ -13,8 +13,8 @@ import { errorMessage, toastError } from '../../utils/errorHandler';
 import { openExternal } from '../../utils/external';
 import { suggestWorktreePath } from '../../utils/repoTools';
 import {
-  PROVIDER_LABEL, defaultBaseBranch, issueScopeSupported, parseLabels, repoTarget,
-  type Issue, type IssueDetail, type IssueScope, type RepoMetadata, type UserRef,
+  PROVIDER_LABEL, appendIssues, defaultBaseBranch, issueScopeSupported, parseLabels, repoTarget,
+  type Issue, type IssueDetail, type IssuePage, type IssueScope, type RepoMetadata, type UserRef,
 } from '../../utils/hosting';
 import type { IssuesViewProps } from '../../hosting/issues';
 import { exactDate, formatDate } from '../../utils/dateFormat';
@@ -163,16 +163,46 @@ export function IssuesView(props: IssuesViewProps) {
   const [branching, setBranching] = createSignal(false);
   const [me] = createResource(() => props.remote, (r) => currentLogin(r));
 
-  const [list, { refetch: refetchList }] = createResource(
-    () => ({ target: target(), filter: { filter: scope(), state: state(), labels: parseLabels(labels()), search: debounced(), me: me() ?? null } }),
-    async (args): Promise<{ issues: Issue[]; error: string | null }> => {
-      try {
-        return { issues: await invoke<Issue[]>('cmd_list_issues', args), error: null };
-      } catch (e) {
-        return { issues: [], error: errorMessage(e, 'Could not load issues') };
+  const listArgs = () => ({ target: target(), filter: { filter: scope(), state: state(), labels: parseLabels(labels()), search: debounced(), me: me() ?? null } });
+  const [issues, setIssues] = createSignal<Issue[]>([]);
+  const [listError, setListError] = createSignal<string | null>(null);
+  const [listLoaded, setListLoaded] = createSignal(false);
+  const [listLoading, setListLoading] = createSignal(false);
+  const [page, setPage] = createSignal(1);
+  const [more, setMore] = createSignal(false);
+  // Any newer request (filter change, reload, next page) makes older answers stale.
+  let listRequest = 0;
+
+  async function loadPage(n: number) {
+    const id = ++listRequest;
+    setListLoading(true);
+    try {
+      const res = await invoke<IssuePage>('cmd_list_issues', { ...listArgs(), page: n });
+      if (id !== listRequest) return;
+      setIssues(prev => (n === 1 ? res.issues : appendIssues(prev, res.issues)));
+      // The service may have skipped pages holding only pull requests.
+      setPage(res.page);
+      setMore(res.has_more);
+      setListError(null);
+    } catch (e) {
+      if (id !== listRequest) return;
+      if (n === 1) {
+        setIssues([]);
+        setMore(false);
+        setListError(errorMessage(e, 'Could not load issues'));
+      } else {
+        // The issues already shown stay usable.
+        toastError(e, 'Could not load more issues');
       }
-    },
-  );
+    } finally {
+      if (id === listRequest) {
+        setListLoading(false);
+        setListLoaded(true);
+      }
+    }
+  }
+  const refetchList = () => void loadPage(1);
+  createEffect(on(listArgs, refetchList));
 
   const [detail, { refetch: refetchDetail }] = createResource(
     () => (selected() !== null && !creating() ? { target: target(), number: selected()! } : undefined),
@@ -193,7 +223,9 @@ export function IssuesView(props: IssuesViewProps) {
       await invoke('cmd_issue_set_state', { target: target(), number: i.number, open });
       showToast(open ? `Reopened #${i.number}` : `Closed #${i.number}`, 'success');
       refetchDetail();
-      refetchList();
+      // Reloading would drop the pages added with Load more: update the row where it is.
+      if (page() > 1) setIssues(list => list.map(x => (x.number === i.number ? { ...x, state: open ? 'open' : 'closed' } : x)));
+      else refetchList();
     } catch (e) {
       toastError(e, open ? 'Could not reopen' : 'Could not close');
     }
@@ -240,14 +272,15 @@ export function IssuesView(props: IssuesViewProps) {
             </Show>
           </div>
           <button class="btn-primary hx-new-issue-btn" onClick={() => { setCreating(true); setBranching(false); }}>New issue</button>
-          <Show when={!list.loading || list()} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}>
-            <Show when={!list()?.error} fallback={<ErrorNotice message={list()?.error ?? ''} onRetry={() => refetchList()} onReconnect={() => openModal('settings', 'accounts')} />}>
-              <For each={list()?.issues ?? []} fallback={
+          <Show when={listLoaded()} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}>
+            <Show when={!listError()} fallback={<ErrorNotice message={listError() ?? ''} onRetry={() => refetchList()} onReconnect={() => openModal('settings', 'accounts')} />}>
+              {/* A GitHub page can hold only pull requests: issues may still follow. */}
+              <For each={issues()} fallback={<Show when={!more()}>
                 <StateNotice
                   title={state() === 'open' && scope() === 'all' && !debounced().trim() && !labels().trim() ? 'No open issues' : 'No issues match'}
                   text={state() === 'open' && scope() === 'all' && !debounced().trim() && !labels().trim() ? 'Create one to start tracking work.' : 'Try other filters or a different search.'}
                 />
-              }>
+              </Show>}>
                 {(i) => (
                   <button class="hx-issue-row" classList={{ active: selected() === i.number && !creating() }} onClick={() => { setSelected(i.number); setCreating(false); setBranching(false); }}>
                     <span class={`hx-issue-dot ${i.state}`} role="img" title={i.state === 'open' ? 'Open' : 'Closed'} aria-label={i.state === 'open' ? 'Open' : 'Closed'} />
@@ -257,6 +290,11 @@ export function IssuesView(props: IssuesViewProps) {
                   </button>
                 )}
               </For>
+              <Show when={more()}>
+                <button class="btn-secondary hx-more" disabled={listLoading()} onClick={() => void loadPage(page() + 1)}>
+                  {listLoading() ? 'Loading…' : 'Load more'}
+                </button>
+              </Show>
             </Show>
           </Show>
         </div>
