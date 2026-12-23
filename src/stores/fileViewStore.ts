@@ -12,6 +12,9 @@ export type FileViewTab = 'history' | 'blame' | 'file';
 /** Working tree revision name understood by the backend file commands. */
 export const WORKTREE = 'WORKTREE';
 
+/** Encoding picked per file (`repoId:path`) for this session, shared by the file and blame tabs. */
+export const chosenEncoding = new Map<string, string>();
+
 export interface FileViewState {
   repoId: string;
   path: string;

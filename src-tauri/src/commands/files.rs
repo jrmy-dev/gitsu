@@ -26,16 +26,18 @@ pub async fn cmd_file_history(
     .await
 }
 
-/// Blame of a whole file in the working tree (`rev` None / "WORKTREE") or at a commit.
+/// Blame of a whole file in the working tree (`rev` None / "WORKTREE") or at a commit,
+/// decoded with `encoding` like the file view.
 #[tauri::command]
 pub async fn cmd_get_file_blame(
     state: tauri::State<'_, AppState>,
     repo_id: String,
     path: String,
     rev: Option<String>,
+    encoding: Option<String>,
 ) -> Result<FileBlame, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    blocking(move || crate::git::blame::file_blame(&repo_path, &path, rev.as_deref())).await
+    blocking(move || crate::git::blame::file_blame(&repo_path, &path, rev.as_deref(), encoding.as_deref())).await
 }
 
 /// Text of `path` at `rev` ("WORKTREE", "INDEX" or a commit), decoded with `encoding`.

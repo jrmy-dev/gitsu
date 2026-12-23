@@ -5,7 +5,7 @@ import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { repoVersion } from '../../stores/repoStore';
 import { diffWrap } from '../../stores/diffPrefs';
-import { revealCommit, WORKTREE } from '../../stores/fileViewStore';
+import { chosenEncoding, revealCommit, WORKTREE } from '../../stores/fileViewStore';
 import { errorMessage } from '../../utils/errorHandler';
 import type { FileBlameDTO, FileBlameLine } from '../../types';
 import { CodeText, createTextHighlighter } from './shared';
@@ -53,7 +53,9 @@ export function BlameView(props: { repoId: string; path: string; rev: string }):
     const { repoId, path, rev } = props;
     const id = ++req;
     setError(null);
-    invoke<FileBlameDTO>('cmd_get_file_blame', { repoId, path, rev: rev === WORKTREE ? null : rev }).then(
+    // Same encoding as the file tab, so both show the same text.
+    const encoding = chosenEncoding.get(`${repoId}:${path}`) ?? null;
+    invoke<FileBlameDTO>('cmd_get_file_blame', { repoId, path, rev: rev === WORKTREE ? null : rev, encoding }).then(
       d => { if (id === req) setData(d); },
       e => { if (id === req) { setData(null); setError(errorMessage(e, 'Could not blame this file')); } },
     );
