@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.2.0](https://github.com/jrmy-dev/gitsu/compare/v1.1.1...v1.2.0) (2026-12-23)
+
+### Features
+
+* rescan coding agents and read the Windows registry PATH ([#23](https://github.com/jrmy-dev/gitsu/issues/23)) ([a9e95e3](https://github.com/jrmy-dev/gitsu/commit/a9e95e384ff737d8c64eb549df489d41833356c7)), closes [#1](https://github.com/jrmy-dev/gitsu/issues/1) [#2](https://github.com/jrmy-dev/gitsu/issues/2)
+
 ## [1.1.1](https://github.com/jrmy-dev/gitsu/compare/v1.1.0...v1.1.1) (2026-12-22)
 
 ### Bug Fixes
