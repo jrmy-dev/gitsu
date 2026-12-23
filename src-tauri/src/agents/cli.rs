@@ -84,7 +84,9 @@ pub fn detect_in(dirs: &[PathBuf], extensions: &[String]) -> Vec<AgentCli> {
 pub fn detect() -> Vec<AgentCli> {
     let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
     #[cfg(windows)]
-    let dirs = merge_path_dirs(dirs, &registry::path_values(), |name| std::env::var(name).ok());
+    let dirs = merge_path_dirs(dirs, &registry::path_values(), |name| {
+        stored_or_process_var(name, 2, &registry::variable, &|n| std::env::var(n).ok())
+    });
     let pathext = std::env::var("PATHEXT").ok();
     detect_in(&dirs, &executable_extensions(pathext.as_deref(), cfg!(windows)))
 }
@@ -120,6 +122,25 @@ fn expand_env_refs(value: &str, lookup: impl Fn(&str) -> Option<String>) -> Stri
     out
 }
 
+/// The value of `name` for expanding a stored PATH: the stored (registry) one first, its own
+/// references expanded, since a variable an installer created or changed after Gitsu started
+/// (NVM_HOME, PNPM_HOME...) is only there; then Gitsu's environment, which also holds the ones
+/// Windows sets per session (USERPROFILE, LOCALAPPDATA...).
+#[cfg(any(windows, test))]
+fn stored_or_process_var(
+    name: &str,
+    depth: u8,
+    stored: &dyn Fn(&str) -> Option<String>,
+    process: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    match stored(name) {
+        // Bounded so that variables referring to each other cannot loop.
+        Some(v) if depth > 0 => Some(expand_env_refs(&v, |n| stored_or_process_var(n, depth - 1, stored, process))),
+        Some(v) => Some(v),
+        None => process(name),
+    }
+}
+
 /// The process PATH followed by the folders of `extra` (`;`-separated PATH values, `%VAR%`
 /// expanded) that it lacks. Windows compares folders without case or trailing separator.
 #[cfg(any(windows, test))]
@@ -145,16 +166,21 @@ mod registry {
         RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_NOEXPAND, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
     };
 
+    const MACHINE: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    const USER: &str = "Environment";
+
     /// The machine then the user `Path` as stored now (the order Windows joins them in), skipping
     /// the ones that cannot be read.
     pub fn path_values() -> Vec<String> {
-        [
-            (HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
-            (HKEY_CURRENT_USER, "Environment"),
-        ]
-        .into_iter()
-        .filter_map(|(root, key)| read_string(root, key, "Path"))
-        .collect()
+        [(HKEY_LOCAL_MACHINE, MACHINE), (HKEY_CURRENT_USER, USER)]
+            .into_iter()
+            .filter_map(|(root, key)| read_string(root, key, "Path"))
+            .collect()
+    }
+
+    /// A variable as stored now, unexpanded; the user's value wins over the machine's, like Windows.
+    pub fn variable(name: &str) -> Option<String> {
+        read_string(HKEY_CURRENT_USER, USER, name).or_else(|| read_string(HKEY_LOCAL_MACHINE, MACHINE, name))
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -238,6 +264,28 @@ mod tests {
         assert_eq!(expand_env_refs(r"%USERPROFILE%\bin;%SystemRoot%\System32", lookup), r"C:\Users\me\bin;C:\Windows\System32");
         assert_eq!(expand_env_refs(r"%UNSET%\bin;100%", lookup), r"%UNSET%\bin;100%");
         assert_eq!(expand_env_refs(r"%UNSET%%USERPROFILE%;%%", lookup), r"%UNSET%C:\Users\me;%%");
+    }
+
+    #[test]
+    fn stored_variables_win_over_the_process_environment_and_are_expanded() {
+        let stored = |name: &str| match name {
+            "NVM_HOME" => Some(r"%APPDATA%\nvm".to_string()),
+            "PNPM_HOME" => Some(r"%NVM_HOME%\pnpm".to_string()),
+            "LOOP_A" => Some("%LOOP_B%".to_string()),
+            "LOOP_B" => Some("%LOOP_A%".to_string()),
+            _ => None,
+        };
+        let process = |name: &str| match name {
+            "APPDATA" => Some(r"C:\Users\me\AppData\Roaming".to_string()),
+            "NVM_HOME" => Some(r"C:\old\nvm".to_string()),
+            _ => None,
+        };
+        let var = |name: &str| stored_or_process_var(name, 2, &stored, &process);
+        assert_eq!(var("NVM_HOME").as_deref(), Some(r"C:\Users\me\AppData\Roaming\nvm"));
+        assert_eq!(var("PNPM_HOME").as_deref(), Some(r"C:\Users\me\AppData\Roaming\nvm\pnpm"));
+        assert_eq!(var("APPDATA").as_deref(), Some(r"C:\Users\me\AppData\Roaming"));
+        assert_eq!(var("UNSET"), None);
+        assert!(var("LOOP_A").is_some());
     }
 
     #[test]

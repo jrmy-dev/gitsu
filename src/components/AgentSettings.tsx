@@ -1,6 +1,6 @@
 // Settings › Agents: the coding agent preselected for new agent sessions, a custom agent
 // command, and the Claude Code hooks that report live status to Gitsu.
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createResource, createSignal, For, Index, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { appSettings, updateAppSettings } from '../stores/appStore';
@@ -54,7 +54,11 @@ export function AgentSettings(): JSX.Element {
       <div style="display:flex; gap:8px; align-items:center">
         <select id="settings-agent" class="form-input" style="width:280px" value={s().agent_default}
           onChange={e => void updateAppSettings({ agent_default: e.currentTarget.value })}>
-          <For each={agents() ?? []}>{(a) => <option value={a.id}>{a.name}{a.path ? '' : ' (not found)'}</option>}</For>
+          {/* The list arrives after `value` was applied, hence `selected`; Index keeps the option elements
+              on rescan, so the selected one is not replaced. */}
+          <Index each={agents() ?? []}>
+            {(a) => <option value={a().id} selected={a().id === s().agent_default}>{a().name}{a().path ? '' : ' (not found)'}</option>}
+          </Index>
           <option value={CUSTOM_AGENT}>Custom command</option>
         </select>
         <button class="btn-secondary" disabled={agentsScanning()} onClick={rescanAgents}>{agentsScanning() ? 'Scanning…' : 'Rescan'}</button>

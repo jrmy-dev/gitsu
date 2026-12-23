@@ -1,7 +1,7 @@
 // Agents panel: the repository's worktrees as cards (branch, changes, ahead/behind, last
 // commit, pull request, agent status) and "New agent session" (worktree + setup
 // commands + coding agent in a terminal session).
-import { createEffect, createResource, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, For, Index, onCleanup, onMount, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import '../styles/terminal.css';
 import { appSettings, openModal } from '../stores/appStore';
@@ -202,10 +202,12 @@ export function NewAgentSessionForm(props: { repoId: string; onDone: () => void;
     <form class="agent-new modal-form" onSubmit={start}>
       <label class="form-label" for="agent-pick">Agent</label>
       <div class="agent-row" style="align-items:center">
+        {/* Index keeps the option elements when a rescan returns new objects: replacing the selected one
+            would select another option, and the select's `value` binding does not run again. */}
         <select id="agent-pick" class="form-input" value={agentId()} onChange={e => setAgentId(e.currentTarget.value)}>
-          <For each={agents() ?? []}>
-            {(a) => <option value={a.id}>{a.name}{a.path ? '' : ' (not found on PATH)'}</option>}
-          </For>
+          <Index each={agents() ?? []}>
+            {(a) => <option value={a().id} selected={a().id === agentId()}>{a().name}{a().path ? '' : ' (not found on PATH)'}</option>}
+          </Index>
           <option value={CUSTOM_AGENT}>Custom command…</option>
         </select>
         <button type="button" class="btn-secondary" style="flex:none" disabled={agentsScanning()} onClick={rescanAgents}>
