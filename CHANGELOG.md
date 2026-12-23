@@ -4,6 +4,7 @@
 
 ### Features
 
+* decode blame with the encoding chosen in the file view ([#24](https://github.com/jrmy-dev/gitsu/issues/24)) ([d1af3dc](https://github.com/jrmy-dev/gitsu/commit/d1af3dc026259873b3bee4d6779b46387b8438b6)), closes [#3](https://github.com/jrmy-dev/gitsu/issues/3)
 * load more issues beyond the first page ([#26](https://github.com/jrmy-dev/gitsu/issues/26)) ([e4311be](https://github.com/jrmy-dev/gitsu/commit/e4311be9c8b3a33289568c4c76eda1cf9a1c6f45)), closes [#5](https://github.com/jrmy-dev/gitsu/issues/5)
 * mark Bitbucket draft pull requests ready for review ([#25](https://github.com/jrmy-dev/gitsu/issues/25)) ([31d044a](https://github.com/jrmy-dev/gitsu/commit/31d044a2b78addf41eecc6784e9f68f14f580418)), closes [#4](https://github.com/jrmy-dev/gitsu/issues/4)
 
