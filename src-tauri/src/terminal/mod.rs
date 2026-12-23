@@ -110,13 +110,17 @@ pub fn resolve_cwd(repo_path: &str, requested: Option<&str>, worktrees: &[String
 
 /// The shell process of a session. `NoDefaultCurrentDirectoryInExePath` stops cmd.exe (and
 /// programs it starts) from running a `claude.cmd` / `pnpm.cmd` found in the working folder
-/// before PATH: the folder is a checkout whose files the user may not have written.
+/// before PATH: the folder is a checkout whose files the user may not have written. On Windows
+/// every terminal, not only agent sessions, gets the folders agents are detected in
+/// (`terminal_path`): setup commands and the user's own commands find what detection finds.
 fn shell_command(shell: &str, cwd: &str, id: &str) -> CommandBuilder {
     let mut cmd = CommandBuilder::new(shell);
     cmd.cwd(cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("GITSU_TERMINAL", id);
     cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
+    #[cfg(windows)]
+    cmd.env("PATH", crate::agents::cli::terminal_path());
     cmd
 }
 
@@ -358,6 +362,21 @@ mod tests {
         let cmd = super::shell_command("cmd.exe", ".", "1b4e28ba-2fa1-11d2-883f-0016d3cca427");
         assert_eq!(cmd.get_env("NoDefaultCurrentDirectoryInExePath").and_then(|v| v.to_str()), Some("1"));
         assert_eq!(cmd.get_env("GITSU_TERMINAL").and_then(|v| v.to_str()), Some("1b4e28ba-2fa1-11d2-883f-0016d3cca427"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn terminals_get_the_path_agents_are_detected_with() {
+        let cmd = super::shell_command("cmd.exe", ".", "1b4e28ba-2fa1-11d2-883f-0016d3cca427");
+        // The builder's base environment spells it `Path`: the override must replace that entry.
+        let path = cmd.get_env("Path").expect("PATH is set");
+        assert_eq!(path, crate::agents::cli::terminal_path());
+        let key = |d: &std::path::Path| d.to_string_lossy().trim_end_matches('\\').to_lowercase();
+        let terminal: Vec<String> = std::env::split_paths(path).map(|d| key(&d)).collect();
+        assert!(std::env::split_paths(path).all(|d| d.is_absolute()), "{path:?}");
+        for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap()).filter(|d| d.is_absolute()) {
+            assert!(terminal.contains(&key(&dir)), "Gitsu's PATH folder {dir:?} is kept");
+        }
     }
 
     #[cfg(windows)]
