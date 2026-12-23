@@ -8,8 +8,8 @@ import { appSettings, openModal } from '../stores/appStore';
 import { getActiveRepo, notifyRepoChanged, openRepo, repoVersion } from '../stores/repoStore';
 import { createSession, terminalSessions, type TermSessionInfo } from '../stores/terminalStore';
 import {
-  agentStatuses, CUSTOM_AGENT, preferredAgent, revealSession, setAgentsPanelOpen, startAgentStatusFeed,
-  startAgentSession, type AgentCli,
+  agentStatuses, agentsScanning, CUSTOM_AGENT, detectedAgents as agents, preferredAgent, rescanAgents, revealSession,
+  setAgentsPanelOpen, startAgentStatusFeed, startAgentSession,
 } from '../stores/agentStore';
 import { cardStatus, cardStatusLabel, cardStatusTone } from '../utils/agentStatus';
 import { middleTruncatePath, pathKey } from '../utils/shellUtils';
@@ -151,7 +151,7 @@ export function AgentsPanel(props: { repoId: string | null }) {
 }
 
 export function NewAgentSessionForm(props: { repoId: string; onDone: () => void; onCancel?: () => void; initialBranch?: string }) {
-  const [agents] = createResource(() => invoke<AgentCli[]>('cmd_detect_agents').catch(() => [] as AgentCli[]));
+  rescanAgents();
   const [branches] = createResource(() => props.repoId, (id) =>
     invoke<{ name: string; is_local: boolean; is_head: boolean }[]>('cmd_list_branches', { repoId: id }).catch(() => []));
   const [savedSetup] = createResource(() => props.repoId, (id) => invoke<string[]>('cmd_get_agent_setup', { repoId: id }).catch(() => []));
@@ -201,12 +201,17 @@ export function NewAgentSessionForm(props: { repoId: string; onDone: () => void;
   return (
     <form class="agent-new modal-form" onSubmit={start}>
       <label class="form-label" for="agent-pick">Agent</label>
-      <select id="agent-pick" class="form-input" value={agentId()} onChange={e => setAgentId(e.currentTarget.value)}>
-        <For each={agents() ?? []}>
-          {(a) => <option value={a.id}>{a.name}{a.path ? '' : ' (not found on PATH)'}</option>}
-        </For>
-        <option value={CUSTOM_AGENT}>Custom command…</option>
-      </select>
+      <div class="agent-row" style="align-items:center">
+        <select id="agent-pick" class="form-input" value={agentId()} onChange={e => setAgentId(e.currentTarget.value)}>
+          <For each={agents() ?? []}>
+            {(a) => <option value={a.id}>{a.name}{a.path ? '' : ' (not found on PATH)'}</option>}
+          </For>
+          <option value={CUSTOM_AGENT}>Custom command…</option>
+        </select>
+        <button type="button" class="btn-secondary" style="flex:none" disabled={agentsScanning()} onClick={rescanAgents}>
+          {agentsScanning() ? 'Scanning…' : 'Rescan'}
+        </button>
+      </div>
       <Show when={agentId() === CUSTOM_AGENT}>
         <div class="agent-row">
           <input class="form-input mono" placeholder="Command, e.g. aider" aria-label="Custom command" value={customCommand()} onInput={e => setCustomCommand(e.currentTarget.value)} />

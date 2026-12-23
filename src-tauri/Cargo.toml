@@ -55,7 +55,8 @@ trash = "5"
 [target.'cfg(windows)'.dependencies]
 # Job Objects: kill a git subprocess together with everything it started.
 # Owner-only ACL on generated private keys (OpenSSH refuses keys others can read).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# Current user / machine PATH from the registry for agent detection.
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_JobObjects", "Win32_System_Registry", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

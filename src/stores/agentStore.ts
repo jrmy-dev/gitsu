@@ -1,6 +1,6 @@
 // Agents panel state, live agent statuses (from the backend's `agent-status` events) and
 // starting agent sessions in new worktrees.
-import { createRoot, createEffect, createSignal } from 'solid-js';
+import { createRoot, createEffect, createResource, createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { appSettings, setTerminalOpen } from './appStore';
@@ -22,6 +22,21 @@ function dispatch(ev: StatusEvent): void {
 export interface AgentCli { id: string; name: string; program: string; path: string | null }
 
 export const CUSTOM_AGENT = 'custom';
+
+// One list for Settings › Agents and the new session form, so a rescan from either updates both.
+// 0 = never requested: nothing is scanned until a view needs the list.
+const [scanRequest, setScanRequest] = createSignal(0);
+const [detected] = createRoot(() => createResource(scanRequest, () =>
+  invoke<AgentCli[]>('cmd_detect_agents').catch(() => [] as AgentCli[])));
+
+/** Coding agent CLIs found by the last scan (undefined before the first one ends). */
+export const detectedAgents = (): AgentCli[] | undefined => detected();
+export const agentsScanning = (): boolean => detected.loading;
+
+/** Scans PATH again for agents: views call it when they open, so agents installed meanwhile show up. */
+export function rescanAgents(): void {
+  setScanRequest(n => n + 1);
+}
 
 let listening = false;
 
