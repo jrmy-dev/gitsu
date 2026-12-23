@@ -292,6 +292,17 @@ export interface Issue {
 
 export interface IssueDetail { issue: Issue; comments: PrComment[]; warnings: string[] }
 
+/** One page of `cmd_list_issues`; `has_more` follows the service's pages, not the issues kept.
+ *  `page`: the last service page read. */
+export interface IssuePage { issues: Issue[]; has_more: boolean; page: number }
+
+/** The list is sorted by update time: an issue updated between two loads shifts the pages, so
+ *  the next page can repeat issues already shown. */
+export function appendIssues(shown: Issue[], page: Issue[]): Issue[] {
+  const seen = new Set(shown.map(i => i.number));
+  return [...shown, ...page.filter(i => !seen.has(i.number))];
+}
+
 export type IssueScope = 'all' | 'assigned' | 'created' | 'mentioned';
 
 /** Filters a service cannot answer (GitLab and Bitbucket have no "mentioned" list). */

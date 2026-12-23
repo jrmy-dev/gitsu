@@ -3,7 +3,7 @@ import type { PR } from '../types';
 import { accountArgs, parseRemoteUrl, setCustomHosts } from '../utils/shellUtils';
 import { checkServerUrl } from '../components/SelfHostedServers';
 import {
-  applyTemplate, isBranchPushed, prBranchChoices, mergeBlockReason, mergeBlockerNotice, prActionPhrase, branchOfRefGroup, canDeleteBranch, createLimiter, launchKey, launchpadView, pruneSnoozed, repoKey, type AccountItem, defaultBaseBranch, filterPrs, issueScopeSupported, parseLabels, pillReload, type PrScope, localBranchForPr, prCheckoutSource, prNoun, prRef, repoTarget, statusClass, templateLabel, toggleIn,
+  appendIssues, applyTemplate, type Issue, isBranchPushed, prBranchChoices, mergeBlockReason, mergeBlockerNotice, prActionPhrase, branchOfRefGroup, canDeleteBranch, createLimiter, launchKey, launchpadView, pruneSnoozed, repoKey, type AccountItem, defaultBaseBranch, filterPrs, issueScopeSupported, parseLabels, pillReload, type PrScope, localBranchForPr, prCheckoutSource, prNoun, prRef, repoTarget, statusClass, templateLabel, toggleIn,
 } from '../utils/hosting';
 
 describe('self-hosted remotes', () => {
@@ -141,6 +141,13 @@ describe('issue helpers', () => {
   it('parses comma separated labels', () => {
     expect(parseLabels(' bug, ui ,,docs, bug')).toEqual(['bug', 'ui', 'docs']);
     expect(parseLabels('')).toEqual([]);
+  });
+  it('appends the next page without repeating issues already shown', () => {
+    const issue = (number: number): Issue => ({ number, title: `#${number}`, body: null, state: 'open', author: 'ann', assignees: [], labels: [], milestone: null, comments: 0, url: '', created_at: 0, updated_at: 0, repo: null });
+    const shown = [issue(9), issue(8), issue(7)];
+    // #7 slid onto the next page after an issue was updated in between.
+    expect(appendIssues(shown, [issue(7), issue(6), issue(5)]).map(i => i.number)).toEqual([9, 8, 7, 6, 5]);
+    expect(appendIssues(shown, [])).toEqual(shown);
   });
 });
 

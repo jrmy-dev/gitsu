@@ -203,11 +203,12 @@ pub async fn cmd_trigger_pipeline(target: RepoTarget, git_ref: String, workflow:
 
 // ── Issues ────────────────────────────────────────────────────────────────────
 
-use crate::providers::issues::{self, Issue, IssueDetail, IssueFilter, NewIssue};
+use crate::providers::issues::{self, Issue, IssueDetail, IssueFilter, IssuePage, NewIssue};
 
+/// `page` counts from 1 (the default).
 #[tauri::command]
-pub async fn cmd_list_issues(target: RepoTarget, filter: IssueFilter) -> Result<Vec<Issue>, String> {
-    issues::list(&target.api()?, &target.owner, &target.name, &filter).await
+pub async fn cmd_list_issues(target: RepoTarget, filter: IssueFilter, page: Option<u32>) -> Result<IssuePage, String> {
+    issues::list(&target.api()?, &target.owner, &target.name, &filter, page.unwrap_or(1)).await
 }
 
 #[tauri::command]

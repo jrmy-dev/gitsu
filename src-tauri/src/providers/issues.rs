@@ -1,7 +1,7 @@
 //! Issues of GitHub, GitLab and Bitbucket Cloud: list with filters, view with comments,
 //! comment, create, close / reopen.
 
-use super::api::{query, Api, Method, Req};
+use super::api::{has_next, page_path, query, Api, Method, Req, Response};
 use super::pull_detail::PrComment;
 use super::types::*;
 use super::{bitbucket, github, gitlab, ProviderType};
@@ -130,7 +130,13 @@ fn quoted(s: &str) -> String {
     format!("\"{}\"", s.replace(['"', '\\'], ""))
 }
 
-pub fn list_req(provider: &ProviderType, owner: &str, repo: &str, f: &IssueFilter) -> Result<Req, String> {
+/// Page `page` (from 1) of the list: every service numbers its pages.
+pub fn list_req(provider: &ProviderType, owner: &str, repo: &str, f: &IssueFilter, page: u32) -> Result<Req, String> {
+    let req = first_page_req(provider, owner, repo, f)?;
+    Ok(Req::get(page_path(&req.path, page)))
+}
+
+fn first_page_req(provider: &ProviderType, owner: &str, repo: &str, f: &IssueFilter) -> Result<Req, String> {
     let state = if f.state.is_empty() { "open" } else { f.state.as_str() };
     Ok(match provider {
         ProviderType::GitHub => {
@@ -153,7 +159,7 @@ pub fn list_req(provider: &ProviderType, owner: &str, repo: &str, f: &IssueFilte
                 return Ok(Req::get(format!("/search/issues?{}", query(&[("q", &q), ("per_page", "50"), ("sort", "updated")]))));
             }
             let labels = f.labels.join(",");
-            // The list mixes in pull requests, left out afterwards: read more to keep 50 issues.
+            // The list mixes in pull requests, left out afterwards: larger pages keep about 50 issues.
             let mut pairs: Vec<(&str, &str)> = vec![("state", state), ("per_page", "100"), ("sort", "updated")];
             if !labels.is_empty() {
                 pairs.push(("labels", &labels));
@@ -238,22 +244,43 @@ pub fn parse_list(provider: &ProviderType, body: &Value) -> Vec<Issue> {
         .collect()
 }
 
-pub async fn list(api: &Api, owner: &str, repo: &str, f: &IssueFilter) -> Result<Vec<Issue>, String> {
-    let p = api.account.provider.clone();
-    let body = api.send(&list_req(&p, owner, repo, f)?).await.map_err(|e| {
-        if p == ProviderType::Bitbucket && e.contains("404") {
-            "This Bitbucket repository has no issue tracker".to_string()
-        } else {
-            e
-        }
-    })?;
-    let mut issues = parse_list(&p, &body);
-    issues.truncate(LIST_LIMIT);
-    Ok(issues)
+/// One page of issues. `has_more` comes from the service's pagination, not from the issues
+/// kept: a GitHub page can hold only pull requests and still be followed by issues.
+/// `page`: the last service page read, the next one to ask for being `page + 1`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IssuePage {
+    pub issues: Vec<Issue>,
+    pub has_more: bool,
+    pub page: u32,
 }
 
-/// Issues listed at most (the counts come from `open_counts`).
-pub const LIST_LIMIT: usize = 50;
+pub fn parse_page(provider: &ProviderType, resp: &Response, page: u32) -> IssuePage {
+    IssuePage { issues: parse_list(provider, &resp.body), has_more: has_next(provider, resp.link.as_deref(), resp.next_page.as_deref(), &resp.body), page }
+}
+
+/// Service pages read at most for one call while they hold only pull requests.
+const EMPTY_PAGES: u32 = 5;
+
+pub async fn list(api: &Api, owner: &str, repo: &str, f: &IssueFilter, page: u32) -> Result<IssuePage, String> {
+    let p = api.account.provider.clone();
+    let first = page.max(1);
+    let mut n = first;
+    loop {
+        let resp = api.send_full(&list_req(&p, owner, repo, f, n)?).await.map_err(|e| {
+            // Past the first page a 404 means the page no longer exists (issues closed meanwhile).
+            if p == ProviderType::Bitbucket && n == 1 && e.contains("404") {
+                "This Bitbucket repository has no issue tracker".to_string()
+            } else {
+                e
+            }
+        })?;
+        let result = parse_page(&p, &resp, n);
+        if !result.issues.is_empty() || !result.has_more || n + 1 - first >= EMPTY_PAGES {
+            return Ok(result);
+        }
+        n += 1;
+    }
+}
 
 /// Open pull requests and issues of a repository, as the service counts them.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -428,25 +455,84 @@ mod tests {
     #[test]
     fn github_list_and_search_requests() {
         let gh = ProviderType::GitHub;
-        let r = list_req(&gh, "o", "r", &IssueFilter { labels: vec!["bug".into(), "ui".into()], ..f("assigned", "closed", "") }).unwrap();
+        let r = list_req(&gh, "o", "r", &IssueFilter { labels: vec!["bug".into(), "ui".into()], ..f("assigned", "closed", "") }, 1).unwrap();
         assert_eq!(r.path, "/repos/o/r/issues?state=closed&per_page=100&sort=updated&labels=bug%2Cui&assignee=ann");
-        let r = list_req(&gh, "o", "r", &f("mentioned", "open", "")).unwrap();
+        let r = list_req(&gh, "o", "r", &f("mentioned", "open", ""), 1).unwrap();
         assert!(r.path.ends_with("&mentioned=ann"), "{}", r.path);
-        let r = list_req(&gh, "o", "r", &IssueFilter { labels: vec!["good first".into()], ..f("created", "open", "crash") }).unwrap();
+        let r = list_req(&gh, "o", "r", &IssueFilter { labels: vec!["good first".into()], ..f("created", "open", "crash") }, 1).unwrap();
         assert_eq!(r.path, "/search/issues?q=repo%3Ao%2Fr+is%3Aissue+crash+is%3Aopen+label%3A%22good+first%22+author%3Aann&per_page=50&sort=updated");
         let no_me = IssueFilter { me: None, ..f("assigned", "open", "") };
-        assert!(list_req(&gh, "o", "r", &no_me).is_err());
+        assert!(list_req(&gh, "o", "r", &no_me, 1).is_err());
     }
 
     #[test]
     fn gitlab_and_bitbucket_list_requests() {
-        let r = list_req(&ProviderType::GitLab, "g", "a", &f("created", "all", "login")).unwrap();
+        let r = list_req(&ProviderType::GitLab, "g", "a", &f("created", "all", "login"), 1).unwrap();
         assert_eq!(r.path, "/projects/g%2Fa/issues?state=all&scope=created_by_me&per_page=50&order_by=updated_at&search=login");
-        assert!(list_req(&ProviderType::GitLab, "g", "a", &f("mentioned", "open", "")).is_err());
-        let r = list_req(&ProviderType::Bitbucket, "t", "a", &f("assigned", "open", "x\"y")).unwrap();
+        assert!(list_req(&ProviderType::GitLab, "g", "a", &f("mentioned", "open", ""), 1).is_err());
+        let r = list_req(&ProviderType::Bitbucket, "t", "a", &f("assigned", "open", "x\"y"), 1).unwrap();
         assert!(r.path.starts_with("/repositories/t/a/issues?pagelen=50&sort=-updated_on&q="), "{}", r.path);
         assert!(r.path.contains("assignee.nickname+%3D+%22ann%22"), "{}", r.path);
         assert!(r.path.contains("title+%7E+%22xy%22"), "{}", r.path);
+    }
+
+    #[test]
+    fn second_page_requests() {
+        let gh = ProviderType::GitHub;
+        assert_eq!(list_req(&gh, "o", "r", &f("all", "open", ""), 2).unwrap().path, "/repos/o/r/issues?state=open&per_page=100&sort=updated&page=2");
+        assert_eq!(
+            list_req(&gh, "o", "r", &f("all", "open", "crash"), 2).unwrap().path,
+            "/search/issues?q=repo%3Ao%2Fr+is%3Aissue+crash+is%3Aopen&per_page=50&sort=updated&page=2"
+        );
+        assert_eq!(
+            list_req(&ProviderType::GitLab, "g", "a", &f("all", "open", ""), 2).unwrap().path,
+            "/projects/g%2Fa/issues?state=opened&scope=all&per_page=50&order_by=updated_at&page=2"
+        );
+        let bb = list_req(&ProviderType::Bitbucket, "t", "a", &f("all", "all", ""), 3).unwrap();
+        assert_eq!(bb.path, "/repositories/t/a/issues?pagelen=50&sort=-updated_on&page=3");
+    }
+
+    #[test]
+    fn has_more_follows_the_service_pages() {
+        let resp = |body: Value, link: Option<&str>, next_page: Option<&str>| Response { body, link: link.map(str::to_string), next_page: next_page.map(str::to_string), total: None };
+        // A GitHub page of pull requests only: nothing kept, yet issues may follow.
+        let prs = json!([{"number": 9, "title": "PR", "pull_request": {"url": "x"}}]);
+        let page = parse_page(&ProviderType::GitHub, &resp(prs, Some("<https://api.github.com/x?page=2>; rel=\"next\", <https://api.github.com/x?page=5>; rel=\"last\""), None), 1);
+        assert_eq!((page.issues.len(), page.has_more, page.page), (0, true, 1));
+        let last = parse_page(&ProviderType::GitHub, &resp(json!({"items": [{"number": 3}]}), Some("<https://api.github.com/x?page=1>; rel=\"prev\""), None), 2);
+        assert_eq!((last.issues.len(), last.has_more), (1, false));
+        assert!(parse_page(&ProviderType::GitLab, &resp(json!([{"iid": 1}]), None, Some("2")), 1).has_more);
+        assert!(!parse_page(&ProviderType::GitLab, &resp(json!([{"iid": 1}]), None, Some("")), 1).has_more);
+        assert!(parse_page(&ProviderType::Bitbucket, &resp(json!({"values": [], "next": "https://api.bitbucket.org/2.0/x?page=2"}), None, None), 1).has_more);
+        assert!(!parse_page(&ProviderType::Bitbucket, &resp(json!({"values": []}), None, None), 1).has_more);
+    }
+
+    #[tokio::test]
+    async fn pages_of_pull_requests_only_are_skipped() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let pages = [
+            ("Link: <https://api.github.com/x?page=2>; rel=\"next\"\r\n", r#"[{"number": 9, "pull_request": {}}]"#),
+            ("", r#"[{"number": 4, "title": "Bug"}]"#),
+        ];
+        let server = tokio::spawn(async move {
+            let mut lines = Vec::new();
+            for (headers, body) in pages {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                lines.push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string());
+                let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}", headers, body.len(), body);
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+            lines
+        });
+        let api = Api::with_base(crate::providers::api::Account::public(ProviderType::GitHub), &base);
+        let page = list(&api, "o", "r", &f("all", "open", ""), 1).await.unwrap();
+        assert_eq!((page.issues.iter().map(|i| i.number).collect::<Vec<_>>(), page.has_more, page.page), (vec![4], false, 2));
+        let lines = server.await.unwrap();
+        assert!(lines[1].starts_with("GET /repos/o/r/issues?") && lines[1].contains("&page=2 "), "{:?}", lines);
     }
 
     #[test]
