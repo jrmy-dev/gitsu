@@ -82,13 +82,61 @@ pub fn detect_in(dirs: &[PathBuf], extensions: &[String]) -> Vec<AgentCli> {
 }
 
 pub fn detect() -> Vec<AgentCli> {
-    let dirs: Vec<PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let dirs = process_path_dirs();
     #[cfg(windows)]
-    let dirs = merge_path_dirs(dirs, &registry::path_values(), |name| {
-        stored_or_process_var(name, 2, &registry::variable, &|n| std::env::var(n).ok())
-    });
+    let dirs = merge_path_dirs(dirs, &registry::path_values(), stored_var);
     let pathext = std::env::var("PATHEXT").ok();
     detect_in(&dirs, &executable_extensions(pathext.as_deref(), cfg!(windows)))
+}
+
+fn process_path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default()
+}
+
+#[cfg(windows)]
+fn stored_var(name: &str) -> Option<String> {
+    stored_or_process_var(name, 2, &registry::variable, &|n| std::env::var(n).ok())
+}
+
+/// The PATH terminal sessions start with: the folders agents are detected in, so the programs an
+/// agent or a setup command runs (node, pnpm...) are found too. portable-pty already gives Windows
+/// terminals the stored Path, but expands its `%VAR%` with Gitsu's stale environment (leaving
+/// `%PNPM_HOME%` literal when the variable was created after Gitsu started) and drops the folders
+/// only Gitsu's PATH has. The stored order still comes first, like in a newly opened terminal, so
+/// a folder the user removed or moved since Gitsu started does not win; relative entries are
+/// dropped, as in detection, so a checkout cannot plant the programs its terminal runs.
+#[cfg(windows)]
+pub fn terminal_path() -> std::ffi::OsString {
+    let stored = merge_path_dirs(Vec::new(), &registry::path_values(), stored_var);
+    let dirs: Vec<PathBuf> = append_missing(stored, process_path_dirs()).into_iter().filter(|d| d.is_absolute()).collect();
+    join_path_dirs(&dirs)
+}
+
+/// `dirs` followed by the folders of `more` it lacks.
+#[cfg(any(windows, test))]
+fn append_missing(mut dirs: Vec<PathBuf>, more: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen: std::collections::HashSet<String> = dirs.iter().map(|d| dir_key(&d.to_string_lossy())).collect();
+    dirs.extend(more.into_iter().filter(|d| seen.insert(dir_key(&d.to_string_lossy()))));
+    dirs
+}
+
+/// `dirs` as a Windows PATH value; a folder containing `;` is quoted, as Windows reads it.
+#[cfg(any(windows, test))]
+fn join_path_dirs(dirs: &[PathBuf]) -> std::ffi::OsString {
+    let mut path = std::ffi::OsString::new();
+    for dir in dirs.iter().filter(|d| !d.as_os_str().is_empty()) {
+        if !path.is_empty() {
+            path.push(";");
+        }
+        if dir.to_string_lossy().contains(';') {
+            path.push("\"");
+            path.push(dir);
+            path.push("\"");
+        } else {
+            path.push(dir);
+        }
+    }
+    path
 }
 
 /// Replaces each `%NAME%` with `lookup(NAME)`, keeping undefined references as written, like
@@ -145,18 +193,23 @@ fn stored_or_process_var(
 /// expanded) that it lacks. Windows compares folders without case or trailing separator.
 #[cfg(any(windows, test))]
 fn merge_path_dirs(process: Vec<PathBuf>, extra: &[String], lookup: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
-    let key = |p: &str| p.trim_end_matches(['\\', '/']).to_lowercase();
-    let mut seen: std::collections::HashSet<String> = process.iter().map(|p| key(&p.to_string_lossy())).collect();
+    let mut seen: std::collections::HashSet<String> = process.iter().map(|p| dir_key(&p.to_string_lossy())).collect();
     let mut dirs = process;
     for value in extra {
         for entry in expand_env_refs(value, &lookup).split(';') {
             let entry = entry.trim().trim_matches('"');
-            if !entry.is_empty() && seen.insert(key(entry)) {
+            if !entry.is_empty() && seen.insert(dir_key(entry)) {
                 dirs.push(PathBuf::from(entry));
             }
         }
     }
     dirs
+}
+
+/// Windows compares folders without case or trailing separator.
+#[cfg(any(windows, test))]
+fn dir_key(dir: &str) -> String {
+    dir.trim_end_matches(['\\', '/']).to_lowercase()
 }
 
 #[cfg(windows)]
@@ -302,6 +355,23 @@ mod tests {
             .map(PathBuf::from)
             .collect();
         assert_eq!(merged, expected);
+    }
+
+    #[test]
+    fn terminal_path_is_the_stored_path_then_gitsus_own_folders_joined() {
+        let lookup = |name: &str| (name == "PNPM_HOME").then(|| r"C:\Users\me\AppData\Local\pnpm".to_string());
+        let stored = merge_path_dirs(Vec::new(), &[r"C:\Windows\System32;%PNPM_HOME%".to_string()], lookup);
+        let process = vec![PathBuf::from(r"c:\windows\system32\"), PathBuf::new(), PathBuf::from(r"C:\Odd;Name")];
+        let merged = append_missing(stored, process);
+        let joined = join_path_dirs(&merged);
+        assert_eq!(joined, r#"C:\Windows\System32;C:\Users\me\AppData\Local\pnpm;"C:\Odd;Name""#);
+        // What the terminal's programs will read back.
+        #[cfg(windows)]
+        assert_eq!(
+            std::env::split_paths(&joined).collect::<Vec<_>>(),
+            merged.into_iter().filter(|d| !d.as_os_str().is_empty()).collect::<Vec<_>>()
+        );
+        assert_eq!(join_path_dirs(&[]), "");
     }
 
     #[test]
