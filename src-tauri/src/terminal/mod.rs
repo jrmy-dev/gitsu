@@ -120,7 +120,8 @@ fn shell_command(shell: &str, cwd: &str, id: &str) -> CommandBuilder {
     cmd.env("GITSU_TERMINAL", id);
     cmd.env("NoDefaultCurrentDirectoryInExePath", "1");
     #[cfg(windows)]
-    cmd.env("PATH", crate::agents::cli::terminal_path());
+    // Windows spells it "Path": a second "PATH" key would confuse case-sensitive env copies.
+    cmd.env("Path", crate::agents::cli::terminal_path());
     cmd
 }
 
