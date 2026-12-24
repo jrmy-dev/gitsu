@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.1](https://github.com/jrmy-dev/gitsu/compare/v1.3.0...v1.3.1) (2026-12-24)
+
+### Bug Fixes
+
+* start Windows terminals with the folders agent detection searches ([#28](https://github.com/jrmy-dev/gitsu/issues/28)) ([e4942cf](https://github.com/jrmy-dev/gitsu/commit/e4942cf4ef31a106ceeb30cb26940de5f910d664))
+
 ## [1.3.0](https://github.com/jrmy-dev/gitsu/compare/v1.2.0...v1.3.0) (2026-12-23)
 
 ### Features
