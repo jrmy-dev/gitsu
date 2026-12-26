@@ -97,7 +97,7 @@ fn key_is_encrypted(path: &Path) -> bool {
     rest.get(4..4 + len).is_some_and(|cipher| cipher != b"none")
 }
 
-// ── Session passphrase cache (memory only, wiped on drop) ───────────────────
+// ── Session passphrase cache (memory only, wiped when refused or at exit) ────
 
 fn passphrases() -> &'static Mutex<HashMap<PathBuf, Zeroizing<String>>> {
     static CACHE: OnceLock<Mutex<HashMap<PathBuf, Zeroizing<String>>>> = OnceLock::new();
@@ -106,6 +106,11 @@ fn passphrases() -> &'static Mutex<HashMap<PathBuf, Zeroizing<String>>> {
 
 fn cached_passphrase(key: &Path) -> Option<Zeroizing<String>> {
     crate::util::lock(passphrases()).get(key).cloned()
+}
+
+/// Wipes every cached passphrase. Statics are never dropped, so exiting does not do it.
+pub fn forget_passphrases() {
+    crate::util::lock(passphrases()).clear();
 }
 
 // ── Session ──────────────────────────────────────────────────────────────────
@@ -1102,7 +1107,9 @@ mod tests {
         again.begin_attempt();
         assert!(again.credentials(url, Some("git"), CredentialType::SSH_KEY).is_ok());
         assert_eq!(prompter.asked().len(), 1);
-        crate::util::lock(passphrases()).remove(&key);
+        assert!(cached_passphrase(&key).is_some());
+        forget_passphrases();
+        assert!(cached_passphrase(&key).is_none(), "nothing is kept at exit");
 
         // Non-interactive: the encrypted key is skipped, not offered without a passphrase.
         let mut quiet = session(url, None, dir.path());

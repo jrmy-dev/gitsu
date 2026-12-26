@@ -298,6 +298,10 @@ Gitsu is a single-user desktop app with no backend service and no account, so fe
 
 ## Bug Fixes & Stabilization
 
+### SSH key passphrases in memory — 2026-12-26
+
+- ✅ Cached SSH key passphrases were not wiped when Gitsu quit: the cache is a static, which Rust never drops. It is now cleared at exit and before the Windows installer replaces the app (`git/auth.rs` `forget_passphrases`).
+
 ### Theme on first launch — 2026-12-26
 
 - ✅ A first launch, or a settings file without a theme, opened in the dark theme even when the OS was in light mode. The default theme is now System, which follows the OS light or dark mode live; a theme already chosen in Settings is kept (`settings.rs` `Settings::default`, `appStore.ts` `DEFAULT_SETTINGS`).
