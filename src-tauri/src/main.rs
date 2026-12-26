@@ -521,6 +521,7 @@ fn main() {
             if matches!(event, tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit) {
                 // Shells must not outlive the app.
                 app.state::<AppState>().terminal_manager.close_all();
+                git::auth::forget_passphrases();
             }
         });
 }

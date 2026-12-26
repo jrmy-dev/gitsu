@@ -161,7 +161,7 @@ Gitsu checks GitHub Releases shortly after startup and every 6 hours (turn it of
 
 Prerequisites (the versions CI uses):
 
-- **Rust** stable via [rustup](https://rustup.rs) (the crate declares `rust-version = 1.77.2`)
+- **Rust** stable via [rustup](https://rustup.rs) (the crate declares `rust-version = 1.85`)
 - **Node.js** 22 and **pnpm** 11
 - **Git** on `PATH` (the Rust tests use it)
 - Platform dependencies:

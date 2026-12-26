@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use zeroize::Zeroizing;
 
+use super::held_passphrase::HeldPassphrase;
 use super::prompt::{PromptAnswer, PromptKind, Prompter};
 use super::{cert_pins, known_hosts};
 
@@ -97,15 +98,20 @@ fn key_is_encrypted(path: &Path) -> bool {
     rest.get(4..4 + len).is_some_and(|cipher| cipher != b"none")
 }
 
-// ── Session passphrase cache (memory only, wiped on drop) ───────────────────
+// ── Session passphrase cache (memory only, wiped when refused or at exit) ────
 
-fn passphrases() -> &'static Mutex<HashMap<PathBuf, Zeroizing<String>>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Zeroizing<String>>>> = OnceLock::new();
+fn passphrases() -> &'static Mutex<HashMap<PathBuf, HeldPassphrase>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, HeldPassphrase>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn cached_passphrase(key: &Path) -> Option<Zeroizing<String>> {
-    crate::util::lock(passphrases()).get(key).cloned()
+    crate::util::lock(passphrases()).get(key).map(HeldPassphrase::copy)
+}
+
+/// Wipes every cached passphrase. Statics are never dropped, so exiting does not do it.
+pub fn forget_passphrases() {
+    crate::util::lock(passphrases()).clear();
 }
 
 // ── Session ──────────────────────────────────────────────────────────────────
@@ -521,7 +527,7 @@ impl AuthSession {
                 };
                 let kind = PromptKind::Passphrase { key_path: key.private.display().to_string(), rejected };
                 let Some(answer) = self.ask(kind) else { return Err(self.cancel()) };
-                crate::util::lock(passphrases()).insert(key.private.clone(), answer.secret.clone());
+                crate::util::lock(passphrases()).insert(key.private.clone(), HeldPassphrase::new(answer.secret.clone()));
                 answer.secret.clone()
             }
         };
@@ -1102,7 +1108,9 @@ mod tests {
         again.begin_attempt();
         assert!(again.credentials(url, Some("git"), CredentialType::SSH_KEY).is_ok());
         assert_eq!(prompter.asked().len(), 1);
-        crate::util::lock(passphrases()).remove(&key);
+        assert!(cached_passphrase(&key).is_some());
+        forget_passphrases();
+        assert!(cached_passphrase(&key).is_none(), "nothing is kept at exit");
 
         // Non-interactive: the encrypted key is skipped, not offered without a passphrase.
         let mut quiet = session(url, None, dir.path());

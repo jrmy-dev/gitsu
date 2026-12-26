@@ -145,9 +145,12 @@ pub async fn cmd_install_update(app: tauri::AppHandle) -> Result<(), String> {
     // An operation may have started during the download.
     refuse_install_while_busy()?;
     // The Windows installer exits the process without RunEvent::Exit, which is where shells
-    // are closed otherwise: they would outlive Gitsu.
+    // are closed and SSH key passphrases wiped otherwise.
     #[cfg(windows)]
-    app.state::<crate::AppState>().terminal_manager.close_all();
+    {
+        app.state::<crate::AppState>().terminal_manager.close_all();
+        crate::git::auth::forget_passphrases();
+    }
     update.install(bytes).map_err(|e| format!("The update could not be installed: {}", e))
 }
 
