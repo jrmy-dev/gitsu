@@ -17,7 +17,7 @@ describe('settings mapping', () => {
 
   it('maps nullable AI fields and ignores invalid values', () => {
     const s = settingsFromBackend({ theme: 'neon', ai_provider: null, auto_fetch_interval_secs: 0 }, null);
-    expect(s.theme).toBe('dark');
+    expect(s.theme).toBe('system');
     expect(s.ai_provider).toBe('');
     expect(s.auto_fetch_interval_secs).toBe(0);
   });
