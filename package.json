@@ -1,7 +1,7 @@
 {
   "type": "module",
   "name": "gitsu-app",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "Gitsu — ultra-fast Git desktop client",
   "scripts": {
     "dev": "vite",

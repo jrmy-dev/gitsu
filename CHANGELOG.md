@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.2](https://github.com/jrmy-dev/gitsu/compare/v1.3.1...v1.3.2) (2026-12-26)
+
+### Bug Fixes
+
+* follow the OS light or dark mode on first launch ([#29](https://github.com/jrmy-dev/gitsu/issues/29)) ([c1acb6e](https://github.com/jrmy-dev/gitsu/commit/c1acb6e119ddb503dde09415b9ca02524f3d4eff))
+
 ## [1.3.1](https://github.com/jrmy-dev/gitsu/compare/v1.3.0...v1.3.1) (2026-12-24)
 
 ### Bug Fixes
