@@ -1,6 +1,6 @@
 # Gitsu Feature Registry
 
-**Last updated**: 2026-12-23 · **Version line**: 1.x
+**Last updated**: 2026-12-26 · **Version line**: 1.x
 
 Single source of truth for what Gitsu can do. Every status below was checked against the code. "Backend only" means a Tauri command exists and is tested but no UI calls it yet.
 
@@ -245,7 +245,7 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [x] ✅ **Resizable panels** — Sidebar, changes panel, graph/diff split and terminal; drag, double-click to reset, arrow keys / Home / End / Enter when focused; sizes persisted. — 2026-10-03
 - [x] ✅ **Keyboard accessibility** — Dialogs trap and restore focus; sidebar tree navigable with arrows; Shift+F10 / Menu key opens context menus (graph, sidebar, files). — 2026-10-03
 - [x] ✅ **Minimum window size** — 1024 × 640; layout holds down to it. — 2026-10-03
-- [x] ✅ **Themes** — Dark, Light, System (live).
+- [x] ✅ **Themes** — Dark, Light, System (live, the default on a first launch). — 2026-12-26
 - [ ] 🚧 **Colour palettes** — Nord, Dracula, Tokyo Night, Gruvbox Dark, Catppuccin Mocha, Catppuccin Latte and Gruvbox Light on top of the dark or light theme (Settings › Appearance and palette **Switch theme…**); the terminal follows them. Limitation: contrast not yet checked in the running app. — 2026-12-22
 - [x] ✅ **Density** — Compact, regular, comfy (graph rows follow).
 - [x] ✅ **Keyboard shortcuts** — Bound through the action registry (see Navigation); Ctrl/⌘ per platform; layout-aware (physical key fallback for `, comma, slash and digits); single keys never fire while typing; Ctrl+letter left to the shell in the terminal (Windows / Linux); only zoom, full screen and terminal work while a dialog is open; a shortcut for an unavailable action says why. — 2026-10-12
@@ -297,6 +297,10 @@ Gitsu is a single-user desktop app with no backend service and no account, so fe
 ---
 
 ## Bug Fixes & Stabilization
+
+### Theme on first launch — 2026-12-26
+
+- ✅ A first launch, or a settings file without a theme, opened in the dark theme even when the OS was in light mode. The default theme is now System, which follows the OS light or dark mode live; a theme already chosen in Settings is kept (`settings.rs` `Settings::default`, `appStore.ts` `DEFAULT_SETTINGS`).
 
 ### Terminal PATH on Windows — 2026-12-23
 

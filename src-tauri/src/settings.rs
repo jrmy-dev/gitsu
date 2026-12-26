@@ -160,7 +160,7 @@ pub enum CommitTemplate {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            theme: Theme::Dark,
+            theme: Theme::System,
             font_size: 13,
             compact_mode: false,
             auto_fetch_interval_secs: 600,
@@ -273,6 +273,8 @@ mod tests {
         let s: Settings = serde_json::from_str(r#"{"font_size": 16, "theme": "light"}"#).unwrap();
         assert_eq!(s.font_size, 16);
         assert!(matches!(s.theme, Theme::Light));
+        let fresh: Settings = serde_json::from_str("{}").unwrap();
+        assert!(matches!(fresh.theme, Theme::System));
         assert_eq!(s.diff_context_lines, 3);
         assert_eq!(s.default_branch, "main");
         assert!(s.terminal_shell.is_none());

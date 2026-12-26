@@ -227,7 +227,7 @@ export const GRAPH_INITIAL_MIN = 100;
 export const GRAPH_INITIAL_MAX = 100_000;
 
 const DEFAULT_SETTINGS: AppSettings = {
-  theme:       'dark',
+  theme:       'system',
   density:     'regular',
   ai_provider: '',
   ai_model:    '',
