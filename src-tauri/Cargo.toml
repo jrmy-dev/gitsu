@@ -5,7 +5,7 @@ description = "Gitsu — ultra-fast Git desktop client"
 authors = ["Jérémy"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.85"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,6 +37,8 @@ sha1 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 zeroize = "1"
+# Keeps cached SSH key passphrases out of swap (git/held_passphrase.rs).
+memsafe = { version = "1.1.0", features = ["type-state"] }
 notify = "8"
 tauri-plugin-single-instance = "2"
 tauri-plugin-deep-link = "2"

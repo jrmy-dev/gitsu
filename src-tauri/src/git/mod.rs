@@ -16,6 +16,7 @@ pub mod file_content;
 pub mod files;
 pub mod gitflow;
 pub mod graph;
+mod held_passphrase;
 pub mod history;
 pub mod engine;
 pub mod hooks;
