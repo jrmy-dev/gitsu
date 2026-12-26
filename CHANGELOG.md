@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.3.3](https://github.com/jrmy-dev/gitsu/compare/v1.3.2...v1.3.3) (2026-12-26)
+
+### Bug Fixes
+
+* wipe SSH key passphrases at quit and keep them out of swap ([#31](https://github.com/jrmy-dev/gitsu/issues/31)) ([ed6d2cc](https://github.com/jrmy-dev/gitsu/commit/ed6d2cc5d1cd8ddd119712b5bfb0b72974da13e0)), closes [#30](https://github.com/jrmy-dev/gitsu/issues/30)
+
 ## [1.3.2](https://github.com/jrmy-dev/gitsu/compare/v1.3.1...v1.3.2) (2026-12-26)
 
 ### Bug Fixes
