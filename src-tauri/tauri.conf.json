@@ -1,6 +1,6 @@
 {
   "productName": "Gitsu",
-  "version": "1.3.3",
+  "version": "1.4.0",
   "identifier": "com.gitsu.dev",
   "build": {
     "beforeDevCommand": "pnpm dev",

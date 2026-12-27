@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.4.0](https://github.com/jrmy-dev/gitsu/compare/v1.3.3...v1.4.0) (2026-12-27)
+
+### Features
+
+* refine the interface across every view ([#32](https://github.com/jrmy-dev/gitsu/issues/32)) ([ad255a6](https://github.com/jrmy-dev/gitsu/commit/ad255a6419d0b6f939cafd935cd810aec4a25263))
+
 ## [1.3.3](https://github.com/jrmy-dev/gitsu/compare/v1.3.2...v1.3.3) (2026-12-26)
 
 ### Bug Fixes
