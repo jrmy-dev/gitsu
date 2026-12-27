@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.5.0](https://github.com/jrmy-dev/gitsu/compare/v1.4.0...v1.5.0) (2026-12-27)
+
+### Features
+
+* move AI Save to the Settings footer and drop the tag confirm ([#33](https://github.com/jrmy-dev/gitsu/issues/33)) ([41ff079](https://github.com/jrmy-dev/gitsu/commit/41ff079389c376ff38d604cc2c4d7b0b26b50fe0))
+
 ## [1.4.0](https://github.com/jrmy-dev/gitsu/compare/v1.3.3...v1.4.0) (2026-12-27)
 
 ### Features
