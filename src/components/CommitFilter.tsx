@@ -1,9 +1,7 @@
-import { Show } from 'solid-js';
+import { Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import { commitFilter, setCommitFilter, commitScope, setCommitScope } from '../stores/repoStore';
-import { openModal } from '../stores/appStore';
 import type { CommitScope } from '../stores/repoStore';
-import { shortcutHint } from '../shortcuts';
-import { Icon } from '../icons';
+import { formatShortcut, shortcutHint } from '../shortcuts';
 import { matchInfo, jumpToMatch } from './graph/graphStore';
 import { AuthorFilter } from './graph/AuthorFilter';
 
@@ -26,6 +24,27 @@ export function commitCountLabel(total: number, match: { count: number; partial?
 }
 
 export function CommitFilter(props: CommitFilterProps) {
+  // With an author filter alone, the count says how many commits match ("7 of 27 commits"). A text query already shows
+  // its count inside the field ("5 matches"), so the label goes back to the total: the count is said once.
+  // A search still scanning with nothing found yet keeps the total rather than a premature "0 of".
+  // Screen readers get the match count either way: the in-field count is not announced.
+  const countLabel = (spoken = false) => {
+    const m = matchInfo();
+    return commitCountLabel(props.count!, m && m.partial && m.count === 0 ? null : m, !spoken && !!commitFilter().trim());
+  };
+  // An author filter alone shows how many commits match: the narrow row keeps that answer as "7/27" (layout.css).
+  const filteredShort = () => {
+    const m = matchInfo();
+    if (!m || commitFilter().trim() || (m.partial && m.count === 0) || props.count === null) return null;
+    return `${m.count}${m.partial ? '+' : ''}/${props.count}`;
+  };
+  // Screen readers hear the count even when the narrow layout hides it; settled, so a scan in progress is not read out at every step.
+  const [announced, setAnnounced] = createSignal('');
+  createEffect(() => {
+    const text = props.count === null ? '' : countLabel(true);
+    const t = setTimeout(() => setAnnounced(text), 600);
+    onCleanup(() => clearTimeout(t));
+  });
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'Enter') {
       e.preventDefault();
@@ -46,7 +65,7 @@ export function CommitFilter(props: CommitFilterProps) {
         <input
           class="filter-input"
           type="text"
-          placeholder="Search message, author, SHA…"
+          placeholder="Find by message, author or SHA…"
           title="Searches the whole history and refs. Terms: author:name, file:path, sha:prefix, message:text; quotes for spaces."
           value={commitFilter()}
           onInput={e => setCommitFilter(e.currentTarget.value)}
@@ -54,33 +73,30 @@ export function CommitFilter(props: CommitFilterProps) {
         />
         <Show when={commitFilter().trim() ? matchInfo() : null}>
           {(m) => (
-            <span class="filter-matches" classList={{ none: m().count === 0 && !m().partial }} title={m().partial ? 'Still searching the history… Enter: next match · Shift+Enter: previous' : 'Enter: next match · Shift+Enter: previous'}>
-              {m().count === 0 ? (m().partial ? 'Searching…' : 'No matches') : `${m().position || '–'} / ${m().count}${m().partial ? '+' : ''}`}
+            <span class="filter-matches" classList={{ none: m().count === 0 && !m().partial }} title={`${m().partial ? 'Still searching the history… ' : ''}${formatShortcut('Enter')}: next match · ${formatShortcut('Shift+Enter')}: previous`}>
+              {m().count === 0 ? (m().partial ? 'Searching…' : 'No matches')
+                : m().position ? `${m().position} of ${m().count}${m().partial ? '+' : ''}`
+                : `${m().count}${m().partial ? '+' : ''} match${m().count === 1 && !m().partial ? '' : 'es'}`}
             </span>
           )}
         </Show>
         <Show when={commitFilter().trim() && matchInfo() && matchInfo()!.count > 0}>
-          <button class="filter-nav" title="Previous match (Shift+Enter)" onClick={() => jumpToMatch(-1)}>
+          <button class="filter-nav" title={`Previous match (${formatShortcut('Shift+Enter')})`} onClick={() => jumpToMatch(-1)}>
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10l4-4 4 4"/></svg>
           </button>
-          <button class="filter-nav" title="Next match (Enter)" onClick={() => jumpToMatch(1)}>
+          <button class="filter-nav" title={`Next match (${formatShortcut('Enter')})`} onClick={() => jumpToMatch(1)}>
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6l4 4 4-4"/></svg>
           </button>
         </Show>
         <Show when={commitFilter()}>
-          <button class="filter-nav" title="Clear search (Esc)" onClick={() => setCommitFilter('')}>
+          <button class="filter-nav" title={`Clear search (${formatShortcut('Escape')})`} onClick={() => setCommitFilter('')}>
             <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </Show>
-        <button
-          class="filter-ai-pill"
-          onClick={() => openModal('search')}
-          title={`Search history: rank commits by keywords (${shortcutHint('search')})`}
-          aria-label="Search history"
-        >
-          {Icon.search(11)}
-          <span class="filter-ai-pill-text">Search history</span>
-        </button>
+        {/* Search history lives in the toolbar; the empty field only shows how to reach it from the keyboard. */}
+        <Show when={!commitFilter() && shortcutHint('filterCommits')}>
+          {(k) => <kbd class="filter-kbd" aria-hidden="true">{k()}</kbd>}
+        </Show>
       </div>
 
       <AuthorFilter />
@@ -90,6 +106,7 @@ export function CommitFilter(props: CommitFilterProps) {
           <button
             class="scope-btn"
             classList={{ active: commitScope() === s }}
+            aria-pressed={commitScope() === s}
             title={SCOPE_TITLES[s]}
             onClick={() => setCommitScope(s)}
           >
@@ -98,7 +115,13 @@ export function CommitFilter(props: CommitFilterProps) {
         ))}
       </div>
 
-      <Show when={props.count !== null}><span class="filter-count">{commitCountLabel(props.count!, matchInfo(), !!commitFilter().trim())}</span></Show>
+      <Show when={props.count !== null}>
+        <span class="filter-count" classList={{ filtered: !!filteredShort() }} aria-hidden="true">
+          <span class="filter-count-long">{countLabel()}</span>
+          <Show when={filteredShort()}>{(t) => <span class="filter-count-short">{t()}</span>}</Show>
+        </span>
+      </Show>
+      <span class="sr-only" role="status" aria-live="polite">{announced()}</span>
     </div>
   );
 }

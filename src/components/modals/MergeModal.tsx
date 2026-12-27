@@ -1,4 +1,4 @@
-import { createSignal, createResource, For, Show } from 'solid-js';
+import { createSignal, createResource, createUniqueId, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
@@ -8,10 +8,12 @@ import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 import { mergePreview } from '../../utils/mergePreview';
 import { predictionNote, type ConflictPrediction } from '../../utils/conflictPrediction';
+import { Icon } from '../../icons';
 import type { BranchInfo, CommitInfo, MergeResult, SquashResult } from '../../types';
 
 // Enough history for a preview in most repositories; beyond it the preview is simply omitted.
 const PREVIEW_COMMITS = 3000;
+const SQUASH_HELP = 'Stages all its changes without a merge commit; you commit them yourself.';
 
 export interface ConflictModalProps {
   /** Branch / ref being merged in, used for the default merge commit message. */
@@ -36,10 +38,10 @@ export function MergeModal() {
       const local = usable.filter(b => b.is_local);
       const remote = usable.filter(b => !b.is_local);
       // Default source: explicit preset, else the branch at the selected commit (graph or
-      // sidebar selection), else the first other local branch.
+      // sidebar selection), else none: the first branch by name is often already merged.
       const sel = selectedCommitSha();
       const atSelection = sel ? (local.find(b => b.target_sha === sel) ?? remote.find(b => b.target_sha === sel)) : undefined;
-      if (!fromBranch()) setFromBranch(preset() ?? atSelection?.name ?? local[0]?.name ?? remote[0]?.name ?? '');
+      if (!fromBranch()) setFromBranch(preset() ?? atSelection?.name ?? '');
       const head = all.find(b => b.is_local && b.is_head);
       return { local, remote, headSha: head?.target_sha ?? '' };
     } catch (e) {
@@ -70,13 +72,15 @@ export function MergeModal() {
 
   const alreadyMerged = () => preview()?.incoming === 0;
 
-  const previewText = () => {
+  /** The preview sentence, and how the merge lands as a quieter suffix. */
+  const previewText = (): { text: string; kind: string | null } | null => {
     const p = preview();
     if (!p) return null;
-    if (p.incoming === 0) return `${fromBranch()} is already merged — nothing to do.`;
+    if (p.incoming === 0) return { text: `Already up to date: ${repo()?.branch || 'HEAD'} contains every commit of ${fromBranch()}.`, kind: null };
     const n = `${p.incoming} commit${p.incoming === 1 ? '' : 's'}`;
-    return p.fastForward ? `${n} to bring in · fast-forward (no merge commit)` : `${n} to bring in · creates a merge commit`;
+    return { text: `${n} to bring in`, kind: p.fastForward ? 'fast-forward (no merge commit)' : 'creates a merge commit' };
   };
+  const id = createUniqueId();
 
   /** Stages the combined changes and prefills an empty commit draft with the prepared message. */
   async function squashMerge(repoId: string, from: string) {
@@ -84,7 +88,7 @@ export function MergeModal() {
       const res = await invoke<SquashResult>('cmd_merge_squash', { repoId, fromBranch: from });
       closeModal();
       if (res.up_to_date) {
-        showToast(`${from} is already merged`, 'info');
+        showToast(`Already up to date with ${from}`, 'info');
         return;
       }
       const [subject, ...rest] = res.message.trim().split('\n');
@@ -149,22 +153,23 @@ export function MergeModal() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
-          <Show when={alreadyMerged()}><span class="modal-why">Nothing to merge</span></Show>
-          <button class="btn-primary" disabled={!fromBranch() || loading() || alreadyMerged()} onClick={merge}>
+          <button class="btn-primary" disabled={!fromBranch() || loading() || alreadyMerged()} aria-busy={loading() ? 'true' : undefined} title={alreadyMerged() ? 'Already up to date: nothing to merge' : undefined} onClick={merge}>
             {loading() ? 'Merging…' : squash() ? 'Squash and stage' : 'Merge'}
           </button>
         </>
       }
     >
       <div class="modal-form">
-        <label class="form-label">From branch</label>
+        <label class="form-label" for={`${id}-from`}>From branch</label>
         <select
+          id={`${id}-from`}
           class="form-input"
           autofocus
           value={fromBranch()}
           disabled={branches.loading}
           onChange={e => setFromBranch(e.currentTarget.value)}
         >
+          <option value="" disabled selected={!fromBranch()}>Choose a branch…</option>
           <Show when={branches()?.local.length}>
             <optgroup label="Local">
               <For each={branches()!.local}>{(b) => <option value={b.name} selected={b.name === fromBranch()}>{b.name}</option>}</For>
@@ -185,25 +190,40 @@ export function MergeModal() {
           <span class="merge-into-note">(current branch)</span>
         </div>
         <Show when={previewText()} fallback={<p class="modal-hint">Fast-forwards when possible; otherwise creates a merge commit.</p>}>
-          {(t) => <p class="merge-preview form-note info" classList={{ 'is-noop': alreadyMerged() }} role="status">{t()}</p>}
+          {(t) => (
+            <p class="merge-preview" classList={{ 'is-noop': alreadyMerged() }} role="status">
+              {t().text}<Show when={t().kind}> <span class="merge-preview-kind">· {t().kind}</span></Show>
+            </p>
+          )}
         </Show>
-        <label class="form-checkbox" style="margin-top:12px">
-          <input type="checkbox" checked={squash()} onChange={e => setSquash(e.currentTarget.checked)} />
+        {/* Nothing to merge: the line above already says "Already up to date", so the disabled checkbox needs no hint of its own.
+            What squash does shows once it is chosen; unchecked, it is in the title. */}
+        <label class="form-checkbox" style="margin-top:12px" title={alreadyMerged() ? undefined : SQUASH_HELP}>
+          <input type="checkbox" checked={squash() && !alreadyMerged()} disabled={alreadyMerged()} onChange={e => setSquash(e.currentTarget.checked)} />
           Squash into one change
         </label>
-        <p class="modal-hint">Stages all its changes without a merge commit; you commit them yourself.</p>
-        <Show when={predictionText()}>
-          {(t) => <p class="merge-predict" classList={{ bad: prediction.latest?.status === 'conflicts' }} role="status">{t()}</p>}
+        <Show when={!alreadyMerged() && squash()}>
+          <p class="modal-hint form-checkbox-help">{SQUASH_HELP}</p>
         </Show>
-        <label class="form-label" style="margin-top:12px">Commit message (optional)</label>
-        <input
-          class="form-input"
-          placeholder={squash() ? `Squash commit of '${fromBranch()}' — prepared in the commit panel` : fromBranch() ? `Merge branch '${fromBranch()}'` : 'Merge branch…'}
-          value={message()}
-          disabled={preview()?.fastForward || squash()}
-          title={squash() ? 'The squash message is prepared in the commit panel' : preview()?.fastForward ? 'A fast-forward creates no merge commit' : undefined}
-          onInput={e => setMessage(e.currentTarget.value)}
-        />
+        <Show when={predictionText()}>
+          {(t) => (
+            <p class="merge-predict" classList={{ bad: prediction.latest?.status === 'conflicts' }} role="status">
+              <Show when={prediction.latest?.status === 'conflicts'}><span class="merge-predict-icon" aria-hidden="true">{Icon.warning(12)}</span></Show>
+              <span>{t()}</span>
+            </p>
+          )}
+        </Show>
+        {/* Only a real merge commit takes a message: squash says where its message goes, a fast-forward says it creates none. */}
+        <Show when={!squash() && !preview()?.fastForward && !alreadyMerged()}>
+          <label class="form-label" style="margin-top:12px" for={`${id}-msg`}>Commit message (optional)</label>
+          <input
+            id={`${id}-msg`}
+            class="form-input"
+            placeholder={fromBranch() ? `Merge branch '${fromBranch()}'` : 'Merge branch…'}
+            value={message()}
+            onInput={e => setMessage(e.currentTarget.value)}
+          />
+        </Show>
       </div>
     </ModalFrame>
   );

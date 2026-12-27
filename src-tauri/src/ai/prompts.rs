@@ -16,9 +16,9 @@ impl CommitTemplate {
     }
 }
 
-/// `budget`: bytes of diff kept (the AI input limit).
-pub fn commit_prompt(diff: &str, recent: &[String], template: CommitTemplate, budget: usize) -> (String, String) {
-    let format_instruction = match template {
+/// The message format the commit-format setting asks for, shared by commit messages and Compose commits.
+pub fn format_instruction(template: CommitTemplate) -> &'static str {
+    match template {
         CommitTemplate::Conventional => {
             "Format: type(scope): description — where type is one of feat/fix/refactor/docs/test/chore/style/perf. Example: feat(diff): add syntax highlighting"
         }
@@ -28,7 +28,12 @@ pub fn commit_prompt(diff: &str, recent: &[String], template: CommitTemplate, bu
         CommitTemplate::Freeform => {
             "Write a clear, descriptive message in imperative mood (no period at end)."
         }
-    };
+    }
+}
+
+/// `budget`: bytes of diff kept (the AI input limit).
+pub fn commit_prompt(diff: &str, recent: &[String], template: CommitTemplate, budget: usize) -> (String, String) {
+    let format_instruction = format_instruction(template);
 
     let system = format!(
         "You are a Git commit message expert. {format_instruction}\n\

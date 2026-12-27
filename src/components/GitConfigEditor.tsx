@@ -30,8 +30,9 @@ export function useConfigScope() {
 export function ConfigScopeSwitch(props: { scope: ConfigScope; onChange: (s: ConfigScope) => void }): JSX.Element {
   return (
     <>
-      <div class="lc-row">
-        <span class="form-label" style="margin:0">Scope</span>
+      {/* Stacked like every other labelled field: beside the segment the label read as one of its options. */}
+      <div class="gc-scope">
+        <span class="form-label">Scope</span>
         <div class="repo-picker-tabs" role="radiogroup" aria-label="Config scope">
           <button class="scope-btn" role="radio" aria-checked={props.scope === 'local'} classList={{ active: props.scope === 'local' }} disabled={!activeRepoId()} onClick={() => props.onChange('local')}
             title={activeRepoId() ? undefined : 'Open a repository to edit its config'}>
@@ -42,11 +43,29 @@ export function ConfigScopeSwitch(props: { scope: ConfigScope; onChange: (s: Con
       </div>
       <p class="settings-hint">
         {props.scope === 'local'
-          ? "Written to the repository's .git/config; it overrides the global value."
-          : 'Written to your user Git config (~/.gitconfig), used by every repository that does not override it.'}
+          ? <>Written to the repository's <code>.git/config</code>; it overrides the global value.</>
+          : <>Written to your user Git config, <code>~/.gitconfig</code>, used by every repository that does not override it.</>}
       </p>
     </>
   );
+}
+
+// Config keys, programs and literal values inside a field hint: set in code so they read as what to type, not as prose.
+const HINT_CODE = /\b(?:user|core|init|pull|fetch|commit|gpg|tag)\.[A-Za-z]+(?:\.[A-Za-z]+)*|key::<public key>|\b(?:gpgsm|ssh-keygen|gpg)\b|(?<=^|[;.] |\()(?:true|false|input|openpgp|x509|ssh)(?=[:)])/g;
+
+/** A field hint with its keys, programs and values in `<code>`. */
+export function HintText(props: { text: string }): JSX.Element {
+  const parts = () => {
+    const out: (string | { code: string })[] = [];
+    let last = 0;
+    for (const m of props.text.matchAll(HINT_CODE)) {
+      out.push(props.text.slice(last, m.index), { code: m[0] });
+      last = m.index! + m[0].length;
+    }
+    out.push(props.text.slice(last));
+    return out;
+  };
+  return <For each={parts()}>{(p) => (typeof p === 'string' ? p : <code>{p.code}</code>)}</For>;
 }
 
 /** "Line endings (core.autocrlf)" -> "Line endings": the key is shown beside it as a secondary hint. */
@@ -65,6 +84,8 @@ export function ConfigRow(props: { field: ConfigField; scope: ConfigScope; value
   const [error, setError] = createSignal<string | null>(null);
   const shown = () => draft() ?? current() ?? '';
   const dirty = () => draft() !== null && draft()!.trim() !== (current() ?? '');
+  // Before the first read nothing is known: an editable "Not set" would invite overwriting a real value.
+  const loading = () => props.values === undefined;
   // Switching scope or repository discards an unsaved edit.
   createEffect(on([() => props.scope, repoId], () => { setDraft(null); setError(null); }, { defer: true }));
 
@@ -91,31 +112,42 @@ export function ConfigRow(props: { field: ConfigField; scope: ConfigScope; value
   return (
     <div class="gc-row">
       <label class="form-label" for={id()}>{readableLabel(props.field)} <code class="gc-key">{props.field.key}</code></label>
-      <div class="lc-row">
+      {/* The action slot keeps its width whether Save or Unset show, so every field ends on one edge. */}
+      <div class="gc-field">
         <Show
           when={props.field.options}
           fallback={
-            <input id={id()} class="form-input lc-grow" value={shown()} placeholder="Not set" disabled={saving()}
+            <input id={id()} class="form-input" classList={{ invalid: !!error() }} aria-invalid={!!error()} aria-describedby={error() ? `${id()}-error` : undefined}
+              value={shown()} placeholder={loading() ? '' : 'Not set'} disabled={saving() || loading()}
               onInput={e => setDraft(e.currentTarget.value)} onKeyDown={e => { if (e.key === 'Enter' && dirty()) { e.preventDefault(); void save(shown()); } }} />
           }
         >
           {(options) => (
-            <select id={id()} class="form-input lc-grow" value={shown()} disabled={saving()} onChange={e => setDraft(e.currentTarget.value)}>
-              <option value="" selected={shown() === ''} disabled>Not set</option>
+            <select id={id()} class="form-input" classList={{ invalid: !!error() }} aria-invalid={!!error()} aria-describedby={error() ? `${id()}-error` : undefined}
+              value={shown()} disabled={saving() || loading()} onChange={e => setDraft(e.currentTarget.value)}>
+              <option value="" selected={shown() === ''} disabled>{loading() ? '' : 'Not set'}</option>
               <For each={options()}>{(o) => <option value={o} selected={shown() === o}>{o}</option>}</For>
             </select>
           )}
         </Show>
-        <button class="btn-primary rm-btn" disabled={!dirty() || saving()} onClick={() => void save(shown())}>Save</button>
-        <button class="btn-secondary rm-btn" disabled={current() === null || saving()} title={current() === null ? 'Nothing to remove: no value is set in this scope' : `Remove from ${props.scope === 'local' ? 'this repository' : 'the global config'}`} onClick={() => void save(null)}>Unset</button>
+        <span class="gc-actions">
+          {/* Save appears with an edit and Unset only on a set value: a column of disabled buttons said nothing. */}
+          <Show when={dirty() || saving()}>
+            <button class="btn-primary rm-btn" disabled={saving()} onClick={() => void save(shown())}>{saving() ? 'Saving…' : 'Save'}</button>
+          </Show>
+          <Show when={current() !== null}>
+            <button class="btn-secondary rm-btn" disabled={saving()} title={`Remove from ${props.scope === 'local' ? 'this repository' : 'the global config'}`} onClick={() => void save(null)}>Unset</button>
+          </Show>
+        </span>
       </div>
+      {/* Right under its field, as every other validated field in Settings, before the hint. */}
+      <Show when={error()}><span class="form-error" id={`${id()}-error`}>{error()}</span></Show>
       <p class="settings-hint">
-        {props.field.hint}
+        <HintText text={props.field.hint} />
         <Show when={valueOf()?.effective != null}>
           {' '}In effect here: <code>{valueOf()!.effective}</code> from {scopeLabel(valueOf()!.effective_scope)}.
         </Show>
       </p>
-      <Show when={error()}><span class="form-error">{error()}</span></Show>
     </div>
   );
 }
@@ -128,16 +160,17 @@ export function GitConfigEditor(): JSX.Element {
   const maintaining = () => busyOp() === 'maintenance';
 
   return (
-    <div class="settings-section modal-form" style="padding-top:8px">
+    <div class="settings-section modal-form">
       <ConfigScopeSwitch scope={scope()} onChange={setScope} />
+      <Show when={!settled(values) && !values.error}><p class="settings-hint">Reading Git config…</p></Show>
       <Show when={!values.error} fallback={<LoadError error={values.error} fallback="Could not read the Git config" onRetry={() => void refetch()} />}>
         <For each={CONFIG_FIELDS}>{(f) => <ConfigRow field={f} scope={scope()} values={settled(values)} onSaved={() => void refetch()} />}</For>
       </Show>
 
       <Show when={activeRepoId()}>
         {(id) => (
-          <div class="gc-row" style="margin-top:16px">
-            <span class="form-label">Repository maintenance</span>
+          <div class="gc-row">
+            <h3 class="settings-section-title">Repository maintenance</h3>
             <p class="settings-hint">
               Runs <code>git maintenance run --task=gc</code> (<code>git gc</code> with Git before 2.30) on {getActiveRepo()?.name}: packs loose objects
               and removes unreachable ones. It can take a while on large repositories.

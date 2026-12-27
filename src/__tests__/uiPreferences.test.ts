@@ -3,7 +3,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 import { settingsFromBackend, settingsToBackend } from '../stores/appStore';
-import { formatPattern, formatRelative, formatTimestamp } from '../utils/dateFormat';
+import { DATE_FORMATS, formatPattern, formatRelative, formatTimestamp } from '../utils/dateFormat';
 
 // Local time, so the expectations hold in any time zone.
 const d = new Date(2026, 9, 3, 14, 5, 9); // Saturday 3 October 2026, 14:05:09
@@ -56,6 +56,13 @@ describe('formatTimestamp', () => {
     expect(formatTimestamp(secs, { format: 'datetime', locale: 'en-US' })).toMatch(/^Oct 3, 2026.*02:05\sPM$/);
   });
 
+  it('gives every fixed format an example in its option label', () => {
+    const label = (id: string) => DATE_FORMATS.find(f => f.id === id)?.label ?? '';
+    expect(label('date')).toMatch(/^Date \(.+\)$/);
+    expect(label('datetime')).toMatch(/^Date and time \(.+\)$/);
+    expect(label('iso')).toBe('ISO 8601 (2026-10-13 14:05)');
+  });
+
   it('falls back to ISO for an empty custom pattern and to nothing for a missing date', () => {
     expect(formatTimestamp(secs, { format: 'custom', custom: '  ' })).toBe('2026-10-03 14:05');
     expect(formatTimestamp(0, { format: 'iso' })).toBe('');
@@ -70,21 +77,23 @@ describe('UI preference settings', () => {
     expect(s.toolbar_labels).toBe('auto');
     expect(s.toast_position).toBe('bottom-right');
     expect(s.commit_spellcheck).toBe(true);
-    expect(s.reduce_motion).toBe(false);
+    expect(s.motion).toBe('system');
     expect(s.ui_scale).toBe(100);
-    const bad = settingsFromBackend({ date_format: 'roman', toolbar_labels: 'maybe', toast_position: 'center', ui_scale: 333 }, null);
-    expect([bad.date_format, bad.toolbar_labels, bad.toast_position, bad.ui_scale]).toEqual(['relative', 'auto', 'bottom-right', 100]);
+    const bad = settingsFromBackend({ date_format: 'roman', toolbar_labels: 'maybe', toast_position: 'center', ui_scale: 333, motion: 'slow' }, null);
+    expect([bad.date_format, bad.toolbar_labels, bad.toast_position, bad.ui_scale, bad.motion]).toEqual(['relative', 'auto', 'bottom-right', 100, 'system']);
   });
 
   it('round-trips through the backend payload', () => {
     const ui = settingsFromBackend({
       date_format: 'custom', date_format_custom: 'D MMM', avatar_style: 'initials', toolbar_labels: 'off',
-      toast_position: 'top-left', commit_spellcheck: false, reduce_motion: true, ui_scale: 125,
+      toast_position: 'top-left', commit_spellcheck: false, motion: 'off', ui_scale: 125,
     }, null);
     const out = settingsToBackend(ui, {});
     expect(out).toMatchObject({
       date_format: 'custom', date_format_custom: 'D MMM', avatar_style: 'initials', toolbar_labels: 'off',
-      toast_position: 'top-left', commit_spellcheck: false, reduce_motion: true, ui_scale: 125,
+      toast_position: 'top-left', commit_spellcheck: false, motion: 'off', reduce_motion: true, ui_scale: 125,
     });
+    // On is stored as such; the legacy flag only says "reduce" for Off.
+    expect(settingsToBackend({ ...ui, motion: 'on' }, {})).toMatchObject({ motion: 'on', reduce_motion: false });
   });
 });

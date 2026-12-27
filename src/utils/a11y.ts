@@ -5,7 +5,40 @@ const TABBABLE = [
   'select:not([disabled])', 'textarea:not([disabled])', '[tabindex]:not([tabindex="-1"])',
 ].join(',');
 
-const FIELDS = 'input:not([type=hidden]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly]), select:not([disabled])';
+// Text entry only: landing on a checkbox (a footer "Skip hooks") or a select halfway down a page invites a reflexive Space.
+const FIELDS = 'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([disabled]):not([readonly]), textarea:not([disabled]):not([readonly]), select:not([disabled])';
+
+/**
+ * The last input modality, tracked for the whole app (capture phase, so no handler can hide it). A dialog
+ * opened from the keyboard (shortcut, palette, Shift+F10) must show where Enter will land; one opened with
+ * the pointer starts quiet. Until the first input, a script-opened dialog counts as pointer-opened.
+ */
+let lastInput: 'pointer' | 'keyboard' = 'pointer';
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerdown', () => { lastInput = 'pointer'; }, true);
+  window.addEventListener('keydown', () => { lastInput = 'keyboard'; }, true);
+}
+
+/**
+ * The last element focused outside a menu. A dialog opened from a menu item cannot return focus to that item (the
+ * menu is gone when the dialog closes): it returns it to what had focus before the menu opened (row, graph, button).
+ */
+let lastOutsideMenu: HTMLElement | null = null;
+/** The last focus was in a menu: only then does a dialog fall back to `lastOutsideMenu`. */
+let menuFocusedLast = false;
+if (typeof document !== 'undefined') {
+  document.addEventListener('focusin', (e) => {
+    const t = e.target;
+    if (!(t instanceof HTMLElement) || t === document.body) return;
+    menuFocusedLast = !!t.closest('[role="menu"]');
+    if (!menuFocusedLast) lastOutsideMenu = t;
+  }, true);
+}
+
+/** The modality of the last user input: 'keyboard' after a key press, 'pointer' after a click or tap. */
+export function lastInputModality(): 'pointer' | 'keyboard' {
+  return lastInput;
+}
 
 /** Pure index arithmetic for list navigation; -1 when the key is not a navigation key. */
 export function nextIndex(current: number, count: number, key: string, wrap = true): number {
@@ -47,7 +80,29 @@ export function trapTab(e: KeyboardEvent, root: HTMLElement): boolean {
 
 const NAV_KEYS = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
 
-function quietFocus(el: HTMLElement): void {
+const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file', 'image']);
+
+// A text field keeps its ring and caret even after a pointer open: it is where typing goes.
+function isTextEntry(el: HTMLElement): boolean {
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (el instanceof HTMLInputElement) return !NON_TEXT_INPUTS.has(el.type);
+  return el.isContentEditable;
+}
+
+/** Arrow keys move the checked radio inside a role="radiogroup" (APG radio group): focus follows and the radio is clicked. */
+export function onRadioKey(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+  if (!['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'].includes(e.key)) return;
+  const cards = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')];
+  const key = e.key === 'ArrowLeft' ? 'ArrowUp' : e.key === 'ArrowRight' ? 'ArrowDown' : e.key;
+  const i = nextIndex(cards.indexOf(document.activeElement as HTMLElement), cards.length, key);
+  if (i < 0) return;
+  e.preventDefault();
+  cards[i]!.focus();
+  cards[i]!.click();
+}
+
+/** Focus without a ring until the user navigates with the keyboard (Tab or arrows) or the element loses focus. */
+export function quietFocus(el: HTMLElement): void {
   el.setAttribute('data-focus-quiet', '');
   const release = (e?: Event) => {
     if (e instanceof KeyboardEvent && !NAV_KEYS.has(e.key)) return;
@@ -67,6 +122,8 @@ function quietFocus(el: HTMLElement): void {
  */
 export function setupDialogFocus(root: HTMLElement, initial?: () => HTMLElement | null | undefined): () => void {
   const previous = document.activeElement as HTMLElement | null;
+  // Read now: once focus moves into the dialog, the tracker follows it there.
+  const beforeMenu = menuFocusedLast ? lastOutsideMenu : null;
   if (!root.hasAttribute('tabindex')) root.tabIndex = -1;
   queueMicrotask(() => {
     if (root.contains(document.activeElement)) return;
@@ -80,8 +137,10 @@ export function setupDialogFocus(root: HTMLElement, initial?: () => HTMLElement 
       // Only rename-style prompts pre-select; elsewhere a prefilled value (URL, path) is left unhighlighted.
       if (target.hasAttribute('data-select') || target.closest('.confirm-dialog')) target.select();
       else target.setSelectionRange(target.value.length, target.value.length);
-    } else if (target instanceof HTMLButtonElement) {
-      // A script-focused button shows no ring until the user starts navigating with the keyboard.
+    } else if (target !== root && !isTextEntry(target) && lastInput === 'pointer') {
+      // After a click, a script-focused control (button, checkbox, radio, select) shows no ring until the user
+      // starts navigating with the keyboard. After a key press the ring stays (WCAG 2.4.7): the user must see
+      // that Enter lands on Cancel.
       quietFocus(target);
     }
   });
@@ -95,13 +154,18 @@ export function setupDialogFocus(root: HTMLElement, initial?: () => HTMLElement 
   document.addEventListener('keydown', onKey);
   return () => {
     document.removeEventListener('keydown', onKey);
-    if (previous && previous.isConnected && typeof previous.focus === 'function') {
-      queueMicrotask(() => previous.focus({ preventScroll: true }));
-    }
+    // A closed menu took its item (or left focus on <body>): fall back to the element focused before the menu.
+    const usable = (el: HTMLElement | null): el is HTMLElement =>
+      !!el && el !== document.body && el.isConnected && !root.contains(el) && typeof el.focus === 'function';
+    const target = usable(previous) ? previous : usable(beforeMenu) ? beforeMenu : null;
+    if (target) queueMicrotask(() => target.focus({ preventScroll: true }));
   };
 }
 
-/** Enabled menu items of a role="menu" container, in DOM order. */
+/**
+ * Reachable menu items of a role="menu" container, in DOM order. aria-disabled rows are included (APG: a disabled
+ * menu item stays focusable, so its reason is reached); only natively disabled buttons are skipped.
+ */
 export function menuItems(menu: HTMLElement): HTMLElement[] {
   return [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]), .gmenu-item:not([disabled])')]
     .filter((el, i, all) => all.indexOf(el) === i);
@@ -119,7 +183,12 @@ export function handleMenuKey(e: KeyboardEvent, menu: HTMLElement): boolean {
 }
 
 export function focusFirstMenuItem(menu: HTMLElement): void {
-  menuItems(menu)[0]?.focus({ preventScroll: true });
+  const item = menuItems(menu)[0];
+  if (!item) return;
+  item.focus({ preventScroll: true });
+  // A right-click menu would otherwise open with a ring on its first row, which reads as a pre-selected action;
+  // a keyboard-opened menu keeps the ring so the user sees where Enter lands.
+  if (lastInput === 'pointer') quietFocus(item);
 }
 
 /** Viewport point under the bottom-left of an element: where a keyboard-opened menu appears. */

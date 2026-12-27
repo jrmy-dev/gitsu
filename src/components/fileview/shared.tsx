@@ -4,14 +4,15 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from 'so
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { appSettings } from '../../stores/appStore';
+import { diffMode } from '../../stores/repoStore';
 import { diffPrefs, diffWrap, navigateChange, registerChangeNavigator, setDiffPrefs } from '../../stores/diffPrefs';
-import { openFileView, WORKTREE } from '../../stores/fileViewStore';
 import { highlightText, segText, sideText, type Seg } from '../../utils/highlight';
 import { changeStarts, nextChange } from '../../utils/diffNav';
 import type { DiffLine, FileDiff } from '../../utils/diffParser';
 import { applyWordRanges, hunkWordRanges } from '../../utils/wordDiff';
 import type { FileContentDTO } from '../../types';
 import { shortcutHint } from '../../shortcuts';
+import { Icon } from '../../icons';
 
 /** Code text, highlighted when segments are given. */
 export function CodeText(props: { text: string; segs?: Seg[] | null }): JSX.Element {
@@ -141,7 +142,42 @@ export function useChangeNavigation(container: () => HTMLElement | undefined): v
   onCleanup(off);
 }
 
+// ── Diff layout ──────────────────────────────────────────────────────────────
+
+/** Side by side columns under this pane width are too narrow to read: Split falls back to inline. */
+export const SPLIT_MIN_WIDTH = 720;
+export const SPLIT_FALLBACK_TITLE = 'Split needs a diff panel at least 720px wide: showing inline';
+
+/**
+ * Width of a diff pane and the layout it can really show. The stored preference never changes:
+ * widening the pane brings Split back. Null width (not measured yet, no ResizeObserver) keeps the preference.
+ */
+export function createDiffLayout(): {
+  bind: (el: HTMLElement) => void;
+  width: () => number | null;
+  splitFallback: () => boolean;
+  /** Whether the pane is wide enough for Split, whatever the stored preference. */
+  splitAvailable: () => boolean;
+  effectiveMode: () => 'inline' | 'split';
+} {
+  const [width, setWidth] = createSignal<number | null>(null);
+  let ro: ResizeObserver | undefined;
+  const bind = (el: HTMLElement) => {
+    if (typeof ResizeObserver === 'undefined') return;
+    ro?.disconnect();
+    ro = new ResizeObserver(entries => setWidth(entries[0]?.contentRect.width ?? el.clientWidth));
+    ro.observe(el);
+  };
+  onCleanup(() => ro?.disconnect());
+  const splitAvailable = () => { const w = width(); return w === null || w >= SPLIT_MIN_WIDTH; };
+  const splitFallback = () => diffMode() === 'split' && !splitAvailable();
+  return { bind, width, splitFallback, splitAvailable, effectiveMode: () => (splitFallback() ? 'inline' : diffMode()) };
+}
+
 // ── Toolbar controls ─────────────────────────────────────────────────────────
+
+// An unbound action shows no key: a default it no longer answers to would mislead.
+const keyHint = (id: string) => { const k = shortcutHint(id); return k ? ` (${k})` : ''; };
 
 /** Hunks / full file, ignore whitespace, word wrap and change navigation. */
 export function DiffViewControls(props: { navigable?: boolean }): JSX.Element {
@@ -160,26 +196,12 @@ export function DiffViewControls(props: { navigable?: boolean }): JSX.Element {
       <button class="diff-tool-btn tb-p7" classList={{ active: diffWrap() }} aria-pressed={diffWrap()}
         title="Wrap long lines" onClick={() => setDiffPrefs({ wrap: !diffWrap() })}>Wrap</button>
       <Show when={props.navigable !== false}>
-        <button class="diff-tool-btn icon tb-p8" title={`Previous change (${shortcutHint('diff.prevChange') || 'Alt+↑'})`} aria-label="Previous change"
-          onClick={() => navigateChange(-1)}>↑</button>
-        <button class="diff-tool-btn icon tb-p8" title={`Next change (${shortcutHint('diff.nextChange') || 'Alt+↓'})`} aria-label="Next change"
-          onClick={() => navigateChange(1)}>↓</button>
-      </Show>
-    </>
-  );
-}
-
-/** History, blame and edit buttons for one file. */
-export function FileActionButtons(props: { repoId: string; path: string; canEdit?: boolean; rev?: string }): JSX.Element {
-  return (
-    <>
-      <button class="diff-tool-btn tb-p6" title={`File history (${shortcutHint('fileHistory') || 'palette'})`}
-        onClick={() => void openFileView(props.repoId, props.path, 'history')}>History</button>
-      <button class="diff-tool-btn tb-p6" title="Blame the whole file"
-        onClick={() => void openFileView(props.repoId, props.path, 'blame', { rev: props.rev ?? WORKTREE })}>Blame file</button>
-      <Show when={props.canEdit}>
-        <button class="diff-tool-btn tb-p5" title="Edit this file of the working tree"
-          onClick={() => void openFileView(props.repoId, props.path, 'file', { rev: WORKTREE, edit: true })}>Edit</button>
+        <span class="diff-nav-pair tb-p8" role="group" aria-label="Changes">
+          <button class="diff-tool-btn icon" title={`Previous change${keyHint('diff.prevChange')}`} aria-label="Previous change"
+            onClick={() => navigateChange(-1)}>{Icon.chev(12, 'up')}</button>
+          <button class="diff-tool-btn icon" title={`Next change${keyHint('diff.nextChange')}`} aria-label="Next change"
+            onClick={() => navigateChange(1)}>{Icon.chev(12, 'down')}</button>
+        </span>
       </Show>
     </>
   );

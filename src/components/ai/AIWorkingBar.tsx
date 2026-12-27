@@ -20,7 +20,8 @@ export function AIWorkingBar(props: { staged: number; changes: number; disabled?
         </button>
         <Show when={props.staged > 0 && props.changes > 0}>
           <button class="staging-action-btn" disabled={props.disabled} title="Compose only the staged changes" onClick={() => composeCommits('staged')}>
-            <span class="ai-label-long">Compose staged</span><span class="ai-label-short">Staged</span>
+            {/* Never shortened: a bare "Staged" reads as the section header below, not as an action. */}
+            Compose staged
           </button>
         </Show>
       </div>

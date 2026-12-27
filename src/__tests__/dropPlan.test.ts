@@ -14,8 +14,8 @@ describe('planDrop: branch onto branch', () => {
   it('offers merge and rebase of the current branch when the branches diverged', () => {
     const p = planDrop(local('feature', 'f1'), local('main', 'm1', true), state());
     expect(labels(p)).toEqual([
-      'Merge feature into main',
-      'Rebase main onto feature',
+      'Merge feature into main…',
+      'Rebase main onto feature…',
       'Interactive rebase main onto feature…',
       'Reset main to feature (soft)…',
       'Reset main to feature (mixed)…',
@@ -26,15 +26,15 @@ describe('planDrop: branch onto branch', () => {
 
   it('rebases the dragged branch when it is the current one', () => {
     const p = planDrop(local('feature', 'f1', true), local('main', 'm1'), state({ current: 'feature' }));
-    expect(labels(p)).toContain('Rebase feature onto main');
-    expect(labels(p)).toContain('Merge main into feature');
-    expect(labels(p)).not.toContain('Merge feature into main');
+    expect(labels(p)).toContain('Rebase feature onto main…');
+    expect(labels(p)).toContain('Merge main into feature…');
+    expect(labels(p)).not.toContain('Merge feature into main…');
   });
 
   it('offers a fast-forward only when the target is behind and has nothing of its own', () => {
     const ff = planDrop(local('feature', 'f1'), local('main', 'm1', true), state({ targetOnly: 0 }));
     expect(labels(ff)[0]).toBe('Fast-forward main to feature');
-    expect(labels(ff)).not.toContain('Merge feature into main');
+    expect(labels(ff)).not.toContain('Merge feature into main…');
     expect(labels(planDrop(local('feature', 'f1'), local('main', 'm1', true), state()))).not.toContain('Fast-forward main to feature');
   });
 
@@ -91,12 +91,12 @@ describe('planDrop: commits', () => {
 
   it('disables the cherry-pick of a commit already on the branch', () => {
     const item = planDrop(commit('abcdef123'), local('main', 'm1', true), state({ sourceOnly: 0 })).groups[0][0];
-    expect(item.disabled).toBe('Already in main');
+    expect(item.disabled).toBe('main already contains this commit');
   });
 
   it('checks out another branch first, only with a clean tree', () => {
     const item = planDrop(commit('abcdef123'), local('feature', 'f1'), state()).groups[0][0];
-    expect(item.label).toBe('Checkout feature and cherry-pick abcdef1');
+    expect(item.label).toBe('Check out feature and cherry-pick abcdef1');
     expect(item.action).toEqual({ kind: 'cherry-pick', sha: 'abcdef123', checkout: 'feature' });
     expect(planDrop(commit('abcdef123'), local('feature', 'f1'), state({ clean: false })).groups[0][0].disabled).toMatch(/stash/);
     expect(planDrop(commit('abcdef123'), remote('origin/main', 'o1'), state()).groups).toEqual([]);
@@ -104,7 +104,7 @@ describe('planDrop: commits', () => {
 
   it('resets the current branch dropped on a commit, never another branch', () => {
     const p = planDrop(local('main', 'm1', true), commit('abcdef123'), state());
-    expect(labels(p)).toEqual(['Rebase main onto abcdef1', 'Reset main to abcdef1 (soft)…', 'Reset main to abcdef1 (mixed)…', 'Reset main to abcdef1 (hard)…']);
+    expect(labels(p)).toEqual(['Rebase main onto abcdef1…', 'Reset main to abcdef1 (soft)…', 'Reset main to abcdef1 (mixed)…', 'Reset main to abcdef1 (hard)…']);
     expect(planDrop(local('feature', 'f1'), commit('abcdef123'), state()).groups).toEqual([]);
     expect(canDropOn(local('feature', 'f1'), commit('abcdef123'))).toBe(false);
   });
@@ -117,7 +117,7 @@ describe('planDrop: commits', () => {
     expect(ok.disabled).toBeUndefined();
     expect(rebase({ sourceOnly: 1, targetOnly: 1 }).hint).toBe('1 commit replayed');
     expect(rebase({ sourceOnly: 500, targetOnly: 1 }).hint).toBe('500+ commits replayed');
-    expect(rebase({ sourceOnly: 2, targetOnly: 0 }).disabled).toMatch(/already contains abcdef1/);
+    expect(rebase({ sourceOnly: 2, targetOnly: 0 }).disabled).toBe('main already contains this commit');
     expect(rebase({ sourceOnly: 0, targetOnly: 2 }).disabled).toMatch(/no commits of its own/);
   });
 });

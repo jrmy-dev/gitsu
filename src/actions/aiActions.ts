@@ -68,7 +68,7 @@ export async function ensureAiConsent(repoId: string, request: AiRequest): Promi
   }
   const label = AI_FEATURES.find(f => f.id === feature)?.label ?? 'This AI feature';
   const { message, detail } = describePayload(summary, label);
-  const ok = await confirm({ title: 'Send to the AI provider?', message, detail, confirmLabel: 'Send' });
+  const ok = await confirm({ title: 'Send to the AI provider?', message, detail, confirmLabel: 'Send', focusCancel: true });
   if (!ok) return false;
   try {
     await invoke('cmd_ai_acknowledge', { feature });
@@ -153,7 +153,7 @@ export const AI_ACTIONS: AppAction[] = [
     },
     run: () => { const b = getActiveRepo()?.branch; if (b && activeRepoId()) explainBranch(b); },
   },
-  { id: 'ai.styles', title: 'AI: Message styles and instructions…', category: 'Application', keywords: ['ai', 'presets', 'conventional', 'language', 'prompt'], run: () => openModal('ai-settings') },
+  { id: 'ai.styles', title: 'AI: Styles and instructions…', category: 'Application', keywords: ['ai', 'message', 'presets', 'language', 'prompt'], run: () => openModal('ai-settings', 'styles') },
 ];
 
 let registered = false;

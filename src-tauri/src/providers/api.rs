@@ -174,11 +174,13 @@ impl Api {
             return Ok(resp);
         }
         let status = resp.status();
+        let reset = rate_limit_reset(status.as_u16(), resp.headers());
         let data: Value = resp.json().await.unwrap_or_default();
         Err(format!(
-            "{}: {}",
+            "{}: {}{}",
             self.account.label(),
-            error_message(&data).unwrap_or_else(|| status.to_string())
+            error_message(&data).unwrap_or_else(|| status.to_string()),
+            reset
         ))
     }
 
@@ -249,8 +251,9 @@ impl Api {
         }
         if !resp.status().is_success() {
             let status = resp.status();
+            let reset = rate_limit_reset(status.as_u16(), resp.headers());
             let data: Value = resp.json().await.unwrap_or_default();
-            return Err(format!("{}: {}", self.account.label(), error_message(&data).unwrap_or_else(|| status.to_string())));
+            return Err(format!("{}: {}{}", self.account.label(), error_message(&data).unwrap_or_else(|| status.to_string()), reset));
         }
         resp.text().await.map_err(|e| e.to_string())
     }
@@ -265,12 +268,13 @@ impl Api {
             .await
             .map_err(|e| e.to_string())?;
         let status = resp.status();
+        let reset = rate_limit_reset(status.as_u16(), resp.headers());
         let data: Value = resp.json().await.unwrap_or_default();
         if let Some(err) = data["errors"].as_array().and_then(|e| e.first()) {
-            return Err(format!("GitHub: {}", err["message"].as_str().unwrap_or("GraphQL error")));
+            return Err(format!("GitHub: {}{}", err["message"].as_str().unwrap_or("GraphQL error"), reset));
         }
         if !status.is_success() {
-            return Err(format!("GitHub: {}", error_message(&data).unwrap_or_else(|| status.to_string())));
+            return Err(format!("GitHub: {}{}", error_message(&data).unwrap_or_else(|| status.to_string()), reset));
         }
         Ok(data["data"].clone())
     }
@@ -288,6 +292,32 @@ pub fn authorize(provider: &ProviderType, req: reqwest::RequestBuilder, token: &
             (None, bearer) => req.header("Authorization", format!("Bearer {}", bearer)),
         },
     }
+}
+
+/// " (resets in N minutes)" for a rate-limited response, empty otherwise: the UI shows it
+/// under its "Rate limit reached" notice (src/utils/hosting.ts `friendlyError` looks for it).
+fn rate_limit_reset(status: u16, headers: &reqwest::header::HeaderMap) -> String {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let wait = rate_limit_wait(status, header("x-ratelimit-remaining"), header("x-ratelimit-reset"), header("retry-after"), now);
+    wait.map(reset_suffix).unwrap_or_default()
+}
+
+/// Seconds until a rate limit lifts: `retry-after` (seconds) or `x-ratelimit-reset` (epoch
+/// seconds, GitHub and GitLab). A 403 counts only when the quota is spent (GitHub answers an
+/// exhausted quota with 403) or the service says when to retry; other 403s are permissions.
+pub(crate) fn rate_limit_wait(status: u16, remaining: Option<&str>, reset: Option<&str>, retry_after: Option<&str>, now: u64) -> Option<u64> {
+    let retry = retry_after.and_then(|v| v.trim().parse::<u64>().ok());
+    let limited = status == 429 || (status == 403 && (remaining.map(str::trim) == Some("0") || retry.is_some()));
+    if !limited {
+        return None;
+    }
+    retry.or_else(|| reset.and_then(|v| v.trim().parse::<u64>().ok()).map(|at| at.saturating_sub(now)))
+}
+
+pub(crate) fn reset_suffix(seconds: u64) -> String {
+    let minutes = seconds.div_ceil(60).max(1);
+    format!(" (resets in {} minute{})", minutes, if minutes == 1 { "" } else { "s" })
 }
 
 /// The service's explanation: `message` / `errors` (GitHub), `message` or `error` (GitLab),
@@ -331,6 +361,19 @@ pub fn has_next(provider: &ProviderType, link: Option<&str>, next_page: Option<&
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limit_reset_time() {
+        let now = 1_000_000;
+        assert_eq!(rate_limit_wait(403, Some("0"), Some("1000720"), None, now), Some(720));
+        assert_eq!(rate_limit_wait(429, None, None, Some("90"), now), Some(90));
+        assert_eq!(rate_limit_wait(403, Some("12"), Some("1000720"), None, now), None, "a permission 403");
+        assert_eq!(rate_limit_wait(429, None, None, None, now), None);
+        assert_eq!(rate_limit_wait(404, Some("0"), Some("1000720"), None, now), None);
+        assert_eq!(reset_suffix(720), " (resets in 12 minutes)");
+        assert_eq!(reset_suffix(61), " (resets in 2 minutes)");
+        assert_eq!(reset_suffix(0), " (resets in 1 minute)");
+    }
 
     #[test]
     fn error_messages() {

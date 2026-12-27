@@ -19,6 +19,10 @@ pub struct RemoteInfo {
     /// The URL is on a hosting service Gitsu builds web links for (set by `cmd_get_remotes`).
     #[serde(default)]
     pub hosted: bool,
+    /// Gitsu can call the service's API for this URL: GitHub, GitLab or Bitbucket cloud, or a
+    /// connected self-hosted server (set by `cmd_get_remotes`). Links-only hosts are `hosted` only.
+    #[serde(default)]
+    pub api: bool,
 }
 
 /// Result of one remote in an action run on several remotes.
@@ -118,6 +122,7 @@ pub fn list_remotes(repo_path: &str) -> GitResult<Vec<RemoteInfo>> {
             url: remote.url().unwrap_or("").to_string(),
             push_url: remote.pushurl().map(str::to_string),
             hosted: false,
+            api: false,
         });
     }
     Ok(out)

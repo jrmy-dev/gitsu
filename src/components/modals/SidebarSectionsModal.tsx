@@ -8,11 +8,10 @@ export function SidebarSectionsModal() {
   return (
     <ModalFrame
       title="Sidebar sections"
-      subtitle="Choose which sections the sidebar shows"
       width={380}
-      footer={<button class="btn-primary" onClick={closeModal}>Done</button>}
+      footer={<button class="btn-secondary" onClick={closeModal}>Done</button>}
     >
-      <div class="modal-form" role="group" aria-label="Sidebar sections">
+      <div class="modal-form sidebar-sections" role="group" aria-label="Sidebar sections">
         <For each={SIDEBAR_SECTION_KEYS}>
           {(key) => (
             <label class="form-checkbox">
@@ -21,7 +20,7 @@ export function SidebarSectionsModal() {
             </label>
           )}
         </For>
-        <p class="modal-hint">Sections without content, such as LFS or GitFlow, only appear when the repository uses them.</p>
+        <p class="modal-hint">Turn off a section to hide it. LFS is listed only when Git LFS is installed or the repository uses it.</p>
       </div>
     </ModalFrame>
   );

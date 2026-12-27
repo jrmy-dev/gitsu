@@ -116,15 +116,17 @@ describe('compose plan editing', () => {
 describe('AI styles', () => {
   it('toggles only the presets a feature accepts', () => {
     let s = emptyStyles();
-    s = togglePreset(s, 'commit', 'conventional');
-    s = togglePreset(s, 'explain', 'conventional');
-    expect(styleOf(s, 'commit').presets).toEqual(['conventional']);
+    s = togglePreset(s, 'commit', 'summary50');
+    s = togglePreset(s, 'explain', 'summary50');
+    expect(styleOf(s, 'commit').presets).toEqual(['summary50']);
     expect(styleOf(s, 'explain').presets).toEqual([]);
-    s = togglePreset(s, 'commit', 'conventional');
+    s = togglePreset(s, 'commit', 'summary50');
     expect(styleOf(s, 'commit').presets).toEqual([]);
     s = withStyle(s, 'pr', { custom: 'Use headings', presets: ['issue'] });
     expect(styleCount(s, 'pr')).toBe(2);
     expect(presetsFor('conflict')).toEqual(['concise', 'language']);
+    // The commit-format template is the one source of the message format.
+    expect(presetsFor('commit')).not.toContain('conventional');
   });
 
   it('describes what will be sent', () => {
@@ -135,7 +137,7 @@ describe('AI styles', () => {
     const { message, detail } = describePayload(summary, 'Explain');
     expect(message).toContain('3 files (2.0 KB');
     expect(message).toContain('shortened');
-    expect(detail).toContain('Never sent (may contain secrets): .env');
+    expect(detail).toContain('Not sent (may contain secrets): .env');
     expect(formatBytes(10)).toBe('10 B');
   });
 });
@@ -193,5 +195,50 @@ describe('confidenceLabel', () => {
   it('writes the badge in sentence case', () => {
     expect(confidenceLabel('high')).toBe('High confidence');
     expect(confidenceLabel('low')).toBe('Low confidence');
+  });
+});
+
+describe('AI settings dirty state', () => {
+  const settle = () => new Promise(r => setTimeout(r, 0));
+  const answer = (model: string) => (cmd: string) => {
+    if (cmd === 'cmd_get_ai_settings') return Promise.resolve({ provider: 'openrouter', model, base_url: null, template: 'conventional', has_key: true });
+    if (cmd === 'cmd_ai_list_models') return Promise.resolve({ models: [{ id: 'openrouter/auto', name: 'Auto', context_length: null, free: false }], source: 'live', error: null, current_known: model === 'openrouter/auto' });
+    if (cmd === 'cmd_get_ai_styles') return Promise.resolve(emptyStyles());
+    return Promise.resolve(null);
+  };
+
+  async function mount(model: string) {
+    mockInvoke.mockReset();
+    mockInvoke.mockImplementation(answer(model));
+    const { render } = await import('solid-js/web');
+    const { AISettingsForm, aiFormDirty } = await import('../components/modals/AISettings');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => AISettingsForm(), host);
+    for (let i = 0; i < 5; i++) await settle();
+    const save = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Save')!;
+    return { host, save, aiFormDirty, done: () => { dispose(); host.remove(); } };
+  }
+
+  // A false positive would ask "Discard the AI changes?" on every tab change after opening the AI tab.
+  it('is clean after a load, also with a saved model the provider no longer lists', async () => {
+    for (const model of ['openrouter/auto', 'retired/model']) {
+      const m = await mount(model);
+      expect(m.aiFormDirty()).toBe(false);
+      expect(m.save.disabled).toBe(true);
+      m.done();
+    }
+  });
+
+  it('becomes dirty when a key is typed, and clean again on unmount', async () => {
+    const m = await mount('openrouter/auto');
+    const key = m.host.querySelector<HTMLInputElement>('#ai-api-key')!;
+    key.value = 'sk-test';
+    key.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    expect(m.aiFormDirty()).toBe(true);
+    expect(m.save.disabled).toBe(false);
+    expect(m.host.querySelector('#ai-save-why')?.textContent).toBe('Unsaved changes');
+    m.done();
+    expect(m.aiFormDirty()).toBe(false);
   });
 });

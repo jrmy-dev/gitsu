@@ -1,8 +1,9 @@
 import { createSignal, createEffect, createMemo, createResource, For, Show, Suspense, lazy, on } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './modals/ModalFrame';
-import { activeModal, appSettings, closeModal } from '../stores/appStore';
-import { effectiveSettings } from '../stores/repoSettings';
+import { activeModal, closeModal } from '../stores/appStore';
+import { togglePanel } from '../stores/layoutStore';
+import { requestComposerFocus } from '../utils/composerState';
 import { getActiveRepo } from '../stores/repoStore';
 import { showToast } from './Toast';
 import { confirm } from './ConfirmDialog';
@@ -13,9 +14,11 @@ import type { ConflictDetails, ConflictFile, RebaseResult } from '../types';
 import { AIConflictAssist } from './ai/AIConflictAssist';
 import { openMergeTool } from '../externalTools';
 import type { MergeSnapshot, MergeToolControl } from './mergetool/MergeTool';
-import { editLegend, isRegularFileMode, sideDetail, sideRoles } from '../utils/mergeTool';
+import { editLegend, isRegularFileMode, sideDetail, sideNote, sideRoles, splitSideSha } from '../utils/mergeTool';
 import { abortCopy } from '../utils/dialogCopy';
 import { detectEol, hasMixedEol } from '../utils/textFile';
+import { diffIds, splitLines } from '../utils/diff3';
+import { Icon } from '../icons';
 
 const MergeTool = lazy(() => import('./mergetool/MergeTool'));
 const ConflictTextEditor = lazy(() => import('./mergetool/ConflictTextEditor'));
@@ -23,12 +26,49 @@ const ConflictTextEditor = lazy(() => import('./mergetool/ConflictTextEditor'));
 type Choice = 'merge' | 'ours' | 'theirs' | 'both' | 'manual';
 
 const CHOICES: { value: Choice; label: string; hint: string }[] = [
-  { value: 'merge',  label: 'Merge',  hint: 'Built-in 3-way merge: resolve each conflict, edit the result' },
+  // "Merge" alone would read as the Git operation, next to the external merge tool button.
+  { value: 'merge',  label: '3-way merge',  hint: 'Built-in 3-way merge: resolve each conflict, edit the result' },
   { value: 'ours',   label: 'Current', hint: 'Keep the Current version' },
   { value: 'theirs', label: 'Incoming', hint: 'Take the Incoming version' },
   { value: 'both',   label: 'Both',   hint: 'Current followed by Incoming' },
   { value: 'manual', label: 'Edit',   hint: 'Edit the merged file by hand' },
 ];
+
+/** Lines of a text without their terminators; a final newline does not open an empty last line. */
+const textLines = (text: string): string[] => splitLines(text).map(l => l.replace(/\r?\n$/, ''));
+
+/** Indexes of the lines of `side` that differ from `base`, by the line diff the merge tool uses. */
+function linesChangedFromBase(base: string | null, side: string): Set<number> {
+  const changed = new Set<number>();
+  if (base == null) return changed;
+  const ids = new Map<string, number>();
+  const idOf = (l: string) => { let v = ids.get(l); if (v === undefined) { v = ids.size; ids.set(l, v); } return v; };
+  const b = textLines(base).map(idOf);
+  for (const h of diffIds(b, textLines(side).map(idOf))) for (let i = h.nStart; i < h.nEnd; i++) changed.add(i);
+  return changed;
+}
+
+/**
+ * One side of the conflict as numbered lines; with a base, the lines that side changed are tinted
+ * (`tint`), so the plain view shows where the two versions part ways without opening the merge tool.
+ */
+function ConflictPaneCode(props: { text: string; base?: string | null; tint?: 'current' | 'incoming' }) {
+  const lines = createMemo(() => textLines(props.text));
+  const changed = createMemo(() => (props.tint ? linesChangedFromBase(props.base ?? null, props.text) : new Set<number>()));
+  return (
+    <pre class="conflict-pane-code has-gutter">
+      <span class="cpl-body">
+        <For each={lines()}>
+          {(line, i) => (
+            <span class="cpl" classList={{ [`changed-${props.tint}`]: !!props.tint && changed().has(i()) }}>
+              <span class="cpl-ln" aria-hidden="true">{i() + 1}</span>{line}
+            </span>
+          )}
+        </For>
+      </span>
+    </pre>
+  );
+}
 
 export function ConflictResolver() {
   const repoId = () => getActiveRepo()?.id;
@@ -39,9 +79,9 @@ export function ConflictResolver() {
   const [activePath, setActivePath] = createSignal<string | null>(null);
   const [choices, setChoices] = createSignal<Record<string, Choice>>({});
   const [manualText, setManualText] = createSignal<Record<string, string>>({});
-  const [message, setMessage] = createSignal(fromBranch() ? `Merge branch '${fromBranch()}'` : '');
+  // Files typed into: the marker legend has done its job once the user is editing.
+  const [typedIn, setTypedIn] = createSignal<Set<string>>(new Set());
   const [busy, setBusy] = createSignal<string | null>(null);
-  const [skipHooks, setSkipHooks] = createSignal(effectiveSettings(repoId()).skip_hooks_by_default);
 
   const [conflicts, { refetch }] = createResource(repoId, async (id) => {
     try {
@@ -83,6 +123,7 @@ export function ConflictResolver() {
   };
 
   // Rebase swaps the sides: "ours" is the branch being rebased onto, "theirs" the replayed commit.
+  // Raw backend labels: they end up in the saved marker lines; `sideDetail` dresses them for display.
   const oursLabel = () => {
     const d = activePath() ? detailsFor(activePath()!)?.data : null;
     if (d?.ours_label) return d.ours_label;
@@ -96,7 +137,15 @@ export function ConflictResolver() {
   };
 
   const roles = () => sideRoles(opState() === 'rebase' ? 'rebase' : 'merge');
-  const paneTitle = (role: string, label: string) => (sideDetail(label) ? `${role} · ${sideDetail(label)}` : role);
+  const paneTitle = (role: string, label: string) =>
+    `${sideDetail(label) ? `${role} · ${sideDetail(label)}` : role}${sideNote(label) ? ` (${sideNote(label)})` : ''}`;
+  // Only the role is coloured; the commit id after it is code, like everywhere else.
+  const paneDetail = (label: string) => {
+    const d = sideDetail(label);
+    if (!d) return null;
+    const { sha, rest } = splitSideSha(d);
+    return <> · {sha ? <><code>{sha}</code>{rest}</> : rest}</>;
+  };
 
   // Text files on both sides open in the built-in merge tool; others keep whole-side choices.
   const mergeable = (path: string) => {
@@ -139,9 +188,10 @@ export function ConflictResolver() {
     const content = choice === 'manual' ? manualFor(file.path) : null;
     if (content !== null && /^(<{7}|={7}|>{7})/m.test(content)) {
       const ok = await confirm({
-        title: 'Conflict markers remain',
-        message: `${file.path} still contains <<<<<<< / ======= / >>>>>>> markers. Mark it resolved anyway?`,
+        title: `Mark ${file.path} resolved with markers left?`,
+        message: `${file.path} still contains <<<<<<< / ======= / >>>>>>> markers.`,
         confirmLabel: 'Mark resolved',
+        warn: true,
       });
       if (!ok) return;
     }
@@ -158,9 +208,10 @@ export function ConflictResolver() {
     const current = detailsFor(file.path)?.data?.current ?? '';
     if (/^(<{7}|={7}|>{7})/m.test(current)) {
       const ok = await confirm({
-        title: 'Conflict markers remain',
-        message: `${file.path} on disk still contains <<<<<<< / ======= / >>>>>>> markers. Mark it resolved anyway?`,
+        title: `Mark ${file.path} resolved with markers left?`,
+        message: `${file.path} on disk still contains <<<<<<< / ======= / >>>>>>> markers.`,
         confirmLabel: 'Mark resolved',
+        warn: true,
       });
       if (!ok) return;
     }
@@ -187,7 +238,20 @@ export function ConflictResolver() {
     } finally {
       setBusy(null);
     }
+    if (ok && commitsResult() && loaded() && remaining() === 0 && resolved().length > 0) handOffToComposer();
     return ok;
+  }
+
+  /**
+   * The last conflict of a merge, cherry-pick or revert is resolved: the commit is the composer's (one place
+   * to write it, with its templates, hooks and push options), so the resolver closes and hands it the focus.
+   */
+  function handOffToComposer() {
+    const op = opLabel(opState()).toLowerCase();
+    closeModal();
+    togglePanel('right', false);
+    requestComposerFocus();
+    showToast('Conflicts resolved', 'success', `Commit the ${op} from the commit panel.`);
   }
 
   /** Output of the built-in merge tool, written and staged. */
@@ -220,13 +284,7 @@ export function ConflictResolver() {
     try {
       await exclusive(id, 'finish', async () => {
         try {
-          if (commitsResult()) {
-            // Also concludes cherry-pick / revert (keeping the original author); null message = git's default.
-            const sha = await invoke<string>('cmd_complete_merge', {
-              repoId: id, message: message().trim() || null, skipHooks: skipHooks(),
-            });
-            showToast(`${opLabel(opState())} completed`, 'success', typeof sha === 'string' ? sha.slice(0, 7) : undefined);
-          } else if (continuesWithSequencer(opState())) {
+          if (continuesWithSequencer(opState())) {
             const res = await invoke<RebaseResult>('cmd_continue_rebase', { repoId: id });
             if (!res.success) {
               // Stopped again: on the next conflicts stay here; an edit stop goes to the banner.
@@ -236,18 +294,10 @@ export function ConflictResolver() {
               showToast(`${opLabel(opState())} completed`, 'success', res.message || undefined);
             }
           } else {
-            showToast('Conflicts resolved', 'success', 'Resolved files are staged — commit them from the staging panel.');
+            showToast('Conflicts resolved', 'success', 'Resolved files are staged: commit them from the staging panel.');
           }
           closeModal();
         } catch (e) {
-          // A cherry-pick / revert sequence that stopped on the next commit's conflicts.
-          const st = commitsResult() ? await detectRepoState(id).catch(() => null) : null;
-          if (st && st.kind !== 'none' && st.conflicts > 0) {
-            showToast(`${opLabel(opState())} stopped on the next commit`, 'warn', errorMessage(e));
-            setResolved([]);
-            await refetch();
-            return;
-          }
           toastError(e, continuesWithSequencer(opState()) ? `Could not continue the ${opLabel(opState()).toLowerCase()}` : `Could not complete ${opLabel(opState()).toLowerCase()}`);
         }
       });
@@ -278,19 +328,24 @@ export function ConflictResolver() {
     }
   }
 
-  const finishLabel = () => continuesWithSequencer(opState()) ? (opState() === 'am' ? 'Continue applying patches' : 'Continue rebase') : commitsResult() ? `Commit ${opLabel(opState()).toLowerCase()}` : 'Done';
+  const finishLabel = () => continuesWithSequencer(opState()) ? (opState() === 'am' ? 'Continue applying patches' : 'Continue rebase') : 'Done';
   const title = () => opState() === 'none' ? 'Resolve conflicts' : `Resolve ${opLabel(opState()).toLowerCase()} conflicts`;
+  const allResolved = () => loaded() && remaining() === 0 && resolved().length > 0;
+  // One file needs no rail (the hunk header names it), nor does the all-resolved state.
+  const resolvedOnly = () => resolved().filter(p => !conflicts()?.some(f => f.path === p));
+  const showRail = () => !allResolved() && (conflicts()?.length ?? 0) + resolvedOnly().length > 1;
 
   return (
     <ModalFrame
       title={title()}
-      subtitle={fromBranch() ? `Merging ${fromBranch()} into ${getActiveRepo()?.branch ?? 'HEAD'}` : 'Pick a side or edit each conflicted file, then continue'}
+      subtitle={allResolved() ? 'All conflicts resolved' : fromBranch() ? `Merging ${fromBranch()} into ${getActiveRepo()?.branch ?? 'HEAD'}` : `Pick a side or edit each conflicted file, then ${commitsResult() ? `commit the ${opLabel(opState()).toLowerCase()} from the commit panel` : 'continue'}`}
       width="min(1500px, 96vw)"
       busy={busy() !== null}
       footer={
         <>
           <Show when={opState() !== 'none'}>
-            <button class="btn-secondary is-destructive" disabled={busy() !== null} onClick={abort}>
+            {/* Neutral like Skip commit: the abort confirm carries the danger. */}
+            <button class="btn-secondary" disabled={busy() !== null} onClick={abort}>
               Abort {opLabel(opState()).toLowerCase()}
             </button>
           </Show>
@@ -300,26 +355,32 @@ export function ConflictResolver() {
             </button>
           </Show>
           <div class="conflict-footer-status">
-            <Show when={loaded()}>
+            {/* Once the subtitle says "All conflicts resolved", a footer status would only repeat it. */}
+            <Show when={loaded() && !allResolved()}>
               {remaining() > 0
-                ? <span class="conflict-status-bad">{remaining()} unresolved · cannot continue</span>
-                : <span class="conflict-status-ok">All conflicts resolved</span>}
+                ? <span class="conflict-status-bad"><span class="conflict-status-icon" aria-hidden="true">{Icon.warning(12)}</span>{remaining()} file{remaining() === 1 ? '' : 's'} left to resolve</span>
+                : <span class="conflict-status-ok">{commitsResult() ? 'Ready to commit' : continuesWithSequencer(opState()) ? 'Ready to continue' : 'Files staged'}</span>}
             </Show>
           </div>
           <button class="btn-secondary" disabled={busy() !== null} onClick={closeModal}>Close</button>
-          <button class="btn-primary" disabled={!loaded() || remaining() > 0 || busy() !== null} onClick={finish}>
-            {busy() === 'finish' ? 'Working…' : finishLabel()}
-          </button>
+          {/* A merge, cherry-pick or revert is committed from the composer: the resolver has no commit action of its own. */}
+          <Show when={!commitsResult()}>
+            <button class="btn-primary" disabled={!loaded() || remaining() > 0 || busy() !== null} aria-busy={busy() === 'finish' ? 'true' : undefined} onClick={finish}>
+              {busy() === 'finish' ? 'Working…' : finishLabel()}
+            </button>
+          </Show>
         </>
       }
     >
       <div class="conflict-resolver">
+        <Show when={showRail()}>
         <div class="conflict-file-list">
           <For each={conflicts() ?? []}>
             {(f) => (
               <button
                 class="conflict-file-row"
                 classList={{ active: activePath() === f.path }}
+                aria-current={activePath() === f.path ? 'true' : undefined}
                 onClick={() => setActivePath(f.path)}
                 title={f.path}
               >
@@ -328,7 +389,7 @@ export function ConflictResolver() {
               </button>
             )}
           </For>
-          <For each={resolved().filter(p => !conflicts()?.some(f => f.path === p))}>
+          <For each={resolvedOnly()}>
             {(p) => (
               <div class="conflict-file-row resolved" title={p}>
                 <span class="conflict-dot conflict-dot-ok" />
@@ -337,6 +398,7 @@ export function ConflictResolver() {
             )}
           </For>
         </div>
+        </Show>
 
         <div class="conflict-hunks">
           <Show when={conflicts.loading && !conflicts()}>
@@ -345,31 +407,13 @@ export function ConflictResolver() {
 
           <Show when={loaded() && remaining() === 0}>
             <div class="conflict-empty">
-              <Show
-                when={commitsResult()}
-                fallback={
-                  <span>
-                    {continuesWithSequencer(opState())
-                      ? `All conflicts resolved. Click “${finishLabel()}” to apply the remaining commits.`
-                      : resolved().length ? `All conflicts resolved. Click “${finishLabel()}” to close; the files are staged, ready to commit from the staging panel.` : 'No conflicted files in this repository.'}
-                  </span>
-                }
-              >
-                <div class="conflict-commit-box">
-                  <span>All conflicts resolved. Check the commit message, then click “{finishLabel()}”.</span>
-                  <textarea
-                    class="form-input conflict-commit-msg"
-                    placeholder="Commit message (leave empty for git's default)"
-                    spellcheck={appSettings().commit_spellcheck}
-                    value={message()}
-                    onInput={e => setMessage(e.currentTarget.value)}
-                  />
-                  <label class="conflict-skip-hooks" title="Commit without running the pre-commit and commit-msg hooks (like git commit --no-verify)">
-                    <input type="checkbox" checked={skipHooks()} onChange={e => setSkipHooks(e.currentTarget.checked)} />
-                    Skip hooks
-                  </label>
-                </div>
-              </Show>
+              <span>
+                {commitsResult()
+                  ? `No conflicted files. Commit the ${opLabel(opState()).toLowerCase()} from the commit panel.`
+                  : continuesWithSequencer(opState())
+                    ? `Click “${finishLabel()}” to apply the remaining commits.`
+                    : resolved().length ? `Click “${finishLabel()}” to close; the files are staged, ready to commit from the staging panel.` : 'No conflicted files in this repository.'}
+              </span>
             </div>
           </Show>
 
@@ -377,13 +421,15 @@ export function ConflictResolver() {
             {(file) => (
               <div class="conflict-hunk-card">
                 <div class="conflict-hunk-header">
+                  <Show when={!showRail()}><span class="conflict-dot conflict-dot-bad" aria-hidden="true" /></Show>
                   <span class="conflict-hunk-label" title={file().path}>{file().path}</span>
-                  <div class="conflict-chips">
+                  <div class="conflict-chips" role="group" aria-label="Resolution">
                     <For each={choicesFor(file().path)}>
                       {(c) => (
                         <button
                           class="conflict-chip"
                           classList={{ active: choiceFor(file().path) === c.value }}
+                          aria-pressed={choiceFor(file().path) === c.value}
                           title={c.hint}
                           onClick={() => setChoice(file().path, c.value)}
                         >
@@ -392,6 +438,19 @@ export function ConflictResolver() {
                       )}
                     </For>
                   </div>
+                  {/* The chips' narrow-window form (layout.css swaps them at 1100px): one control keeps the header on one row. */}
+                  <select
+                    class="form-input conflict-view-select"
+                    aria-label="Resolution"
+                    value={choiceFor(file().path) ?? ''}
+                    onChange={e => { const v = e.currentTarget.value as Choice; if (v) setChoice(file().path, v); }}
+                  >
+                    <Show when={!choiceFor(file().path)}><option value="" disabled>Choose…</option></Show>
+                    <For each={choicesFor(file().path)}>
+                      {/* `selected` too: the merge option appears with the details, in the same update that picks it. */}
+                      {(c) => <option value={c.value} title={c.hint} selected={choiceFor(file().path) === c.value}>{c.label}</option>}
+                    </For>
+                  </select>
                   <Show when={!detailsFor(file().path)?.data?.lfs && choiceFor(file().path) !== 'merge'}>
                     <button
                       class="btn-secondary conflict-resolve-btn"
@@ -399,7 +458,7 @@ export function ConflictResolver() {
                       title="Resolve in the merge tool chosen in Settings › Tools; Gitsu offers to mark the file resolved when it closes"
                       onClick={() => { const id = repoId(); if (id) void openMergeTool(id, file().path); }}
                     >
-                      Merge tool
+                      External merge tool…
                     </button>
                   </Show>
                   <button
@@ -465,22 +524,31 @@ export function ConflictResolver() {
                   fallback={
                     <div class="conflict-three-pane">
                       <div class="conflict-pane" classList={{ chosen: ['ours', 'both'].includes(choiceFor(file().path) ?? '') }}>
-                        <div class="conflict-pane-header conflict-ours">{paneTitle(roles().current, oursLabel())}</div>
-                        <pre class="conflict-pane-code">{file().ours}</pre>
+                        <div class="conflict-pane-header conflict-ours" title={paneTitle(roles().current, oursLabel())}>
+                          <span class="side">{roles().current}</span>{paneDetail(oursLabel())}
+                        </div>
+                        <ConflictPaneCode text={file().ours} base={file().base} tint="current" />
                       </div>
                       <div class="conflict-pane conflict-pane-base">
                         <div class="conflict-pane-header">Base</div>
-                        <pre class="conflict-pane-code">{file().base ?? '(no common ancestor)'}</pre>
+                        <Show when={file().base != null} fallback={<pre class="conflict-pane-code">(no common ancestor)</pre>}>
+                          <ConflictPaneCode text={file().base!} />
+                        </Show>
                       </div>
                       <div class="conflict-pane" classList={{ chosen: ['theirs', 'both'].includes(choiceFor(file().path) ?? '') }}>
-                        <div class="conflict-pane-header conflict-theirs">{paneTitle(roles().incoming, theirsLabel())}</div>
-                        <pre class="conflict-pane-code">{file().theirs}</pre>
+                        <div class="conflict-pane-header conflict-theirs" title={paneTitle(roles().incoming, theirsLabel())}>
+                          <span class="side">{roles().incoming}</span>{paneDetail(theirsLabel())}
+                        </div>
+                        <ConflictPaneCode text={file().theirs} base={file().base} tint="incoming" />
                       </div>
                     </div>
                   }
                 >
                   <Show when={manualReady(file().path)} fallback={<div class="conflict-empty"><span class="spinner" /> Loading file…</div>}>
-                  <div class="conflict-edit-legend" role="note">{editLegend(roles())}</div>
+                  <Show when={!typedIn().has(file().path)}>
+                    {/* The shared legend ends on the bare instruction; here it also says when to do it. */}
+                    <div class="conflict-edit-legend" role="note">{editLegend(roles()).replace(/Delete the marker lines\.$/, 'Delete the marker lines once each block reads right.')}</div>
+                  </Show>
                   <Show when={hasMixedEol(detailsFor(file().path)?.data?.current ?? '')}>
                     <div class="dv-notice">This file mixes CRLF and LF line endings: saving writes {detectEol(detailsFor(file().path)?.data?.current ?? '', 'lf').toUpperCase()} everywhere.</div>
                   </Show>
@@ -489,7 +557,10 @@ export function ConflictResolver() {
                       <Suspense fallback={<div class="conflict-empty"><span class="spinner" /> Loading file…</div>}>
                         <ConflictTextEditor
                           text={manualFor(path)}
-                          onInput={v => setManualText(prev => ({ ...prev, [path]: v }))}
+                          onInput={v => {
+                            setManualText(prev => ({ ...prev, [path]: v }));
+                            if (!typedIn().has(path)) setTypedIn(prev => new Set(prev).add(path));
+                          }}
                         />
                       </Suspense>
                     )}

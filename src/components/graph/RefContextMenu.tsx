@@ -1,26 +1,30 @@
 import { createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { confirm, promptText } from '../ConfirmDialog';
+import { promptText } from '../ConfirmDialog';
+import { confirmDestructive } from '../../utils/destructive';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { checkoutWithStashOffer, runRepoAction } from '../../gitActions';
 import { prepareStashApply } from '../../stashActions';
 import { getActiveRepo } from '../../stores/repoStore';
-import { MenuShell, MenuHeader, MenuItem, MenuSep } from './GraphMenu';
+import { MenuShell, MenuHeader, MenuItem, MenuNote, MenuSep, SubmenuItem } from './GraphMenu';
 import { RefGroupIcons } from './RefPills';
+import { laneVar } from './GraphCanvas';
 import { describeRefGroup, type RefGroup } from './graphModel';
-import { groupPinTarget, groupRefNames, refDisplayName } from './graphPrefs';
+import { groupPinTarget, groupRefNames } from './graphPrefs';
 import { explainBranch, explainStash } from '../../actions/aiActions';
 import { createWorktreeFrom } from '../../repoTools/worktrees';
 import {
   branchLink, canFastForward, checkoutRemoteBranch, copyHostingLink, deleteBranches, deleteRemoteBranch, deleteTagOnRemotes,
-  fastForwardBranch, loadRefContext, type RefContext, openHostingLink, openMergeDialog, openMoveTag, openPushDialog, openTagMessage, openUpstreamDialog,
+  fastForwardBranch, fastForwardShown, loadRefContext, type RefContext, openHostingLink, openMergeDialog, openMoveTag, openPushDialog, openTagMessage, openUpstreamDialog,
   pushTagToRemotes, pushToAllRemotes, rebaseCurrentOnto, remoteBranchLink, remoteChoices, type LinkTarget,
 } from '../../utils/refActions';
 import { splitRemoteBranch } from '../../utils/shellUtils';
 import type { BranchInfo } from '../../types';
-import { linkUnavailableReason } from '../../utils/remotes';
+import { hostingLinkReason } from '../../utils/remotes';
 import { deleteBranchPrompt, deleteTagPrompt, dropStashPrompt } from '../../utils/dialogCopy';
+import { fastForwardBlocker } from '../../actions/refActions';
+import { openModal } from '../../stores/appStore';
 
 /** Graph view actions on refs (hide, solo, pin), provided by the graph. */
 export interface RefViewActions {
@@ -42,6 +46,8 @@ interface RefContextMenuProps {
   /** All ref groups on the commit; `group` picks the one the menu is for. */
   groups:  RefGroup[];
   group:   RefGroup | null;
+  /** Lane of the commit: the picker's pills take its colour, as in the graph column. */
+  lane?:   number;
   x:       number;
   y:       number;
   onPick:  (group: RefGroup) => void;
@@ -50,6 +56,10 @@ interface RefContextMenuProps {
 }
 
 type Link = { target: LinkTarget; remote: string | null };
+
+/** Kind line of the menu header, the same for a ref in the graph and in the sidebar. */
+export const REF_KIND: Record<RefGroup['kind'], string> = { branch: 'Branch', remote: 'Remote branch', tag: 'Tag', stash: 'Stash' };
+const HEAD_DELETE_REASON = 'Delete: switch to another branch first';
 
 const remoteOf = (full: string) => full.slice(0, Math.max(0, full.indexOf('/'))) || 'origin';
 
@@ -93,7 +103,11 @@ export function RefContextMenu(props: RefContextMenuProps) {
     return [...new Set(c.branches.filter(b => !b.is_local && !b.name.endsWith('/HEAD')).map(b => remoteOf(b.name)))];
   };
   const current = () => branches().find(b => b.is_local && b.is_head)?.name ?? 'HEAD';
+  const noRemote = () => (loaded() && !remoteNames().length ? 'This repository has no remote' : undefined);
+  const defaultRemote = () => (remoteNames().includes('origin') ? 'origin' : remoteNames()[0] ?? 'origin');
   const localInfo = (name: string) => branches().find(b => b.is_local && b.name === name);
+  // The configured upstream, not the remote refs that happen to sit on the same commit.
+  const trackLine = (name: string) => { const up = localInfo(name)?.upstream; return up ? `Tracks ${up}` : undefined; };
 
   const checkoutGroup = (group: RefGroup) => act(() => checkoutRef(repoId, group));
 
@@ -103,7 +117,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
   });
 
   const deleteBranch = (name: string, force: boolean) => act(async () => {
-    const ok = await confirm(deleteBranchPrompt(name, force));
+    const ok = await confirmDestructive(deleteBranchPrompt(name, force, localInfo(name)?.upstream ?? null));
     if (!ok) return;
     await runRepoAction(
       repoId,
@@ -132,15 +146,16 @@ export function RefContextMenu(props: RefContextMenuProps) {
   });
 
   const deleteTag = (name: string) => act(async () => {
-    const ok = await confirm(deleteTagPrompt(name));
+    const ok = await confirmDestructive(deleteTagPrompt(name));
     if (!ok) return;
     await runRepoAction(repoId, () => invoke('cmd_delete_tag', { repoId, name }), `Deleted tag ${name}`, 'Delete tag failed');
   });
 
   const stashIndex = (label: string) => Number(/\{(\d+)\}/.exec(label)?.[1] ?? 0);
-  const stashOp = (cmd: 'cmd_stash_apply' | 'cmd_stash_pop' | 'cmd_stash_drop', label: string, done: string) => act(async () => {
+  // `message`: the stash's own message, so the prompt names it the way the sidebar does.
+  const stashOp = (cmd: 'cmd_stash_apply' | 'cmd_stash_pop' | 'cmd_stash_drop', label: string, done: string, message?: string) => act(async () => {
     if (cmd === 'cmd_stash_drop') {
-      const ok = await confirm(dropStashPrompt({ index: stashIndex(label), message: label }));
+      const ok = await confirmDestructive(dropStashPrompt({ index: stashIndex(label), message: message ?? label }));
       if (!ok) return;
     }
     const index = cmd === 'cmd_stash_drop' ? stashIndex(label) : await prepareStashApply(repoId, stashIndex(label), cmd === 'cmd_stash_pop' ? 'Pop' : 'Apply');
@@ -161,29 +176,34 @@ export function RefContextMenu(props: RefContextMenuProps) {
   const tagMessage = (name: string) => act(() => openTagMessage(name));
   const rebaseOnto = (onto: string, cur: string) => act(() => rebaseCurrentOnto(repoId, onto, cur, repoName));
 
-  /** Same entries as the sidebar; the merge dialog also offers a squash merge. */
+  /** Unlike the sidebar's merge (confirm, then merge), this opens the merge dialog, which also offers a squash merge. */
   const mergeItems = (name: string) => (
     <>
-      <MenuItem label={`Merge ${name} into ${current()}…`} hint="or squash"
+      <MenuItem label={`Merge ${name} into ${current()}…`} title="Merge or squash"
         onClick={act(() => openMergeDialog(name))} />
-      <MenuItem label={`Rebase ${current()} onto ${name}`} disabled={!loaded()} title={loadError()}
+      <MenuItem label={`Rebase ${current()} onto ${name}…`} disabled={!loaded()} title={loadError()}
         onClick={rebaseOnto(name, current())} />
     </>
   );
 
   const copyLink = (link: Link | null) => act(() => (link ? copyHostingLink(repoId, link.target, link.remote) : undefined));
   const openLink = (link: Link | null) => act(() => (link ? openHostingLink(repoId, link.target, link.remote) : undefined));
-  const linkReason = (link: Link | null) => {
-    if (!remoteNames().length) return 'No remote';
-    if (!link) return 'No upstream branch';
-    const remotes = ctx()?.remotes ?? [];
-    return (remotes.length ? linkUnavailableReason(remotes, link.remote) : null) ?? undefined;
-  };
-  /** "Copy link" / "Open on the web" for a target on a remote's hosting service. */
+  // Nothing is said while the branches load: a reason flashing in and out would resize the menu.
+  const linkReason = (link: Link | null) => (loaded() ? hostingLinkReason(ctx()!.remotes, link?.remote ?? null, !!link, remoteNames()) ?? undefined : loadError());
+  /**
+   * "Copy link" / "Open on the web" for a target on a remote's hosting service, a group of its own.
+   * When both are blocked for one reason, one dead row says it instead of a note and two rows.
+   */
   const linkItems = (what: string, link: () => Link | null) => (
     <>
-      <MenuItem label={`Copy link to ${what}`} disabled={!!linkReason(link())} title={linkReason(link())} onClick={copyLink(link())} />
-      <MenuItem label={`Open ${what} on the web`} disabled={!!linkReason(link())} title={linkReason(link())} onClick={openLink(link())} />
+      <MenuSep />
+      <Show when={linkReason(link())} fallback={<>
+        <MenuItem label={`Copy link to ${what}`} disabled={!loaded()} onClick={copyLink(link())} />
+        <MenuItem label={`Open ${what} on the web`} disabled={!loaded()} onClick={openLink(link())} />
+      </>}>
+        {(r) => <MenuItem label="Copy link or open on the web" disabled title={r()} onClick={() => {}} />}
+      </Show>
+      <MenuSep />
     </>
   );
 
@@ -212,7 +232,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
         <MenuSep />
         <Show when={grp.kind === 'stash'} fallback={
           <>
-            <MenuItem label={grp.kind === 'tag' ? 'Hide tag' : `Hide ${grp.label}`} hint={grp.remotes.length && grp.kind === 'branch' ? 'and its remotes' : undefined}
+            <MenuItem label="Hide in graph" title={grp.remotes.length && grp.kind === 'branch' ? 'Also hides its remote branches' : undefined}
               onClick={act(() => view.hide(names))} />
             <Show when={grp.kind === 'tag'}>
               <MenuItem label="Hide all tags" onClick={act(() => view.hide(['refs/tags/']))} />
@@ -220,11 +240,11 @@ export function RefContextMenu(props: RefContextMenuProps) {
             <Show when={remote}>
               {(r) => <MenuItem label={`Hide all of ${r()}`} onClick={act(() => view.hide([`refs/remotes/${r()}/`]))} />}
             </Show>
-            <MenuItem label={soloed ? 'Remove from solo' : `Solo ${grp.label}`} hint={soloed ? undefined : 'only its history'}
+            <MenuItem label={soloed ? 'Remove from graph solo' : 'Solo in graph'} title={soloed ? undefined : 'Show only its history'}
               onClick={act(() => view.setSolo(names, !soloed))} />
             <Show when={pinTarget}>
               {(t) => (
-                <MenuItem label={view.pinned === t() ? `Unpin ${refDisplayName(t())}` : 'Pin to the left'}
+                <MenuItem label={view.pinned === t() ? 'Unpin from the left of the graph' : 'Pin to the left of the graph'}
                   onClick={act(() => view.pin(view.pinned === t() ? null : t()))} />
               )}
             </Show>
@@ -245,11 +265,12 @@ export function RefContextMenu(props: RefContextMenuProps) {
         when={g()}
         fallback={
           <>
-            <MenuHeader kind="Refs" title={`${props.groups.length} refs on this commit`} sub={props.sha.slice(0, 7)} />
+            <MenuHeader title={`${props.groups.length} refs on this commit`} sub={props.sha.slice(0, 7)} />
             <For each={props.groups}>
               {(item) => (
                 <button role="menuitem" class="gmenu-item gmenu-ref" title={describeRefGroup(item)} onClick={() => props.onPick(item)}>
-                  <span class={`ref-pill ref-pill-${item.kind}`} classList={{ 'ref-pill-head': item.isHead }}>
+                  <span class={`ref-pill ref-pill-${item.kind}`} classList={{ 'ref-pill-head': item.isHead }}
+                    style={props.lane === undefined ? undefined : `--lc:${laneVar(props.lane)}`}>
                     <RefGroupIcons group={item} />
                     <span class="ref-pill-label">{item.label}</span>
                   </span>
@@ -261,7 +282,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
       >
         {(grp) => (
           <>
-            <MenuHeader kind={grp().kind === 'branch' ? (grp().isHead ? 'Current branch' : 'Local branch') : grp().kind === 'remote' ? 'Remote branch' : grp().kind === 'tag' ? 'Tag' : 'Stash'} title={grp().kind === 'stash' && props.subject ? props.subject : grp().label} sub={grp().kind === 'stash' ? (props.subject ? grp().label : undefined) : grp().remotes.length && grp().kind === 'branch' ? `Tracks ${grp().remotes.join(', ')}` : undefined} />
+            <MenuHeader kind={REF_KIND[grp().kind]} title={grp().kind === 'stash' && props.subject ? props.subject : grp().label} sub={grp().kind === 'stash' ? (props.subject ? grp().label : undefined) : grp().kind === 'branch' && grp().local ? trackLine(grp().local!) : undefined} />
 
             <Show when={grp().kind === 'branch' && grp().local}>
               {(local) => {
@@ -269,32 +290,50 @@ export function RefContextMenu(props: RefContextMenuProps) {
                 const upstream = () => info()?.upstream ?? null;
                 return (
                   <>
-                    <MenuItem label={`Checkout ${local()}`} disabled={grp().isHead} title={grp().isHead ? 'Already checked out' : undefined} onClick={checkoutGroup(grp())} />
-                    <MenuSep />
+                    {/* Checking out, merging or rebasing the checked-out branch onto itself means nothing: no such rows. */}
                     <Show when={!grp().isHead}>
+                      <MenuItem label={`Check out ${local()}`} onClick={checkoutGroup(grp())} />
+                      <MenuSep />
                       {mergeItems(local())}
                       <MenuSep />
                     </Show>
-                    <MenuItem label={upstream() ? `Fast-forward to ${upstream()}` : 'Fast-forward to upstream'}
-                      disabled={!info() || !canFastForward(info()!)} onClick={fastForward(local())}
-                      title={info() && canFastForward(info()!) ? undefined : !upstream() ? 'No upstream branch' : (info()?.ahead ?? 0) > 0 ? `Has commits not on ${upstream()}: merge or rebase instead` : `Up to date with ${upstream()}`} />
-                    <MenuItem label={`Push ${local()}`} onClick={pushBranch(local(), grp().remotes[0] ? remoteOf(grp().remotes[0]) : 'origin')} />
-                    <MenuItem label="Push to…" disabled={!remoteNames().length} onClick={pushTo(local())} />
-                    <MenuItem label="Push to all remotes" disabled={remoteNames().length < 2} title={remoteNames().length < 2 ? 'Only one remote' : undefined} onClick={pushAll(local())} />
+                    {/* Only a branch behind its upstream can fast-forward; the row stays (disabled) while ahead / behind loads. */}
+                    <Show when={!info() || fastForwardShown(info()!)}>
+                      <MenuItem label={upstream() ? `Fast-forward to ${upstream()}` : 'Fast-forward to upstream'}
+                        disabled={!info() || !canFastForward(info()!)} onClick={fastForward(local())}
+                        title={info() ? fastForwardBlocker(info()!) : loadError()} />
+                    </Show>
+                    {(() => {
+                      const remote = () => (upstream() ? splitRemoteBranch(upstream()!, remoteNames()).remote : null) || defaultRemote();
+                      return (
+                        <MenuItem label={`Push ${local()} to ${remote()}`} disabled={!!noRemote()} title={noRemote() ?? (upstream() ? undefined : 'Also sets it as the upstream')}
+                          onClick={pushBranch(local(), remote())} />
+                      );
+                    })()}
+                    <MenuItem label="Push to…" disabled={!remoteNames().length} title={noRemote()} onClick={pushTo(local())} />
+                    <Show when={remoteNames().length >= 2}>
+                      <MenuItem label="Push to all remotes" onClick={pushAll(local())} />
+                    </Show>
                     <MenuItem label={upstream() ? 'Change upstream…' : 'Set upstream…'} disabled={!info() || !remoteNames().length}
-                      onClick={upstreamDialog(info())} />
+                      title={noRemote() ?? loadError()} onClick={upstreamDialog(info())} />
+                    {/* Same order as the sidebar's branch menu: sync, create, rename and copy, links, AI, graph, danger. */}
+                    <MenuSep />
+                    <MenuItem label="Create branch here…" onClick={act(() => openModal('new-branch', { from: local(), sha: props.sha }))} />
+                    <MenuItem label="Create worktree from branch…" onClick={worktreeFrom(local())} />
                     <MenuItem label="Rename…" onClick={renameBranch(local())} />
                     <MenuItem label="Copy branch name" onClick={copyName(local())} />
                     {linkItems('branch', () => { const b = info(); return b ? branchLink(b, remoteNames()) : null; })}
-                    <MenuItem label="Create worktree from branch…" onClick={worktreeFrom(local())} />
-                    <MenuItem label="Explain branch with AI" onClick={explainRef(local())} />
+                    <SubmenuItem label="AI"><MenuItem label="Explain branch with AI" onClick={explainRef(local())} /></SubmenuItem>
                     {viewItems(grp())}
                     <MenuSep />
-                    <MenuItem label="Delete branch…" danger disabled={grp().isHead} title={grp().isHead ? 'Checked out: switch to another branch first' : undefined} onClick={deleteBranch(local(), false)} />
-                    <MenuItem label="Force delete branch…" danger disabled={grp().isHead} title={grp().isHead ? 'Checked out: switch to another branch first' : undefined} onClick={deleteBranch(local(), true)} />
-                    <Show when={!grp().isHead}>
-                      <MenuItem label={`Delete local and ${upstream() ?? 'remote'}…`} danger disabled={!upstream()}
-                        title={!upstream() ? 'No upstream branch' : undefined}
+                    {/* The checked-out branch cannot be deleted (a lasting state): one note names the action instead of dead rows. */}
+                    <Show when={!grp().isHead} fallback={<MenuNote text={HEAD_DELETE_REASON} />}>
+                      <MenuItem label="Delete branch…" onClick={deleteBranch(local(), false)} />
+                      <MenuItem label="Force delete branch…" danger onClick={deleteBranch(local(), true)} />
+                    </Show>
+                    {/* Without an upstream there is no remote branch to delete: the row is left out, as on HEAD. */}
+                    <Show when={!grp().isHead && upstream()}>
+                      <MenuItem label="Delete branch and its remote branch…" danger title={`Also deletes ${upstream()}`}
                         onClick={deleteWithRemote(local())} />
                     </Show>
                   </>
@@ -308,13 +347,13 @@ export function RefContextMenu(props: RefContextMenuProps) {
                 const hasLocal = () => branches().some(b => b.is_local && b.name === parts().branch);
                 return (
                   <>
-                    <MenuItem label={`Checkout ${grp().label}`} hint={loaded() && hasLocal() ? `as ${parts().branch}` : 'new local branch'} onClick={checkoutGroup(grp())} />
+                    <MenuItem label={`Check out ${grp().label}`} title={loaded() && hasLocal() ? `Switches to the local branch ${parts().branch}` : `Creates the local branch ${parts().branch}`} onClick={checkoutGroup(grp())} />
                     {mergeItems(full())}
                     <MenuSep />
+                    <MenuItem label="Create worktree from branch…" onClick={worktreeFrom(full())} />
                     <MenuItem label="Copy branch name" onClick={copyName(grp().label)} />
                     {linkItems('branch', () => remoteBranchLink(full(), remoteNames()))}
-                    <MenuItem label="Create worktree from branch…" onClick={worktreeFrom(full())} />
-                    <MenuItem label="Explain branch with AI" onClick={explainRef(full())} />
+                    <SubmenuItem label="AI"><MenuItem label="Explain branch with AI" onClick={explainRef(full())} /></SubmenuItem>
                     {viewItems(grp())}
                     <MenuSep />
                     <MenuItem label={`Delete ${parts().branch} on ${parts().remote || remoteOf(full())}…`} danger disabled={!loaded()} title={loadError()}
@@ -325,8 +364,8 @@ export function RefContextMenu(props: RefContextMenuProps) {
             </Show>
 
             <Show when={grp().kind === 'tag'}>
-              <MenuItem label={`Checkout ${grp().label}`} hint="detached" onClick={checkoutGroup(grp())} />
-              <MenuItem label="Message…" onClick={tagMessage(grp().label)} />
+              <MenuItem label={`Check out ${grp().label}`} title="Detached HEAD: no branch is checked out" onClick={checkoutGroup(grp())} />
+              <MenuItem label="Edit message…" onClick={tagMessage(grp().label)} />
               <MenuItem label="Move tag…" onClick={act(() => openMoveTag({ name: grp().label }))} />
               <MenuItem label="Copy tag name" onClick={copyName(grp().label)} />
               <MenuSep />
@@ -344,7 +383,7 @@ export function RefContextMenu(props: RefContextMenuProps) {
               <MenuItem label="Explain with AI" onClick={explainStashAt(grp().label)} />
               {viewItems(grp())}
               <MenuSep />
-              <MenuItem label="Drop stash…" danger onClick={stashOp('cmd_stash_drop', grp().label, `Dropped ${grp().label}`)} />
+              <MenuItem label="Drop stash…" danger onClick={stashOp('cmd_stash_drop', grp().label, `Dropped ${grp().label}`, props.subject)} />
             </Show>
           </>
         )}

@@ -10,6 +10,8 @@ import { errorMessage } from '../../utils/errorHandler';
 import type { FileBlameDTO, FileBlameLine } from '../../types';
 import { CodeText, createTextHighlighter } from './shared';
 import { createFindHost, FindBar } from '../FindBar';
+import { LoadError } from '../LoadError';
+import { LoadingState } from '../Diff';
 import { exactDate, formatDate } from '../../utils/dateFormat';
 
 /** Above this many lines the blame is not rendered until asked. */
@@ -44,12 +46,13 @@ export function BlameView(props: { repoId: string; path: string; rev: string }):
   const [data, setData] = createSignal<FileBlameDTO | null>(null);
   const [error, setError] = createSignal<string | null>(null);
   const [showAll, setShowAll] = createSignal(false);
+  const [reloadTick, setReloadTick] = createSignal(0);
   let req = 0;
   let rootEl: HTMLDivElement | undefined;
   let bodyEl: HTMLDivElement | undefined;
   const find = createFindHost(() => rootEl);
 
-  createEffect(on([() => props.repoId, () => props.path, () => props.rev, repoVersion], () => {
+  createEffect(on([() => props.repoId, () => props.path, () => props.rev, repoVersion, reloadTick], () => {
     const { repoId, path, rev } = props;
     const id = ++req;
     setError(null);
@@ -60,6 +63,8 @@ export function BlameView(props: { repoId: string; path: string; rev: string }):
       e => { if (id === req) { setData(null); setError(errorMessage(e, 'Could not blame this file')); } },
     );
   }));
+  // A binary file is a state of the file, not a failure: no Retry, no raw backend text.
+  const binary = () => /is a binary file/i.test(error() ?? '');
 
   const tokens = createTextHighlighter(() => {
     const d = data();
@@ -91,8 +96,19 @@ export function BlameView(props: { repoId: string; path: string; rev: string }):
 
   return (
     <div class="dv-content fv-blame" ref={rootEl}>
-      <Show when={!error()} fallback={<div class="dv-empty dv-error">{error()}</div>}>
-        <Show when={data()} fallback={<div class="dv-empty">Loading blame…</div>}>
+      <Show when={!error()} fallback={
+        <Show when={!binary()} fallback={
+          <div class="dv-empty dv-state">
+            <div class="dv-state-title">Binary file</div>
+            <div class="dv-state-sub">No line history to show</div>
+          </div>
+        }>
+          <div class="dv-empty">
+            <LoadError title="Could not blame the file" error={error()} fallback="Could not blame the file" onRetry={() => setReloadTick(t => t + 1)} />
+          </div>
+        </Show>
+      }>
+        <Show when={data()} fallback={<LoadingState text="Loading blame…" />}>
           {(d) => (
             <>
             <Show when={find.open()}>

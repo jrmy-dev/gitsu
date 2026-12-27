@@ -1,5 +1,6 @@
-import { createSignal } from 'solid-js';
+import { createSignal, Show } from 'solid-js';
 import { clampSize } from '../stores/layoutStore';
+import { MenuItem, MenuShell } from './graph/GraphMenu';
 
 interface SplitterProps {
   /** 'x' resizes a width (vertical bar), 'y' a height (horizontal bar). */
@@ -19,11 +20,15 @@ interface SplitterProps {
 }
 
 const KEY_STEP = 16;
+/** Step of the right-click menu's Wider / Narrower: a single-pointer path for those who cannot drag (WCAG 2.5.7). */
+const MENU_STEP = 48;
 
 /** 4px drag handle between two panels; keyboard operable (arrows, Home/End, Enter resets). */
 export function Splitter(props: SplitterProps) {
   const [dragging, setDragging] = createSignal(false);
   const [now, setNow] = createSignal<number | null>(null);
+  const [menu, setMenu] = createSignal<{ x: number; y: number } | null>(null);
+  const step = (delta: number) => { apply(props.measure() + delta); props.onCommit(); };
 
   function apply(px: number) {
     const v = clampSize(px, props.min, props.max());
@@ -73,6 +78,7 @@ export function Splitter(props: SplitterProps) {
   }
 
   return (
+    <>
     <div
       class={`splitter splitter-${props.axis} ${props.class}`}
       classList={{ dragging: dragging() }}
@@ -81,11 +87,26 @@ export function Splitter(props: SplitterProps) {
       aria-label={`${props.label} (arrows resize, Enter resets)`}
       aria-orientation={props.axis === 'x' ? 'vertical' : 'horizontal'}
       aria-valuemin={props.min}
-      aria-valuenow={now() ?? undefined}
-      title="Drag to resize · double-click to reset"
+      aria-valuemax={Math.round(props.max())}
+      aria-valuenow={now() === null ? undefined : Math.round(now()!)}
+      data-tip="Drag to resize · double-click to reset · right-click for sizes"
       onPointerDown={onPointerDown}
       onDblClick={() => { setNow(null); props.onReset(); }}
+      onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}
+      // The size is only known once laid out: read it when focus arrives so screen readers announce a value.
+      onFocus={() => setNow(props.measure())}
       onKeyDown={onKeyDown}
     />
+    <Show when={menu()} keyed>
+      {(m) => (
+        <MenuShell x={m.x} y={m.y} label={props.label} onClose={() => setMenu(null)}>
+          {/* A height splitter names the height. */}
+          <MenuItem label={props.axis === 'x' ? 'Wider' : 'Taller'} onClick={() => { setMenu(null); step(MENU_STEP); }} />
+          <MenuItem label={props.axis === 'x' ? 'Narrower' : 'Shorter'} onClick={() => { setMenu(null); step(-MENU_STEP); }} />
+          <MenuItem label="Reset size" onClick={() => { setMenu(null); setNow(null); props.onReset(); }} />
+        </MenuShell>
+      )}
+    </Show>
+    </>
   );
 }

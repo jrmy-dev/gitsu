@@ -2,6 +2,8 @@ import { createSignal } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { toastError } from '../utils/errorHandler';
 import type { EolSetting } from '../utils/textFile';
+import { applyMotion, type MotionSetting } from '../utils/motion';
+import { setUiScale } from './zoomStore';
 
 // ── Modal system ───────────────────────────────────────────────────────────
 export interface ModalState {
@@ -11,8 +13,21 @@ export interface ModalState {
 
 export const [activeModal, setActiveModal] = createSignal<ModalState | null>(null);
 
-export function openModal(name: string, props?: unknown) {
-  setActiveModal({ name, props });
+/** Asked before openModal() replaces the open modal with another one; false keeps the open modal (unsaved changes). */
+export const [modalGuard, setModalGuard] = createSignal<(() => Promise<boolean>) | null>(null);
+
+/** Synchronous unless a guard has to be asked (callers ignore the promise). */
+export async function openModal(name: string, props?: unknown): Promise<void> {
+  // The provider form lives inline in Settings › AI now: older callers land there instead of a second modal.
+  // 'styles' keeps its deep link to the Styles and instructions section of the tab.
+  const next: ModalState = name === 'ai-settings' ? { name: 'settings', props: props === 'styles' ? 'ai:styles' : 'ai' } : { name, props };
+  // Switching tabs inside the same modal is not leaving it: only another modal asks.
+  const cur = activeModal();
+  if (cur && cur.name !== next.name) {
+    const guard = modalGuard();
+    if (guard && !(await guard())) return;
+  }
+  setActiveModal(next);
 }
 
 export function closeModal() {
@@ -115,7 +130,8 @@ export interface AppSettings {
   toast_position: ToastPosition;
   /** Spell checking in commit and tag messages. */
   commit_spellcheck: boolean;
-  reduce_motion: boolean;
+  /** System follows the OS reduced-motion preference; On and Off override it. */
+  motion: MotionSetting;
   /** Interface zoom in percent. */
   ui_scale: number;
   /** OS notification when a long operation ends while the window is in the background. */
@@ -199,6 +215,7 @@ function oneOf<T extends string>(values: readonly T[]) {
 const isDateFormat = oneOf<DateFormat>(['relative', 'date', 'datetime', 'iso', 'custom']);
 const isToolbarLabels = oneOf<ToolbarLabels>(['auto', 'on', 'off']);
 const isToastPosition = oneOf<ToastPosition>(['bottom-right', 'bottom-left', 'top-right', 'top-left']);
+const isMotion = oneOf<MotionSetting>(['system', 'on', 'off']);
 
 function uiScale(v: unknown): number {
   return typeof v === 'number' && (UI_SCALES as readonly number[]).includes(v) ? v : 100;
@@ -258,7 +275,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   toolbar_labels: 'auto',
   toast_position: 'bottom-right',
   commit_spellcheck: true,
-  reduce_motion: false,
+  motion: 'system',
   ui_scale: 100,
   notify_background_ops: true,
   check_for_updates: true,
@@ -386,7 +403,8 @@ export function settingsFromBackend(raw: Record<string, unknown>, storedDensity:
     toolbar_labels: isToolbarLabels(raw.toolbar_labels) ? raw.toolbar_labels : DEFAULT_SETTINGS.toolbar_labels,
     toast_position: isToastPosition(raw.toast_position) ? raw.toast_position : DEFAULT_SETTINGS.toast_position,
     commit_spellcheck: bool('commit_spellcheck', true),
-    reduce_motion: bool('reduce_motion', false),
+    // The former checkbox only stored "on" (reduce): it maps to Off, anything else to System.
+    motion: isMotion(raw.motion) ? raw.motion : raw.reduce_motion === true ? 'off' : 'system',
     ui_scale: uiScale(raw.ui_scale),
     notify_background_ops: bool('notify_background_ops', true),
     check_for_updates: bool('check_for_updates', true),
@@ -468,7 +486,9 @@ export function settingsToBackend(s: AppSettings, extras: Record<string, unknown
     toolbar_labels: s.toolbar_labels,
     toast_position: s.toast_position,
     commit_spellcheck: s.commit_spellcheck,
-    reduce_motion: s.reduce_motion,
+    motion: s.motion,
+    // Kept for an older build reading the same settings file.
+    reduce_motion: s.motion === 'off',
     ui_scale: s.ui_scale,
     notify_background_ops: s.notify_background_ops,
     check_for_updates: s.check_for_updates,
@@ -594,10 +614,10 @@ function applyUiPreferences(s: AppSettings) {
   const root = document.documentElement.dataset;
   root.toolbarLabels = s.toolbar_labels;
   root.toastPosition = s.toast_position;
-  if (s.reduce_motion) root.reduceMotion = ''; else delete root.reduceMotion;
+  applyMotion(s.motion);
   if (s.ui_scale !== appliedScale) {
     appliedScale = s.ui_scale;
-    invoke('cmd_set_ui_scale', { percent: s.ui_scale }).catch(() => {});
+    setUiScale(s.ui_scale);
   }
 }
 

@@ -36,7 +36,7 @@ describe('agents panel', () => {
     await flush();
     const alert = document.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('Could not list the worktrees');
-    expect(alert?.textContent).toContain('locked by another process');
+    expect(alert?.textContent).toContain('The repository is busy');
     expect(document.querySelector('.agent-card')).toBeNull();
     expect(thrown).toBeNull();
 

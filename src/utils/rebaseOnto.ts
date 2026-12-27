@@ -42,8 +42,12 @@ export async function loadRebaseOntoState(repoId: string, sha: string, isHead: b
   try {
     const branches = await invoke<BranchInfo[]>('cmd_list_branches', { repoId });
     const current = branches.find(b => b.is_local && b.is_head)?.name ?? null;
-    // Nothing to count without a branch (detached HEAD) or when the target is HEAD itself.
-    if (!current || isHead) return { current, isHead, contained: false, replay: 0 };
+    if (isHead) return { current, isHead, contained: false, replay: 0 };
+    // A detached HEAD has nothing to replay, but an ancestor of it must still read as already there (no cherry-pick).
+    if (!current) {
+      const theirs = await invoke<CommitInfo[]>('cmd_commits_between', { repoId, base: 'HEAD', head: sha, limit: 1 });
+      return { current, isHead, contained: theirs.length === 0, replay: 0 };
+    }
     const [own, theirs] = await Promise.all([
       invoke<CommitInfo[]>('cmd_commits_between', { repoId, base: sha, head: 'HEAD', limit: REPLAY_LIMIT }),
       invoke<CommitInfo[]>('cmd_commits_between', { repoId, base: 'HEAD', head: sha, limit: 1 }),

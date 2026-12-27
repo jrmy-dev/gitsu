@@ -6,7 +6,7 @@ import { runRepoAction } from '../gitActions';
 import { confirm } from '../components/ConfirmDialog';
 import { showToast } from '../components/Toast';
 import { errorMessage, toastError } from '../utils/errorHandler';
-import { plural } from '../utils/dialogCopy';
+import { NOT_UNDOABLE, plural } from '../utils/dialogCopy';
 
 export interface SubmoduleInfo {
   path: string;
@@ -56,16 +56,42 @@ export function discardChangesBlocker(sub: PointerState): string | null {
 }
 
 const short = (sha: string) => sha.slice(0, 7);
+const moved = (l: PointerLoss) => l.current_sha !== l.recorded_sha;
+const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
+const sentenceList = (items: string[]) => (items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`);
+
+// The grey plate is for values, never for prose: it shows "path  current → recorded" and the facts are body sentences.
+const pointerLine = (l: PointerLoss) => `${l.path}  ${short(l.current_sha)} → ${short(l.recorded_sha)}`;
+
+/** What `loss` destroys besides the pointer move (the plate shows that one), as body sentences led by `who`. */
+function lossFacts(loss: PointerLoss): { counts: string[]; failed: string[] } {
+  const facts = loss.details.filter(d => !(moved(loss) && d.includes(short(loss.recorded_sha)) && d.includes(short(loss.current_sha))));
+  const failed = facts.filter(d => /could not be checked/i.test(d));
+  return { counts: facts.filter(d => !failed.includes(d)).map(lowerFirst), failed };
+}
+
+function lossSentences(loss: PointerLoss, who: string): string[] {
+  const { counts, failed } = lossFacts(loss);
+  return [
+    ...(counts.length ? [`${who} loses ${sentenceList(counts)}.`] : []),
+    ...failed.map(d => (who === 'It' ? `${d}.` : `${who}: ${lowerFirst(d)}.`)),
+  ];
+}
 
 /** The confirmation of "Discard submodule changes", listing what is lost. */
 export function discardSubmoduleConfirm(path: string, loss: PointerLoss | undefined) {
-  const details = loss?.details ?? [];
   return {
-    title: 'Discard submodule changes',
-    message: loss
-      ? `Reset ${path} to the commit this repository records (${short(loss.recorded_sha)}). Its uncommitted changes and untracked files are deleted, and this cannot be undone.`
-      : `Reset ${path} to the commit this repository records. Its uncommitted changes and untracked files are deleted, and this cannot be undone.`,
-    detail: details.length ? details.map(d => `• ${d}`).join('\n') : undefined,
+    title: `Discard the changes in submodule “${path}”?`,
+    message: (loss
+      ? [
+        // A moved pointer shows both commits on the plate: the body does not repeat the recorded SHA. Known counts
+        // replace the generic sentence, so what is deleted is said once.
+        `${path} is reset to the commit this repository records${moved(loss) ? '' : ` (${short(loss.recorded_sha)})`}. ${lossFacts(loss).counts.length ? `It deletes ${sentenceList(lossFacts(loss).counts)}.` : 'Its uncommitted changes and untracked files are deleted.'} This cannot be undone.`,
+        ...lossFacts(loss).failed.map(d => `${d}.`),
+      ]
+      : [`${path} is reset to the commit this repository records. Its uncommitted changes and untracked files are deleted. This cannot be undone.`]
+    ).join('\n'),
+    detail: loss && moved(loss) ? pointerLine(loss) : undefined,
     confirmLabel: 'Discard changes',
     dangerConfirm: true,
   };
@@ -74,13 +100,24 @@ export function discardSubmoduleConfirm(path: string, loss: PointerLoss | undefi
 /** The warning before an update moves submodules off a commit nobody recorded. */
 export function updateOverPointerConfirm(losses: PointerLoss[]) {
   const one = losses.length === 1;
+  // Moving back deletes work only when a submodule has changes to lose: then it is a danger confirm, otherwise a warning.
+  const loses = losses.some(l => lossFacts(l).counts.length > 0);
+  // "Not undoable" closes the last loss sentence instead of standing alone on a line of its own.
+  const lossLines = losses.flatMap(l => lossSentences(l, one ? 'It' : l.path));
+  if (loses && lossLines.length) lossLines[lossLines.length - 1] += ` ${NOT_UNDOABLE}`;
   return {
-    title: one ? 'Update moves a submodule back' : 'Update moves submodules back',
-    message: one
-      ? `${losses[0].path} is on a commit this repository does not record. Updating checks out the recorded commit instead. To keep the new commit, commit the pointer change first.`
-      : `${plural(losses.length, 'submodule')} are on commits this repository does not record. Updating checks out the recorded commits instead. To keep the new commits, commit the pointer changes first.`,
-    detail: losses.map(l => `• ${l.path}: ${l.details.join('; ')}`).join('\n'),
-    confirmLabel: 'Update anyway',
+    title: one ? `Move submodule “${losses[0].path}” back to its recorded commit?` : `Move ${losses.length} submodules back to their recorded commits?`,
+    message: [
+      one
+        ? `${losses[0].path} is on a commit this repository does not record. Updating checks out the recorded commit instead. To keep the new commit, commit the pointer change first.`
+        : `${plural(losses.length, 'submodule')} are on commits this repository does not record. Updating checks out the recorded commits instead. To keep the new commits, commit the pointer changes first.`,
+      ...lossLines,
+    ].join('\n'),
+    detail: losses.filter(moved).map(pointerLine).join('\n') || undefined,
+    // The title asks to move back: the button names the same act.
+    confirmLabel: 'Move back and update',
+    warn: !loses,
+    dangerConfirm: loses,
   };
 }
 
@@ -99,7 +136,7 @@ export async function confirmUpdateSubmodules(repoId: string, path: string | nul
     // Never skip the warning silently: without the inspection, the user decides blind.
     return confirm({
       title: 'Could not check the submodules',
-      message: `Updating may move a submodule off a commit this repository does not record, and the check failed: ${errorMessage(e, 'unknown error')}. Update anyway?`,
+      message: `Updating may move a submodule off a commit this repository does not record, and the check failed: ${errorMessage(e, 'unknown error')}.`,
       confirmLabel: 'Update anyway',
     });
   }
@@ -187,17 +224,19 @@ export function openSubmoduleSettings(): void {
 export function removeSubmoduleConfirm(sub: SubmoduleInfo, risks: string[]) {
   if (risks.length === 0) {
     return {
-      title: 'Remove submodule',
-      message: `Remove ${sub.path}? Its folder and its repository under .git/modules are deleted. The removal is staged with .gitmodules: commit it to finish.`,
+      title: `Remove submodule “${sub.path}”?`,
+      // Nothing is lost on this path (no local-only work), so it is not a red confirm; the risk path below stays one.
+      message: `Its folder and its repository under .git/modules are deleted, and the removal is staged with .gitmodules: commit it to finish. Nothing is lost: everything in it is on its remote.`,
       detail: sub.url,
-      confirmLabel: 'Remove',
-      dangerConfirm: true,
+      detailLabel: 'URL',
+      confirmLabel: 'Remove submodule',
     };
   }
   return {
-    title: 'Remove submodule and lose its work',
-    message: `${sub.path} has work that exists nowhere else. Removing it deletes it for good. Push, commit or keep it first, or remove anyway.`,
-    detail: risks.map(r => `• ${r}`).join('\n'),
+    title: `Remove submodule “${sub.path}” and lose its work?`,
+    message: `It has work that exists nowhere else. Removing it deletes it for good. Push, commit or keep it first, or remove anyway.`,
+    detail: risks.join('\n'),
+    mono: false,
     confirmLabel: 'Remove anyway',
     dangerConfirm: true,
   };

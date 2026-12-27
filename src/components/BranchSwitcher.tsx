@@ -77,7 +77,8 @@ export function BranchSwitcher() {
 
   async function pick(entry: Entry | undefined) {
     if (!entry) return;
-    if (entry.kind === 'new') { hide(false); openModal('new-branch'); return; }
+    // The typed filter becomes the new branch's name: a miss in the list is usually the branch to create.
+    if (entry.kind === 'new') { hide(false); openModal('new-branch', { name: query().trim() || undefined }); return; }
     const b = entry.branch;
     if (b.is_head) { hide(); return; }
     const id = repo()?.id;
@@ -112,8 +113,9 @@ export function BranchSwitcher() {
   const firstRemote = () => entries().findIndex(en => en.kind === 'branch' && !en.branch.is_local);
   const firstLocal = () => entries().findIndex(en => en.kind === 'branch' && en.branch.is_local);
 
+  // A missing folder has no branch to show or switch: the tab pill and the main view already say it.
   return (
-    <>
+    <Show when={!repo()?.missing}>
       <button
         ref={pillEl}
         class="branch-pill"
@@ -126,7 +128,7 @@ export function BranchSwitcher() {
       >
         <span class="branch-dot" />
         {Icon.branch(15)}
-        <span class="branch-name">{repo() ? branchLabel(repo()!.branch, activeOperationLabel()) : 'No repository'}</span>
+        <span class="branch-name">{branchLabel(repo()?.branch, activeOperationLabel())}</span>
         {Icon.chev(12)}
       </button>
       <Show when={open()}>
@@ -159,6 +161,7 @@ export function BranchSwitcher() {
                       class="bsw-item"
                       role="option"
                       aria-selected={active() === i()}
+                      aria-current={entry.kind === 'branch' && entry.branch.is_head ? 'true' : undefined}
                       classList={{ active: active() === i(), current: entry.kind === 'branch' && entry.branch.is_head, 'bsw-new': entry.kind === 'new' }}
                       onMouseMove={() => setActive(i())}
                       onMouseDown={(e) => e.preventDefault()}
@@ -167,14 +170,13 @@ export function BranchSwitcher() {
                       <Show when={entry.kind === 'branch' ? entry.branch : null} fallback={
                         <>
                           <span class="bsw-ico">{Icon.plus(12)}</span>
-                          <span class="bsw-name">New branch…</span>
+                          <span class="bsw-name">{query().trim() ? <>Create branch <span class="mono">“{query().trim()}”</span>…</> : 'New branch…'}</span>
                         </>
                       }>
                         {(b) => (
                           <>
                             <span class="bsw-ico">{b().is_head ? Icon.check(12) : b().is_local ? Icon.branch(13) : Icon.cloud(13)}</span>
                             <span class="bsw-name mono">{b().name}</span>
-                            <Show when={b().is_head}><span class="bsw-meta">current</span></Show>
                           </>
                         )}
                       </Show>
@@ -192,6 +194,6 @@ export function BranchSwitcher() {
           </div>
         </Portal>
       </Show>
-    </>
+    </Show>
   );
 }

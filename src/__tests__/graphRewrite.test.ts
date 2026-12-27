@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 
 import { invoke } from '@tauri-apps/api/core';
-import { headChain, rewriteAvailability, rewriteHistory, squashMessage, type ChainRow } from '../components/graph/rewrite';
+import { headChain, rewordWarning, rewriteAvailability, rewriteHistory, squashMessage, type ChainRow } from '../components/graph/rewrite';
 
 const mockInvoke = invoke as unknown as ReturnType<typeof vi.fn>;
 const c = (sha: string, ...parents: string[]): ChainRow => ({ sha, parents, kind: 'commit' });
@@ -24,12 +24,13 @@ describe('history rewriting from the graph', () => {
     expect(rewriteAvailability('reword', ['c3'], rows, 'c4')).toBe(true);
     expect(rewriteAvailability('move-up', ['c3'], rows, 'c4')).toBe(true);
     expect(rewriteAvailability('move-up', ['c4'], rows, 'c4')).toMatch(/newest/);
-    // Moving c3 down would move it below the merge.
-    expect(rewriteAvailability('move-down', ['c3'], rows, 'c4')).toMatch(/Merge commit in range/);
+    // Moving c3 down would move it below the merge, its parent: the reason names that fact.
+    expect(rewriteAvailability('move-down', ['c3'], rows, 'c4')).toBe('The parent is a merge commit: use Interactive rebase');
+    expect(rewriteAvailability('fixup', ['c3'], rows, 'c4')).toBe('The parent is a merge commit: use Interactive rebase');
     expect(rewriteAvailability('fixup', ['c4'], rows, 'c4')).toBe(true);
     expect(rewriteAvailability('reword', ['m'], rows, 'c4')).toMatch(/Merge commits/);
     expect(rewriteAvailability('drop', ['c2'], rows, 'c4')).toMatch(/Merge commit in range/);
-    expect(rewriteAvailability('drop', ['o2'], rows, 'c4')).toMatch(/checked-out branch/);
+    expect(rewriteAvailability('drop', ['o2'], rows, 'c4')).toMatch(/current branch/);
     expect(rewriteAvailability('squash', ['c4'], rows, 'c4')).toMatch(/at least two/);
     expect(rewriteAvailability('squash', ['c3', 'c4'], rows, 'c4')).toBe(true);
     expect(rewriteAvailability('drop', ['c3', 'c4'], rows, 'c4')).toBe(true);
@@ -61,8 +62,28 @@ describe('sharedRewriteReason', () => {
   it('returns the reason only when every kind is blocked for the same one', async () => {
     const { sharedRewriteReason } = await import('../components/graph/rewrite');
     const kinds = ['reword', 'edit'] as const;
-    expect(sharedRewriteReason(kinds, () => 'Only commits of the checked-out branch can be rewritten')).toBe('Only commits of the checked-out branch can be rewritten');
+    expect(sharedRewriteReason(kinds, () => 'Only commits of the current branch can be rewritten')).toBe('Only commits of the current branch can be rewritten');
     expect(sharedRewriteReason(kinds, k => (k === 'edit' ? 'Select one commit' : 'other'))).toBeNull();
     expect(sharedRewriteReason(kinds, () => true)).toBeNull();
+  });
+});
+
+describe('notes that stand for hidden rows', () => {
+  it('name the hidden actions first, then the short reason', async () => {
+    const { actionNote } = await import('../components/graph/GraphMenu');
+    expect(actionNote(['Move up'], 'Already the newest commit of the branch')).toBe('Move up: already the newest');
+    expect(actionNote(['Move down', 'Fixup'], 'The parent is a merge commit: use Interactive rebase')).toBe('Move down and fixup: parent is a merge commit');
+    expect(actionNote(['Squash', 'Drop'], 'Only commits of the current branch can be rewritten')).toBe('Squash and drop: not on this branch');
+    expect(actionNote(['Cherry-pick'], 'HEAD already contains these commits')).toBe('Cherry-pick: already in HEAD');
+  });
+});
+
+describe('reword warning', () => {
+  it('names the force push only when the commit is on the branch upstream', () => {
+    expect(rewordWarning(null, undefined, '“main”')).toBeUndefined();
+    expect(rewordWarning('origin/main', true, '“main”')).toBe('This commit is already pushed (it is on origin/main): rewording it means force pushing “main” afterwards.');
+    // An older backend sends no flag: the upstream wording stays.
+    expect(rewordWarning('origin/main', undefined, 'the branch')).toContain('force pushing the branch');
+    expect(rewordWarning('origin/feature', false, '“main”')).toBe('This commit is already on origin/feature: rewording it rewrites a commit others may have.');
   });
 });

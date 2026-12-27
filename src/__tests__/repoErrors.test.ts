@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { friendlyRepoError } from '../utils/repoErrors';
 
 describe('friendlyRepoError', () => {
-  it('names the folder once and keeps the raw text as detail', () => {
+  it('does not repeat the path from the field and keeps the raw text as detail', () => {
     const raw = String.raw`Not a Git repository: C:\shots\plain (could not find repository at 'C:\shots\plain')`;
     const e = friendlyRepoError(raw, 'open');
-    expect(e.message).toBe(String.raw`C:\shots\plain is not a Git repository. Use New repository to create one there.`);
+    expect(e.message).toBe('This folder is not a Git repository. Use New repository to create one there.');
     expect(e.detail).toBe(raw);
   });
   it('words a missing clone source without the fatal prefix', () => {

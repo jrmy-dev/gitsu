@@ -1,4 +1,4 @@
-import { createResource, createSignal, Show } from 'solid-js';
+import { createResource, createSignal, createUniqueId, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from '../modals/ModalFrame';
 import { closeModal } from '../../stores/appStore';
@@ -11,6 +11,8 @@ import { conePatternProblem, parsePatterns } from '../../utils/repoTools';
 interface SparseStatus { enabled: boolean; cone: boolean; patterns: string[] }
 
 export function SparseCheckoutModal(props: { repoId: string }) {
+  // Pairs each visible label with its field, so the field is named by it (not by its placeholder).
+  const fid = createUniqueId();
   const [text, setText] = createSignal('');
   const [cone, setCone] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
@@ -86,8 +88,9 @@ export function SparseCheckoutModal(props: { repoId: string }) {
           <button class="conflict-chip" classList={{ active: cone() }} onClick={() => setCone(true)}>Folders (cone)</button>
           <button class="conflict-chip" classList={{ active: !cone() }} onClick={() => setCone(false)}>Patterns</button>
         </div>
-        <label class="form-label">{cone() ? 'Folders to check out, one per line' : 'Patterns (.gitignore syntax), one per line'}</label>
+        <label class="form-label" for={`${fid}-list`}>{cone() ? 'Folders to check out, one per line' : 'Patterns (.gitignore syntax), one per line'}</label>
         <textarea
+          id={`${fid}-list`}
           class="form-input mono"
           rows={8}
           placeholder={cone() ? 'src/app\ndocs' : '/*\n!/*/\n/src/'}

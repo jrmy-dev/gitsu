@@ -5,6 +5,7 @@ import { setupDialogFocus } from '../utils/a11y';
 import { showToast } from './Toast';
 import { trustLabel } from '../utils/dialogCopy';
 import { WarningIcon } from './ConfirmDialog';
+import { Icon } from '../icons';
 
 /**
  * Credential / trust dialogs requested by a running network operation. Rendered in a portal
@@ -19,15 +20,32 @@ export function CredentialPromptHost() {
 }
 
 function CopyButton(props: { text: string; label: string }) {
+  const [copied, setCopied] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(timer));
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(props.text);
       showToast(`${props.label} copied`, 'success');
+      setCopied(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => setCopied(false), 1200);
     } catch {
       showToast(`Could not copy the ${props.label.toLowerCase()}`, 'error');
     }
   };
-  return <button type="button" class="btn-secondary cred-copy" onClick={copy} aria-label={`Copy ${props.label.toLowerCase()}`}>Copy</button>;
+  return (
+    <button type="button" class="icon-btn-sm cred-copy" onClick={copy} title="Copy" aria-label={`Copy ${props.label.toLowerCase()}`}>
+      {copied() ? Icon.check(14) : Icon.copy(14)}
+    </button>
+  );
+}
+
+// Colon-separated byte fingerprints break only between pairs of bytes, so no line starts with ":".
+const BYTE_FINGERPRINT = /^[0-9a-f]{2}(?::[0-9a-f]{2})+$/i;
+function byteGroups(value: string): string[] | null {
+  if (!BYTE_FINGERPRINT.test(value)) return null;
+  return value.match(/[0-9a-f]{2}(?::[0-9a-f]{2})?:?/gi);
 }
 
 function Fingerprint(props: { label: string; value: string }) {
@@ -35,7 +53,11 @@ function Fingerprint(props: { label: string; value: string }) {
     <div class="cred-field">
       <div class="cred-field-label">{props.label}</div>
       <div class="cred-mono-row">
-        <code class="cred-mono">{props.value}</code>
+        <code class="cred-mono">
+          <Show when={byteGroups(props.value)} fallback={props.value}>
+            {(groups) => <For each={groups()}>{(g) => <>{g}<wbr /></>}</For>}
+          </Show>
+        </code>
         <CopyButton text={props.value} label={props.label} />
       </div>
     </div>
@@ -58,8 +80,12 @@ function SecretInput(props: { id: string; label: string; value: string; onInput:
           value={props.value}
           onInput={(e) => props.onInput(e.currentTarget.value)}
         />
-        <button type="button" class="btn-secondary cred-toggle" aria-pressed={shown()} onClick={() => setShown(v => !v)}>
-          {shown() ? 'Hide' : 'Show'}
+        {/* A toggle keeps one name; the pressed state and the crossed eye say whether the value is visible. */}
+        <button
+          type="button" class="btn-secondary cred-toggle" aria-pressed={shown()} aria-label={`Show ${props.label.toLowerCase()}`}
+          title={shown() ? 'Hide' : 'Show'} onClick={() => setShown(v => !v)}
+        >
+          {shown() ? Icon.eyeOff(14) : Icon.eye(14)}
         </button>
       </div>
     </>
@@ -70,7 +96,7 @@ const isForm = (req: CredentialRequest) => req.kind === 'credentials' || req.kin
 
 function PromptCard(props: { req: CredentialRequest }) {
   const req = props.req;
-  const ids = { title: createUniqueId(), user: createUniqueId(), secret: createUniqueId() };
+  const ids = { title: createUniqueId(), message: createUniqueId(), why: createUniqueId(), user: createUniqueId(), secret: createUniqueId() };
   const [username, setUsername] = createSignal(req.kind === 'credentials' ? req.username : '');
   const [secret, setSecret] = createSignal('');
   const [remember, setRemember] = createSignal(false);
@@ -135,6 +161,7 @@ function PromptCard(props: { req: CredentialRequest }) {
         role={isForm(req) ? 'dialog' : 'alertdialog'}
         aria-modal="true"
         aria-labelledby={ids.title}
+        aria-describedby={req.kind === 'changed_host_key' ? `${ids.message} ${ids.message}-more` : ids.message}
       >
         <div class="confirm-head">
           <Show when={req.kind === 'changed_host_key' || req.kind === 'unknown_host_key' || req.kind === 'certificate'}><WarningIcon /></Show>
@@ -144,18 +171,23 @@ function PromptCard(props: { req: CredentialRequest }) {
           <Match when={req.kind === 'credentials' && req}>
             {(r) => (
               <form class="modal-form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-                <p class="confirm-message">
-                  <Show when={r().rejected} fallback={<>Enter a username and password or access token for <span class="mono">{r().url}</span>.</>}>
-                    <span class="cred-error">The server rejected the previous credentials.</span> Check them and try again.
-                  </Show>
-                </p>
+                {/* A rejection is one load-error line: the icon carries the danger colour, the sentence stays ink. */}
+                <Show
+                  when={r().rejected}
+                  fallback={<p class="confirm-message" id={ids.message}>Enter a username and password or access token for <span class="mono">{r().url}</span>.</p>}
+                >
+                  <p class="load-error cred-rejected" role="alert" id={ids.message}>
+                    <span class="load-error-icon" aria-hidden="true">{Icon.warning(14)}</span>
+                    <span class="load-error-text">The server rejected these credentials. Check them and try again.</span>
+                  </p>
+                </Show>
                 <label class="form-label" for={ids.user}>Username</label>
                 <input id={ids.user} ref={userInput} class="form-input" autocomplete="off" spellcheck={false} value={username()} onInput={(e) => setUsername(e.currentTarget.value)} />
                 <SecretInput id={ids.secret} label="Password or token" value={secret()} onInput={setSecret} ref={(el) => { secretInput = el; }} />
                 <Show when={r().can_remember}>
                   <label class="form-checkbox cred-remember">
                     <input type="checkbox" checked={remember()} onChange={(e) => setRemember(e.currentTarget.checked)} />
-                    Remember (stored by the Git credential helper)
+                    Remember in the Git credential helper
                   </label>
                 </Show>
               </form>
@@ -164,7 +196,7 @@ function PromptCard(props: { req: CredentialRequest }) {
           <Match when={req.kind === 'passphrase' && req}>
             {(r) => (
               <form class="modal-form" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-                <p class="confirm-message">
+                <p class="confirm-message" id={ids.message}>
                   <Show when={r().rejected}><span class="cred-error">Wrong passphrase.</span> </Show>
                   Enter the passphrase of <span class="mono">{r().key_path}</span>. It is kept in memory until Gitsu quits.
                 </p>
@@ -175,14 +207,15 @@ function PromptCard(props: { req: CredentialRequest }) {
           <Match when={req.kind === 'unknown_host_key' && req}>
             {(r) => (
               <>
-                <p class="confirm-message">
-                  The authenticity of <span class="mono">{r().port === 22 ? r().host : `[${r().host}]:${r().port}`}</span> can't be established.
+                <p class="confirm-message" id={ids.message}>
+                  The authenticity of <span class="mono">{r().port === 22 ? r().host : `[${r().host}]:${r().port}`}</span> cannot be established.
                   Compare the fingerprint with the one published by the server's administrator before trusting it.
                   Trusting adds the host to your known_hosts file.
                 </p>
                 <Fingerprint label={`${r().key_type} fingerprint`} value={r().fingerprint} />
                 <Show when={r().other_key_types.length}>
-                  <p class="modal-hint">Keys of another type are already known for this host: {r().other_key_types.join(', ')}.</p>
+                  {/* Each key type stays whole: "ssh-" and "rsa" must not split across lines. */}
+                  <p class="modal-hint">Keys of another type are already known for this host: <For each={r().other_key_types}>{(t, i) => <>{i() ? ', ' : ''}<code class="cred-keytype">{t}</code></>}</For>.</p>
                 </Show>
               </>
             )}
@@ -190,10 +223,13 @@ function PromptCard(props: { req: CredentialRequest }) {
           <Match when={req.kind === 'changed_host_key' && req}>
             {(r) => (
               <>
-                <p class="confirm-message">
-                  <strong class="cred-error">Warning: possible man-in-the-middle attack.</strong> The {r().key_type} key of
-                  {' '}<span class="mono">{r().host}</span> differs from the one in <span class="mono">{r().known_hosts_path}</span>.
-                  The connection was refused. If the server's key really changed, remove the old entry, then try again:
+                {/* What happened leads; why and what to do follow as a quieter paragraph. */}
+                <p class="confirm-message" id={ids.message}>
+                  The server's key differs from the one you trusted. The connection was refused: someone may be intercepting it.
+                </p>
+                <p class="confirm-message-more" id={`${ids.message}-more`}>
+                  The {r().key_type} key of <span class="mono">{r().host}</span> does not match <span class="mono">{r().known_hosts_path}</span>.
+                  If the server's key really changed, remove the old entry, then try again:
                 </p>
                 <Fingerprint label="Command" value={r().fix_command} />
                 <Fingerprint label="Known fingerprint" value={r().known_fingerprint} />
@@ -204,9 +240,10 @@ function PromptCard(props: { req: CredentialRequest }) {
           <Match when={req.kind === 'certificate' && req}>
             {(r) => (
               <>
-                <p class="confirm-message">
-                  The TLS certificate of <span class="mono">{r().host}</span> is not trusted by your system (self-signed or private authority).
-                  Only trust it if you expected this certificate.
+                <p class="confirm-message" id={ids.message}>
+                  {/* The prompt opens for any failed verification: the causes are possibilities, never one stated as fact. */}
+                  The TLS certificate of <span class="mono">{r().host}</span> could not be verified: it may be self-signed, expired, or issued
+                  by a private authority. Only trust it if you expected this certificate.
                 </p>
                 <For each={[['Subject', r().subject], ['Issuer', r().issuer]] as const}>
                   {([label, value]) => (
@@ -225,9 +262,9 @@ function PromptCard(props: { req: CredentialRequest }) {
             when={req.kind !== 'changed_host_key'}
             fallback={<button class="btn-secondary cred-cancel" onClick={cancel}>Close</button>}
           >
-            <Show when={missing()}><span class="modal-why">{missing()}</span></Show>
+            <Show when={missing()}><span class="modal-why" id={ids.why}>{missing()}</span></Show>
             <button class="btn-secondary cred-cancel" onClick={cancel}>Cancel</button>
-            <button class="btn-primary cred-ok" disabled={!!missing()} onClick={submit}>
+            <button class="btn-primary cred-ok" disabled={!!missing()} aria-describedby={missing() ? ids.why : undefined} onClick={submit}>
               {req.kind === 'credentials' ? 'Sign in'
                 : req.kind === 'passphrase' ? 'Unlock'
                 : trustLabel(req.kind === 'certificate' ? 'certificate' : 'host')}

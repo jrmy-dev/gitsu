@@ -2,7 +2,7 @@
 // for the two refs and the repository state (see utils/dropPlan.ts), as a regular context menu.
 import { createSignal, For, Index, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { MenuShell, MenuHeader, MenuItem, MenuSep } from './graph/GraphMenu';
+import { MenuShell, MenuHeader, MenuItem, MenuNote, MenuSep } from './graph/GraphMenu';
 import { registerDropTarget, useDraggable } from '../dnd';
 import { getActiveRepo } from '../stores/repoStore';
 import { openModal, setPrDraft, setPrPanelOpen } from '../stores/appStore';
@@ -184,10 +184,16 @@ export function DropMenu() {
     <Show when={menu()} keyed>
       {(m) => {
         const close = () => setMenu(null);
+        const items = m.plan.groups.flat();
+        // Nothing can run: the reasons alone, not a menu of dead rows ("Cherry-pick d9ed6dd" disabled and nothing else).
+        const blocked = items.length > 0 && items.every(item => item.disabled);
         return (
           <MenuShell x={m.x} y={m.y} onClose={close}>
-            <MenuHeader kind="Drop action" title={m.plan.title} sub={m.plan.sub} />
-            <Index each={m.plan.groups}>
+            <MenuHeader title={m.plan.title} sub={m.plan.sub} />
+            <Show when={blocked}>
+              <For each={[...new Set(items.map(item => item.disabled!))]}>{(reason) => <MenuNote text={reason} />}</For>
+            </Show>
+            <Index each={blocked ? [] : m.plan.groups}>
               {(group, i) => (
                 <>
                   <Show when={i > 0}><MenuSep /></Show>

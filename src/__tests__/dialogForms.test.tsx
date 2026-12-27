@@ -3,7 +3,9 @@ import { render } from 'solid-js/web';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve(null)) }));
 
+import { invoke } from '@tauri-apps/api/core';
 import { ConfirmProvider, confirm, promptText } from '../components/ConfirmDialog';
+import { ForkDialog } from '../components/modals/ForkDialog';
 import { modalWidth } from '../components/modals/ModalFrame';
 import { validateRefName } from '../utils/refNames';
 
@@ -29,12 +31,64 @@ describe('confirm dialog severity', () => {
     expect(document.activeElement).toBe(document.querySelector('.confirm-cancel'));
   });
 
+  it('sets commit ids in mono inside the message, not plain numbers', async () => {
+    void confirm({ title: 'Undo?', message: 'This moves main back to 24113b9 after 1234567 tries.', confirmLabel: 'Undo' });
+    await flush();
+    expect([...document.querySelectorAll('.confirm-message .prose-sha')].map(e => e.textContent)).toEqual(['24113b9']);
+    expect(document.querySelector('.confirm-message')?.textContent).toBe('This moves main back to 24113b9 after 1234567 tries.');
+  });
+
   it('constructive confirms have no danger icon and focus the primary action', async () => {
     void confirm({ title: 'Merge?', message: 'Merge it.', confirmLabel: 'Merge' });
     await flush();
     expect(document.querySelector('.confirm-dialog.is-danger')).toBeNull();
     expect(document.querySelector('.confirm-icon')).toBeNull();
     expect(document.activeElement).toBe(document.querySelector('.confirm-ok'));
+  });
+});
+
+describe('confirm warning and note', () => {
+  it('set commit ids in mono, like the message', async () => {
+    void confirm({ title: 'Drop?', message: 'Gone.', warning: 'Drops 24113b9 for good.', note: 'Undo restores 24113b9.', confirmLabel: 'Drop' });
+    await flush();
+    expect(document.querySelector('.confirm-warning .prose-sha')?.textContent).toBe('24113b9');
+    expect(document.querySelector('.confirm-note .prose-sha')?.textContent).toBe('24113b9');
+  });
+});
+
+describe('fork dialog focus', () => {
+  it('opens on Create fork once the account has loaded, not on Cancel', async () => {
+    vi.mocked(invoke).mockImplementation(((cmd: string) => Promise.resolve(cmd === 'cmd_get_provider_user' ? { login: 'alex' } : null)) as typeof invoke);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const stop = render(() => <ForkDialog repoId="r" remoteUrl="https://github.com/aurora-dev/aurora.git" existing={['origin']} />, host);
+    try {
+      for (let i = 0; i < 4; i++) await flush();
+      expect(document.activeElement?.textContent).toBe('Create fork');
+      expect(document.querySelector('.modal-hint strong')).toBeNull();
+    } finally {
+      stop();
+      vi.mocked(invoke).mockImplementation((() => Promise.resolve(null)) as typeof invoke);
+    }
+  });
+
+  it('on Bitbucket opens on the workspace select with several workspaces, on Create fork with one', async () => {
+    for (const [list, expected] of [[[{ slug: 'alex', name: 'Alex' }, { slug: 'team', name: 'Team' }], 'SELECT'], [[{ slug: 'alex', name: 'Alex' }], 'Create fork']] as const) {
+      vi.mocked(invoke).mockImplementation(((cmd: string) => Promise.resolve(
+        cmd === 'cmd_get_provider_user' ? { login: 'alex' } : cmd === 'cmd_list_bitbucket_workspaces' ? list : null)) as typeof invoke);
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const stop = render(() => <ForkDialog repoId="r" remoteUrl="https://bitbucket.org/aurora-dev/aurora.git" existing={['origin']} />, host);
+      try {
+        for (let i = 0; i < 6; i++) await flush();
+        const active = document.activeElement as HTMLElement | null;
+        expect(expected === 'SELECT' ? active?.tagName : active?.textContent).toBe(expected);
+      } finally {
+        stop();
+        host.remove();
+        vi.mocked(invoke).mockImplementation((() => Promise.resolve(null)) as typeof invoke);
+      }
+    }
   });
 });
 
@@ -82,6 +136,21 @@ describe('text prompt initial state', () => {
   });
 });
 
+describe('text prompt font', () => {
+  it('keeps refs and paths in mono and sets prose values in the UI font', async () => {
+    void promptText({ title: 'Rename', confirmLabel: 'Rename' });
+    await flush();
+    expect(document.querySelector('.prompt-input.mono')).not.toBeNull();
+    document.querySelector<HTMLButtonElement>('.confirm-actions .btn-secondary')!.click();
+    await flush();
+    void promptText({ title: 'Lock', confirmLabel: 'Lock', mono: false });
+    await flush();
+    const input = document.querySelector('.prompt-input')!;
+    expect(input.classList.contains('prompt-input-prose')).toBe(true);
+    expect(input.classList.contains('mono')).toBe(false);
+  });
+});
+
 describe('modal widths', () => {
   it('snaps legacy pixel widths to sm / md / lg', () => {
     expect(modalWidth(460)).toBe('460px');
@@ -94,7 +163,7 @@ describe('modal widths', () => {
 
 describe('ref name messages', () => {
   it('names the structural problem before the spaces', () => {
-    expect(validateRefName('feat..bad name')).toBe('Name cannot contain ".."');
+    expect(validateRefName('feat..bad name')).toBe('Name cannot contain “..”');
     expect(validateRefName('a b')).toBe('Name cannot contain spaces');
   });
 });

@@ -7,8 +7,10 @@ import {
 import { formatShortcut, specFromEvent } from '../keys';
 import { matchesFilter } from '../utils/shellUtils';
 import { confirm } from './ConfirmDialog';
+import { Icon } from '../icons';
 
-interface Problem { id: string; message: string; /** Conflicting combo the user may take anyway. */ spec?: string }
+/** `others`: the quoted titles of the actions that hold `spec`, for the Take over tooltip. */
+interface Problem { id: string; message: string; /** Conflicting combo the user may take anyway. */ spec?: string; others?: string }
 
 /** Settings › Shortcuts: rebind any action, with conflict detection; applied live. */
 export function ShortcutSettings() {
@@ -46,7 +48,8 @@ export function ShortcutSettings() {
       setRecording(null);
       const clash = conflictsFor(spec, id, overrides());
       if (clash.length) {
-        setProblem({ id, spec, message: `${formatShortcut(spec)} is already used by ${clash.map(c => `“${c.title}”`).join(', ')}. Pick another combination, or take it over.` });
+        const others = clash.map(c => `“${c.title}”`).join(', ');
+        setProblem({ id, spec, others, message: `${formatShortcut(spec)} is already used by ${others}. Pick another combination, or take it over.` });
         return;
       }
       setProblem(null);
@@ -62,9 +65,10 @@ export function ShortcutSettings() {
   }
 
   async function resetAll() {
+    const n = Object.keys(overrides()).length;
     const ok = await confirm({
       title: 'Reset all shortcuts?',
-      message: 'Every shortcut goes back to its default, so custom bindings are lost.\nOther settings are not changed. This cannot be undone.',
+      message: `Every shortcut goes back to its default: ${n} custom binding${n === 1 ? ' is' : 's are'} lost.\nOther settings are not changed. This cannot be undone.`,
       confirmLabel: 'Reset shortcuts',
       dangerConfirm: true,
     });
@@ -74,7 +78,7 @@ export function ShortcutSettings() {
   }
 
   return (
-    <div class="keybind-settings" style="padding-top:8px">
+    <div class="keybind-settings">
       <div class="keybind-toolbar">
         <input
           class="form-input"
@@ -84,9 +88,9 @@ export function ShortcutSettings() {
           onInput={e => setFilter(e.currentTarget.value)}
         />
         <button class="btn-secondary" disabled={!Object.keys(overrides()).length}
-          title={Object.keys(overrides()).length ? 'Restore every default shortcut' : 'No shortcut has been customised'} onClick={resetAll}>Reset shortcuts…</button>
+          title={Object.keys(overrides()).length ? 'Restore every default shortcut' : 'No shortcut has been customized'} onClick={resetAll}>Reset shortcuts…</button>
       </div>
-      <p class="settings-hint settings-hint-gap">Click “Change”, then press the new combination (Esc cancels). Changes apply immediately.</p>
+      <p class="settings-hint settings-hint-gap">Click a shortcut, then press the new combination. Esc cancels; changes apply immediately.</p>
       <Show when={conflicts().length > 0}>
         <p class="settings-hint error" role="alert">
           Conflicting bindings: {conflicts().map(c => `${formatShortcut(c.spec)} (${c.ids.map(titleOf).join(', ')})`).join('; ')}. Only the first action runs.
@@ -106,45 +110,59 @@ export function ShortcutSettings() {
                         <span class="shortcut-action">
                           {a.title}
                           <Show when={isOverridden(a.id)}><span class="keybind-custom">custom</span></Show>
+                          {/* The context of a built-in key belongs to the action: in the keys column it pushed the chip off its edge. */}
+                          <Show when={specs().length === 0 && recording() !== a.id && a.fixedHint?.note}>
+                            {(note) => <span class="keybind-note">{note()}</span>}
+                          </Show>
                         </span>
-                        <span class="keybind-keys">
+                        {/* The keys are the control: clicking them records a new combination, as in an editor's keymap. */}
+                        <button
+                          class="keybind-keys"
+                          aria-label={`Change shortcut for ${a.title}`}
+                          aria-pressed={recording() === a.id}
+                          onClick={() => startRecording(a)}
+                          onBlur={() => { if (recording() === a.id) setRecording(null); }}
+                        >
                           <Show
                             when={recording() === a.id}
                             fallback={
-                              <Show when={specs().length > 0} fallback={<span class="keybind-none">Not bound</span>}>
+                              <Show when={specs().length > 0} fallback={
+                                // A built-in key reads as a key; an unbound action shows its affordance on hover or focus
+                                // only, a column of "Not bound" was noise.
+                                <Show when={a.fixedHint} fallback={<kbd class="shortcut-kbd keybind-add">Record shortcut</kbd>}>
+                                  {(h) => <kbd class="shortcut-kbd">{h().keys}</kbd>}
+                                </Show>
+                              }>
                                 <For each={specs()}>{(s) => <kbd class="shortcut-kbd">{formatShortcut(s)}</kbd>}</For>
                               </Show>
                             }
                           >
                             <kbd class="shortcut-kbd keybind-recording" aria-live="polite">Press the new keys…</kbd>
                           </Show>
-                        </span>
+                        </button>
                         <span class="keybind-actions">
-                          <button
-                            class="keybind-btn"
-                            aria-label={`Change shortcut for ${a.title}`}
-                            aria-pressed={recording() === a.id}
-                            onClick={() => startRecording(a)}
-                            onBlur={() => { if (recording() === a.id) setRecording(null); }}
-                          >{recording() === a.id ? 'Cancel' : 'Change'}</button>
                           <Show when={specs().length > 0}>
-                            <button class="keybind-btn" aria-label={`Remove shortcut of ${a.title}`} onClick={() => { setProblem(null); save({ ...overrides(), [a.id]: [] }); }}>Remove</button>
+                            <button class="keybind-btn keybind-icon-btn" aria-label={`Remove shortcut of ${a.title}`} data-tip="Remove" onClick={() => { setProblem(null); save({ ...overrides(), [a.id]: [] }); }}>{Icon.cross(10)}</button>
                           </Show>
                           <Show when={isOverridden(a.id)}>
-                            <button class="keybind-btn" aria-label={`Reset shortcut of ${a.title}`} onClick={() => { setProblem(null); save(withoutOverride(overrides(), a.id)); }}>Reset</button>
+                            <button class="keybind-btn keybind-icon-btn" aria-label={`Reset shortcut of ${a.title}`} data-tip="Reset to default" onClick={() => { setProblem(null); save(withoutOverride(overrides(), a.id)); }}>{Icon.refresh(11)}</button>
                           </Show>
                         </span>
                       </div>
                       <Show when={problem()?.id === a.id && problem()} keyed>
                         {(p) => (
                           <div class="keybind-problem" role="alert">
+                            <span class="keybind-problem-icon" aria-hidden="true">{Icon.warning(12)}</span>
                             <span>{p.message}</span>
-                            <Show when={p.spec}>
-                              <button class="keybind-btn" onClick={() => { setProblem(null); save(withBinding(overrides(), a.id, p.spec!, true)); }}>
-                                Take it over (unbind the other action)
-                              </button>
-                            </Show>
-                            <button class="keybind-btn" onClick={() => setProblem(null)}>Dismiss</button>
+                            <span class="keybind-problem-actions">
+                              <Show when={p.spec}>
+                                <button class="keybind-btn" title={`Unbind it from ${p.others ?? 'the other action'} and use it here`}
+                                  onClick={() => { setProblem(null); save(withBinding(overrides(), a.id, p.spec!, true)); }}>
+                                  Take over
+                                </button>
+                              </Show>
+                              <button class="keybind-btn" onClick={() => setProblem(null)}>Dismiss</button>
+                            </span>
                           </div>
                         )}
                       </Show>

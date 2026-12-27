@@ -26,9 +26,10 @@ export function stepMatch(count: number, current: number, dir: 1 | -1): number {
   return (current + dir + count) % count;
 }
 
-/** "3 of 12", "No results", or "" when nothing is searched. */
+/** "3 of 12", "12 matches" before one is selected, "No matches", or "" when nothing is searched (same wording as the graph filter). */
 export function matchLabel(query: string, count: number, current: number, capped = false): string {
   if (!query) return '';
-  if (count === 0) return 'No results';
+  if (count === 0) return 'No matches';
+  if (current < 0) return `${count}${capped ? '+' : ''} match${count === 1 && !capped ? '' : 'es'}`;
   return `${current + 1} of ${count}${capped ? '+' : ''}`;
 }

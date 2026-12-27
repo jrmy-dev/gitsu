@@ -19,14 +19,21 @@ export function shortcutHint(id: string): string {
 
 export interface ShortcutRow { id: string; action: string; kbd: string; category: ActionCategory }
 
-/** Bound actions grouped by category (registry order inside a category), for overlay and settings. */
+/**
+ * Bound actions grouped by category (registry order inside a category), for overlay and settings. An unbound action
+ * with a built-in key (`fixedHint`) is listed with it, so the overlay and the palette show the same shortcuts.
+ */
 export function shortcutRows(): ShortcutRow[] {
   const rows: ShortcutRow[] = [];
   for (const cat of CATEGORY_ORDER) {
     for (const a of allActions()) {
       if (a.category !== cat) continue;
       const specs = bindingsOf(a.id);
-      if (!specs.length) continue;
+      if (!specs.length) {
+        const h = a.fixedHint;
+        if (h) rows.push({ id: a.id, action: h.note ? `${a.title} (${h.note})` : a.title, kbd: h.keys, category: cat });
+        continue;
+      }
       rows.push({ id: a.id, action: a.title, kbd: specs.map(s => formatShortcut(s)).join(' / '), category: cat });
     }
   }

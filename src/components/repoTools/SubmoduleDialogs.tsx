@@ -1,4 +1,4 @@
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, createUniqueId, For, on, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from '../modals/ModalFrame';
@@ -6,9 +6,10 @@ import { activeModal, appSettings, closeModal, updateAppSettings } from '../../s
 import { exclusive } from '../../gitActions';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
+import { quietFocus } from '../../utils/a11y';
 import { loadRepoSettings } from '../../stores/repoSettings';
 import {
-  commitPointerBlocker, commitSubmodulePointers, discardChangesBlocker, discardSubmoduleChanges, submodulePathFromUrl,
+  commitPointerBlocker, commitSubmodulePointers, confirmUpdateSubmodules, discardChangesBlocker, discardSubmoduleChanges, submodulePathFromUrl,
   type SubmoduleInfo, type SubmoduleRepoSettings,
 } from '../../repoTools/submodules';
 
@@ -29,7 +30,7 @@ export function AddSubmoduleModal(props: { repoId: string }) {
       await exclusive(props.repoId, 'add submodule', async () => {
         try {
           await invoke('cmd_add_submodule', { repoId: props.repoId, url: url().trim(), path: effectivePath().trim(), branch: branch().trim() || null });
-          showToast('Submodule added', 'success', `${effectivePath()} — staged with .gitmodules, commit to record it`);
+          showToast('Submodule added', 'success', `${effectivePath()}: staged with .gitmodules. Commit to record it.`);
           closeModal();
         } catch (e) {
           toastError(e, 'Could not add the submodule');
@@ -49,17 +50,17 @@ export function AddSubmoduleModal(props: { repoId: string }) {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!canAdd()} onClick={submit}>{busy() ? 'Cloning…' : 'Add submodule'}</button>
+          <button class="btn-primary" disabled={!canAdd()} aria-busy={busy() ? 'true' : undefined} onClick={submit}>{busy() ? 'Cloning…' : 'Add submodule'}</button>
         </>
       }
     >
       <div class="modal-form">
-        <label class="form-label">Repository URL</label>
-        <input class="form-input mono" autofocus placeholder="https://github.com/org/lib.git" value={url()} onInput={e => setUrl(e.currentTarget.value)} />
-        <label class="form-label" style="margin-top:10px">Path in this repository</label>
-        <input class="form-input mono" placeholder="libs/lib" value={effectivePath()} onInput={e => { setPath(e.currentTarget.value); setPathEdited(true); }} />
-        <label class="form-label" style="margin-top:10px">Branch to follow (optional)</label>
-        <input class="form-input mono" placeholder="Remote default branch" value={branch()} onInput={e => setBranch(e.currentTarget.value)} />
+        <label class="form-label" for="sm-add-url">Repository URL</label>
+        <input id="sm-add-url" class="form-input mono" autofocus placeholder="https://github.com/org/lib.git" value={url()} onInput={e => setUrl(e.currentTarget.value)} />
+        <label class="form-label" for="sm-add-path" style="margin-top:10px">Path in this repository</label>
+        <input id="sm-add-path" class="form-input mono" placeholder="libs/lib" value={effectivePath()} onInput={e => { setPath(e.currentTarget.value); setPathEdited(true); }} />
+        <label class="form-label" for="sm-add-branch" style="margin-top:10px">Branch to follow</label>
+        <input id="sm-add-branch" class="form-input mono" placeholder="Remote default branch" value={branch()} onInput={e => setBranch(e.currentTarget.value)} />
         <p class="settings-hint">Clones the repository into the path and stages it with <code>.gitmodules</code>.</p>
       </div>
     </ModalFrame>
@@ -82,6 +83,22 @@ export function EditSubmoduleModal(props: { repoId: string }) {
     }
   }
 
+  /** Same act as the sidebar's "Initialize and update": checks out the recorded commit. */
+  async function initializeAndUpdate(): Promise<boolean> {
+    if (!(await confirmUpdateSubmodules(props.repoId, sub.path))) return false;
+    let ok = false;
+    await exclusive(props.repoId, 'update submodule', async () => {
+      try {
+        await invoke('cmd_update_submodules', { repoId: props.repoId, path: sub.path, recursive: false, init: true });
+        showToast(`Updated ${sub.path}`, 'success');
+        ok = true;
+      } catch (e) {
+        toastError(e, 'Submodule update failed');
+      }
+    });
+    return ok;
+  }
+
   const changed = () => url().trim() !== sub.url || branch().trim() !== initialBranch;
   const canSave = () => !busy() && !!url().trim() && changed();
 
@@ -97,7 +114,7 @@ export function EditSubmoduleModal(props: { repoId: string }) {
             url: url().trim() !== sub.url ? url().trim() : null,
             branch: branch().trim() !== initialBranch ? branch().trim() : null,
           });
-          showToast('Submodule updated', 'success', `${sub.path} — .gitmodules staged and URL synced`);
+          showToast('Submodule updated', 'success', `${sub.path}: .gitmodules staged and URL synced`);
           closeModal();
         } catch (e) {
           toastError(e, 'Could not edit the submodule');
@@ -118,31 +135,42 @@ export function EditSubmoduleModal(props: { repoId: string }) {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!canSave()} onClick={submit}>{busy() ? 'Saving…' : 'Save'}</button>
+          <button class="btn-primary" disabled={!canSave()} aria-busy={busy() ? 'true' : undefined} onClick={submit}>{busy() ? 'Saving…' : 'Save'}</button>
         </>
       }
     >
       <div class="modal-form">
-        <label class="form-label">URL</label>
-        <input class="form-input mono" autofocus value={url()} onInput={e => setUrl(e.currentTarget.value)} />
-        <label class="form-label" style="margin-top:10px">Branch to follow</label>
-        <input class="form-input mono" placeholder="Remote default branch" value={branch()} onInput={e => setBranch(e.currentTarget.value)} />
-        <p class="settings-hint">Saved in <code>.gitmodules</code> (staged) and copied to the local configuration (<code>git submodule sync</code>).</p>
+        <label class="form-label" for="sm-edit-url">URL</label>
+        <input id="sm-edit-url" class="form-input mono" autofocus value={url()} onInput={e => setUrl(e.currentTarget.value)} />
+        <label class="form-label" for="sm-edit-branch" style="margin-top:10px">Branch to follow</label>
+        <input id="sm-edit-branch" class="form-input mono" placeholder="Remote default branch" value={branch()} onInput={e => setBranch(e.currentTarget.value)} />
+        <p class="settings-hint">Saved in <code>.gitmodules</code>, staged, and synced to the local configuration.</p>
 
         <div class="form-label" style="font-weight:600;margin-top:16px">Pointer</div>
         <p class="settings-hint">
           This repository records <code>{sub.recorded_sha.slice(0, 7) || 'none'}</code>
           <Show when={sub.pointer_changed}>; the checked-out commit is <code>{sub.sha.slice(0, 7)}</code></Show>.
         </p>
-        <div class="lc-row">
-          <button class="btn-secondary" disabled={busy() || !!commitPointerBlocker(sub)} onClick={() => void pointerAction(() => commitSubmodulePointers(props.repoId, sub.path))}>Commit pointer change</button>
-          <button class="btn-secondary" disabled={busy() || !!discardChangesBlocker(sub)} onClick={() => void pointerAction(() => discardSubmoduleChanges(props.repoId, sub))}>Discard submodule changes…</button>
-        </div>
-        <Show when={commitPointerBlocker(sub) || discardChangesBlocker(sub)}>
-          <p class="settings-hint">
-            <Show when={commitPointerBlocker(sub)}>{(r) => <span>Commit pointer change: {r()}. </span>}</Show>
-            <Show when={discardChangesBlocker(sub)}>{(r) => <span>Discard changes: {r()}.</span>}</Show>
-          </p>
+        {/* Not initialized, both pointer actions are dead: the one action that applies takes their place. */}
+        <Show
+          when={sub.is_initialized}
+          fallback={
+            <div class="lc-row">
+              <span class="settings-hint">This submodule is not initialized.</span>
+              <button class="btn-secondary" disabled={busy()} onClick={() => void pointerAction(initializeAndUpdate)}>Initialize and update</button>
+            </div>
+          }
+        >
+          <div class="lc-row">
+            <button class="btn-secondary" disabled={busy() || !!commitPointerBlocker(sub)} onClick={() => void pointerAction(() => commitSubmodulePointers(props.repoId, sub.path))}>Commit pointer change</button>
+            <button class="btn-secondary" disabled={busy() || !!discardChangesBlocker(sub)} onClick={() => void pointerAction(() => discardSubmoduleChanges(props.repoId, sub))}>Discard submodule changes…</button>
+          </div>
+          <Show when={commitPointerBlocker(sub) || discardChangesBlocker(sub)}>
+            <p class="settings-hint">
+              <Show when={commitPointerBlocker(sub)}>{(r) => <span>Commit pointer change: {r()}. </span>}</Show>
+              <Show when={discardChangesBlocker(sub)}>{(r) => <span>Discard submodule changes: {r()}.</span>}</Show>
+            </p>
+          </Show>
         </Show>
       </div>
     </ModalFrame>
@@ -154,19 +182,20 @@ const toChoice = (v: boolean | null | undefined): Choice => (v === true ? 'on' :
 const fromChoice = (c: Choice): boolean | null => (c === 'on' ? true : c === 'off' ? false : null);
 
 /** Global switches (Settings › Git and the submodule settings dialog). */
-export function SubmoduleGlobalSettings(): JSX.Element {
+export function SubmoduleGlobalSettings(props: { title?: string; /** Where the per-repository override lives, from this block's point of view. */ overrideNote?: string }): JSX.Element {
   const s = appSettings;
   return (
-    <div class="settings-section modal-form" style="padding-top:8px">
+    <div class="settings-section modal-form">
+      <Show when={props.title}><h3 class="settings-section-title">{props.title}</h3></Show>
       <label class="form-checkbox">
         <input type="checkbox" checked={s().submodule_auto_update} onChange={e => void updateAppSettings({ submodule_auto_update: e.currentTarget.checked })} />
         Update submodules after checkout and pull
       </label>
-      <label class="form-checkbox" style="margin-top:8px">
+      <label class="form-checkbox">
         <input type="checkbox" checked={s().submodule_fetch_recursive} onChange={e => void updateAppSettings({ submodule_fetch_recursive: e.currentTarget.checked })} />
         Fetch submodules when fetching
       </label>
-      <p class="settings-hint">Only initialized submodules are updated or fetched. Each repository can override these in its submodule settings.</p>
+      <p class="settings-hint">Only initialized submodules are updated or fetched. {props.overrideNote ?? 'Each repository can override these in its submodule settings.'}</p>
     </div>
   );
 }
@@ -191,10 +220,29 @@ export function SubmoduleSettingsModal(props: { repoId: string }) {
     }
   }
 
-  const row = (label: string, key: keyof SubmoduleRepoSettings, global: boolean) => (
+  let form: HTMLDivElement | undefined;
+  // The repository rows appear once their values load, after the dialog put the focus on the first global switch:
+  // that placed focus moves up to the first row. A control the user reached meanwhile keeps it.
+  createEffect(on(() => !!own(), (ready) => {
+    if (!ready) return;
+    queueMicrotask(() => {
+      const first = form?.querySelector<HTMLSelectElement>('select:not(:disabled)');
+      const active = document.activeElement as HTMLElement | null;
+      const placed = !active || active === document.body || active === form?.closest('.modal-frame') || active === form?.querySelector('input[type="checkbox"]');
+      if (!first || !placed) return;
+      const quiet = !!active?.hasAttribute('data-focus-quiet');
+      first.focus();
+      if (quiet) quietFocus(first);
+    });
+  }, { defer: true }));
+
+  const row = (label: string, key: keyof SubmoduleRepoSettings, global: boolean) => {
+    const id = createUniqueId();
+    return (
     <>
-      <label class="form-label" style="margin-top:10px">{label}</label>
+      <label class="form-label" for={id} style="margin-top:10px">{label}</label>
       <select
+        id={id}
         class="form-input"
         disabled={busy() || own.loading}
         value={toChoice(own()?.[key])}
@@ -205,7 +253,8 @@ export function SubmoduleSettingsModal(props: { repoId: string }) {
         </For>
       </select>
     </>
-  );
+    );
+  };
 
   return (
     <ModalFrame
@@ -214,14 +263,14 @@ export function SubmoduleSettingsModal(props: { repoId: string }) {
       busy={busy()}
       footer={<button class="btn-secondary" onClick={closeModal}>Done</button>}
     >
-      <div class="modal-form">
-        <div class="form-label" style="font-weight:600">This repository</div>
+      <div class="modal-form" ref={form}>
+        <h3 class="settings-section-title">This repository</h3>
         <Show when={own()}>
           {row('Update submodules after checkout and pull', 'auto_update', appSettings().submodule_auto_update)}
           {row('Fetch submodules when fetching', 'fetch_recursive', appSettings().submodule_fetch_recursive)}
         </Show>
-        <div class="form-label" style="font-weight:600;margin-top:16px">All repositories</div>
-        <SubmoduleGlobalSettings />
+        <h3 class="settings-section-title">All repositories</h3>
+        <SubmoduleGlobalSettings overrideNote="The choices for this repository above override these." />
       </div>
     </ModalFrame>
   );

@@ -1,7 +1,7 @@
 // CI runs of a hosted repository (GitHub Actions workflow runs, GitLab pipelines): filtered
 // list, run with its jobs and steps, job log, cancel / re-run / retry, new run, and a bell
 // that reports the end of a run even after the view is closed.
-import { createEffect, createResource, createSignal, For, on, onCleanup, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, createUniqueId, For, on, onCleanup, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from '../modals/ModalFrame';
 import { closeModal, openModal } from '../../stores/appStore';
@@ -10,6 +10,7 @@ import { errorMessage, toastError } from '../../utils/errorHandler';
 import { openExternal } from '../../utils/external';
 import { PROVIDER_LABEL, repoTarget } from '../../utils/hosting';
 import { exactDate, formatDate } from '../../utils/dateFormat';
+import { Icon } from '../../icons';
 import {
   STATUS_LABEL, formatDuration, groupByStage, isFinished, isWatched, toggleWatch,
   type PipelineJob, type PipelineRun, type PipelineStatus, type PipelinesViewProps, type Workflow,
@@ -58,30 +59,34 @@ function TriggerForm(props: { target: ReturnType<typeof repoTarget>; repoId: str
     }
   }
 
+  const id = createUniqueId();
   return (
     <div class="hx-box">
       <h4 class="hx-h">Run a pipeline</h4>
       <Show when={github()}>
-        <label class="form-label">Workflow</label>
-        <select class="form-input" value={workflow() ?? ''} onChange={e => setWorkflow(Number(e.currentTarget.value) || null)}>
+        <label class="form-label" for={`${id}-workflow`}>Workflow</label>
+        <select id={`${id}-workflow`} class="form-input" value={workflow() ?? ''} onChange={e => setWorkflow(Number(e.currentTarget.value) || null)}>
           <For each={workflows() ?? []} fallback={<option value="">{workflows.loading ? 'Loading…' : 'No active workflow'}</option>}>
             {(w) => <option value={w.id}>{w.name} ({w.path})</option>}
           </For>
         </select>
         <p class="hx-hint">The workflow needs a <code>workflow_dispatch</code> trigger. Inputs are not supported: their defaults apply.</p>
       </Show>
-      <label class="form-label">Branch or tag</label>
-      <input class="form-input mono" list="pl-refs" value={gitRef()} onInput={e => setGitRef(e.currentTarget.value)} />
+      <label class="form-label" for={`${id}-ref`}>Branch or tag</label>
+      <input id={`${id}-ref`} class="form-input mono" list="pl-refs" value={gitRef()} onInput={e => setGitRef(e.currentTarget.value)}
+        aria-describedby={!busy() && why() ? `${id}-why` : undefined} />
       <datalist id="pl-refs"><For each={refs()}>{(r) => <option value={r} />}</For></datalist>
       <Show when={error()}><div class="repo-picker-error" role="alert"><span>{error()}</span></div></Show>
       <div class="pr-create-actions">
-        <Show when={!busy() && why()}><span class="modal-why">{why()}</span></Show>
+        <Show when={!busy() && why()}><span class="modal-why" id={`${id}-why`}>{why()}</span></Show>
         <button class="btn-secondary" disabled={busy()} onClick={() => props.onDone(false)}>Cancel</button>
-        <button class="btn-primary" disabled={busy() || !!why()} onClick={start}>{busy() ? 'Starting…' : 'Run'}</button>
+        <button class="btn-primary" disabled={busy() || !!why()} aria-describedby={!busy() && why() ? `${id}-why` : undefined} onClick={start}>{busy() ? 'Starting…' : 'Run'}</button>
       </div>
     </div>
   );
 }
+
+const LOG_WAIT = 'GitHub makes the log available when the job ends; its steps are listed above.';
 
 function JobLog(props: { target: ReturnType<typeof repoTarget>; job: PipelineJob; onRetried: () => void }) {
   // GitHub serves a job's log only once the job has ended.
@@ -119,10 +124,11 @@ function JobLog(props: { target: ReturnType<typeof repoTarget>; job: PipelineJob
         <Show when={isFinished(props.job.status) && props.job.status !== 'success'}>
           <button class="btn-secondary" onClick={retry}>Retry job</button>
         </Show>
-        <button class="btn-secondary" onClick={() => openExternal(props.job.url)}>Open ↗</button>
+        <button class="btn-secondary" onClick={() => openExternal(props.job.url)}>Open on the web</button>
       </div>
-      <Show when={!waitsForEnd()} fallback={<p class="hx-hint" role="status">GitHub makes the log available when the job ends; its steps are listed above.</p>}>
-      <Show when={!log()?.error} fallback={<p class="hx-hint hx-warn" role="status">{log()?.error}</p>}>
+      {/* The wait is announced by the view's persistent status (LOG_WAIT); a failure is an alert. */}
+      <Show when={!waitsForEnd()} fallback={<p class="hx-hint">{LOG_WAIT}</p>}>
+      <Show when={!log()?.error} fallback={<p class="hx-hint hx-warn" role="alert">{log()?.error}</p>}>
         <pre class="pl-log" ref={pre} tabIndex={0} aria-label={`Log of ${props.job.name}`}>{log.loading && !log() ? 'Loading…' : log()?.text || 'The log is empty.'}</pre>
       </Show>
       </Show>
@@ -201,8 +207,11 @@ export function PipelinesView(props: PipelinesViewProps) {
   const runLabel = (r: PipelineRun) => `${r.name || 'Pipeline'} #${r.number || r.id}`;
 
   return (
-    <ModalFrame title={`Pipelines · ${props.remote.owner}/${props.remote.name}`} subtitle={PROVIDER_LABEL[props.remote.provider]} width="1180px" onClose={closeModal}
+    <ModalFrame title="Pipelines" subtitle={`${props.remote.owner}/${props.remote.name} · ${PROVIDER_LABEL[props.remote.provider]}`} width="1180px" onClose={closeModal}
       footer={<button class="btn-secondary" onClick={closeModal}>Close</button>}>
+      {/* One persistent live region: a role="status" inserted together with its text is often not announced. */}
+      <span class="sr-only" role="status">{list.loading || (selected() !== null && !triggering() && !current() && !run()?.error) ? 'Loading…'
+        : job() && target().provider === 'github' && !isFinished(job()!.status) ? LOG_WAIT : ''}</span>
       <div class="hx-issues pl-view">
         <div class="hx-issue-list">
           <div class="hx-filters hx-filters-stacked">
@@ -214,11 +223,11 @@ export function PipelinesView(props: PipelinesViewProps) {
                   <For each={STATUSES}>{(s) => <option value={s}>{s ? STATUS_LABEL[s] : 'Any'}</option>}</For>
                 </select>
               </label>
-              <button class="pr-icon-btn" title="Refresh" aria-label="Refresh" onClick={refreshAll} disabled={list.loading}>↻</button>
+              <button class="pr-icon-btn" title="Refresh" aria-label="Refresh" onClick={refreshAll} disabled={list.loading}>{Icon.refresh(14)}</button>
             </div>
           </div>
           <button class="btn-primary hx-new-issue-btn" onClick={() => setTriggering(true)}>Run pipeline…</button>
-          <Show when={!list.loading || list()} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}>
+          <Show when={!list.loading || list()} fallback={<div class="hx-loading"><span class="spinner" aria-hidden="true" /> Loading…</div>}>
             <Show when={!list()?.error} fallback={<ErrorNotice message={list()?.error ?? ''} onRetry={() => refetchList()} onReconnect={() => openModal('settings', 'accounts')} />}>
               <For each={list()?.runs ?? []} fallback={<StateNotice title="No runs" text={branchFilter() || status() ? 'No run matches these filters.' : 'This repository has no CI runs yet.'} />}>
                 {(r) => (
@@ -240,7 +249,7 @@ export function PipelinesView(props: PipelinesViewProps) {
           </Show>
           <Show when={!triggering()}>
             <Show when={selected() !== null} fallback={<StateNotice title="No run selected" text="Pick a run from the list to see its jobs and logs." />}>
-              <Show when={current()} fallback={<Show when={run()?.error} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}>
+              <Show when={current()} fallback={<Show when={run()?.error} fallback={<div class="hx-loading"><span class="spinner" aria-hidden="true" /> Loading…</div>}>
                 <ErrorNotice message={run()?.error ?? ''} onRetry={() => refetchRun()} onReconnect={() => openModal('settings', 'accounts')} />
               </Show>}>
                 {(r) => (
@@ -260,9 +269,9 @@ export function PipelinesView(props: PipelinesViewProps) {
                     <div class="hx-row">
                       <Show when={!isFinished(r().status)}>
                         <button class="btn-secondary" onClick={() => void act('cancel')}>Cancel run</button>
-                        <button class="btn-secondary" aria-pressed={isWatched(target(), r().id)} onClick={() => toggleWatch(target(), r())}
+                        <button class="btn-secondary pl-watch" aria-pressed={isWatched(target(), r().id)} onClick={() => toggleWatch(target(), r())}
                           title="Get a notification when this run ends, even with this window closed">
-                          {isWatched(target(), r().id) ? '🔔 Notifying when done' : 'Notify me when done'}
+                          <Show when={isWatched(target(), r().id)} fallback="Notify me when done">{Icon.check(12)} Notifying when done</Show>
                         </button>
                       </Show>
                       <Show when={isFinished(r().status)}>
@@ -273,10 +282,10 @@ export function PipelinesView(props: PipelinesViewProps) {
                           <button class="btn-secondary" onClick={() => void act('rerun_failed')}>Re-run failed jobs</button>
                         </Show>
                       </Show>
-                      <button class="btn-secondary" onClick={() => openExternal(r().url)}>Open in browser ↗</button>
+                      <button class="btn-secondary" onClick={() => openExternal(r().url)}>Open on the web</button>
                     </div>
                     <h4 class="hx-h">Jobs</h4>
-                    <Show when={!jobs()?.error} fallback={<p class="hx-hint hx-warn" role="status">{jobs()?.error}</p>}>
+                    <Show when={!jobs()?.error} fallback={<p class="hx-hint hx-warn" role="alert">{jobs()?.error}</p>}>
                       <For each={groupByStage(jobs()?.jobs ?? [])} fallback={<p class="hx-empty">{jobs.loading ? 'Loading…' : 'No jobs.'}</p>}>
                         {(g) => (
                           <div class="pl-stage">

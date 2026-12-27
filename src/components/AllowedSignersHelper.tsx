@@ -5,13 +5,20 @@ import { clearSignatures } from '../stores/signatures';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import type { SigningKeys, SshPublicKey } from '../utils/signing';
+import { PathCode } from './primitives';
 
 interface SignersInfo { configured: string | null; default_path: string; email: string | null; entries: number }
 interface AddedSigner { path: string; added: boolean; configured: boolean }
 
-/** Lists one of your SSH public keys in the allowed signers file, creating and configuring it when needed. */
-export function AllowedSignersHelper(props: { keys: SigningKeys | undefined; onChanged: () => void }): JSX.Element {
+/**
+ * Lists one of your SSH public keys in the allowed signers file, creating and configuring it when needed.
+ * `keysState`: whether the key list is still loading, failed, or ready, so an empty list is not read as "no key".
+ */
+export function AllowedSignersHelper(props: { keys: SigningKeys | undefined; keysState: 'loading' | 'error' | 'ready'; onChanged: () => void }): JSX.Element {
   const [info, { refetch }] = createResource(() => invoke<SignersInfo>('cmd_allowed_signers_info'));
+  // Reading an errored resource throws; and "not configured" would state a fact that could not be read.
+  const unreadable = () => !!info.error;
+  const infoValue = () => (info.error ? undefined : info());
   const keys = createMemo<SshPublicKey[]>(() => {
     const k = props.keys;
     if (!k) return [];
@@ -19,14 +26,18 @@ export function AllowedSignersHelper(props: { keys: SigningKeys | undefined; onC
   });
   const [email, setEmail] = createSignal<string | null>(null);
   const [fingerprint, setFingerprint] = createSignal<string | null>(null);
-  const emailValue = () => email() ?? info()?.email ?? '';
+  const emailValue = () => email() ?? infoValue()?.email ?? '';
   const key = () => keys().find(k => k.fingerprint === fingerprint()) ?? keys()[0];
   const [busy, setBusy] = createSignal(false);
 
   const blocker = (): string | null => {
-    if (!emailValue().trim()) return 'Enter the e-mail the commits are made with';
-    if (/\s/.test(emailValue().trim())) return 'The e-mail cannot contain spaces';
-    if (!key()) return 'No SSH public key found: create one above';
+    if (unreadable()) return 'The Git config could not be read';
+    if (!emailValue().trim()) return 'Enter the email the commits are made with';
+    if (/\s/.test(emailValue().trim())) return 'The email cannot contain spaces';
+    if (!key()) {
+      if (props.keysState === 'loading') return 'Looking for keys…';
+      return props.keysState === 'error' ? 'The keys could not be listed: see Available keys below' : 'No SSH public key found: create one below';
+    }
     return null;
   };
 
@@ -51,29 +62,28 @@ export function AllowedSignersHelper(props: { keys: SigningKeys | undefined; onC
     <div class="sg-section">
       <h3>Allowed signers</h3>
       <p class="settings-hint">
-        <Show when={info()} fallback="Reading the allowed signers setting…">
+        <Show when={!unreadable()} fallback={<span class="lc-dim">Unknown until the Git config can be read.</span>}>
+        <Show when={infoValue()} fallback="Reading the allowed signers setting…">
           {(i) => (
-            <Show when={i().configured} fallback={<>No allowed signers file is configured: adding a key creates <code>{i().default_path}</code> and sets <code>gpg.ssh.allowedSignersFile</code> in your global Git config.</>}>
-              <code>{i().configured}</code> lists {i().entries} key{i().entries === 1 ? '' : 's'}.
+            <Show when={i().configured} fallback={<>No allowed signers file is configured: adding a key creates <PathCode path={i().default_path} /> and sets <code>gpg.ssh.allowedSignersFile</code> in your global Git config.</>}>
+              <PathCode path={i().configured!} /> lists {i().entries} key{i().entries === 1 ? '' : 's'}.
             </Show>
           )}
         </Show>
+        </Show>
       </p>
-      <div class="lc-grid2">
-        <div>
-          <label class="form-label" for="signers-email">E-mail</label>
-          <input id="signers-email" class="form-input" value={emailValue()} onInput={e => setEmail(e.currentTarget.value)} />
-        </div>
-        <div>
-          <label class="form-label" for="signers-key">SSH public key</label>
-          <select id="signers-key" class="form-input" disabled={!keys().length} value={key()?.fingerprint ?? ''} onChange={e => setFingerprint(e.currentTarget.value)}>
-            <For each={keys()} fallback={<option value="">No key found</option>}>
-              {(k) => <option value={k.fingerprint}>{k.comment || k.path || k.key_type} · {k.fingerprint}</option>}
-            </For>
-          </select>
-        </div>
+      {/* Stacked at the long-field width: side by side, a noreply address and the key were both cut mid-word. */}
+      <div class="sg-form">
+        <label class="form-label" for="signers-email">Email</label>
+        <input id="signers-email" class="form-input w-lg" value={emailValue()} onInput={e => setEmail(e.currentTarget.value)} />
+        <label class="form-label" for="signers-key">SSH public key</label>
+        <select id="signers-key" class="form-input w-lg" disabled={!keys().length} value={key()?.fingerprint ?? ''} onChange={e => setFingerprint(e.currentTarget.value)}>
+          <For each={keys()} fallback={<option value="">{props.keysState === 'loading' ? 'Looking for keys…' : props.keysState === 'error' ? 'Keys could not be listed' : 'No key found'}</option>}>
+            {(k) => <option value={k.fingerprint}>{k.comment || k.path || k.key_type} · {k.fingerprint}</option>}
+          </For>
+        </select>
       </div>
-      <div class="lc-row" style="margin-top:6px">
+      <div class="lc-row sg-actions">
         <button class="btn-secondary" disabled={busy() || !!blocker()} onClick={() => void add()}>{busy() ? 'Adding…' : 'Add to allowed signers'}</button>
         <Show when={blocker()}><span class="lc-dim">{blocker()}</span></Show>
       </div>

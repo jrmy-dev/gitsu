@@ -67,24 +67,44 @@ export function toClonePayload(o: CloneOptionsInput): CloneOptionsPayload {
   };
 }
 
-export const EXTRA_FLAG_HINT =
-  'Allowed: --no-tags, --no-single-branch, --shallow-submodules, --no-hardlinks, --reject-shallow, --jobs=N, --filter=tree:0, --filter=blob:limit=SIZE';
+/** The extra flags the backend accepts, as shown to the user (N and SIZE are placeholders). */
+export const ALLOWED_EXTRA_FLAGS = [
+  '--no-tags', '--no-single-branch', '--shallow-submodules', '--no-hardlinks', '--reject-shallow', '--jobs=N', '--filter=tree:0', '--filter=blob:limit=SIZE',
+];
 
 /** Why `flag` cannot be passed to `git clone`, or null. Mirrors the backend allow-list. */
 export function extraFlagError(flag: string): string | null {
-  const bad = (hint: string) => `'${flag}' is not an allowed clone flag (${hint})`;
+  const bad = (hint: string) => `“${flag}” is not an allowed clone flag (${hint})`;
   if (['--no-tags', '--no-single-branch', '--shallow-submodules', '--no-hardlinks', '--reject-shallow', '--filter=tree:0'].includes(flag)) return null;
   const jobs = /^--jobs=(\d+)$/.exec(flag);
   if (jobs) return Number(jobs[1]) >= 1 && Number(jobs[1]) <= 64 ? null : bad('--jobs takes a number from 1 to 64');
   if (flag.startsWith('--filter=blob:limit=')) {
     return /^--filter=blob:limit=\d{1,9}[kmgKMG]?$/.test(flag) ? null : bad('--filter=blob:limit takes a size such as 1m');
   }
-  return bad(EXTRA_FLAG_HINT.toLowerCase());
+  // The allowed list is printed right above the field: repeating it here only lower-cased N and SIZE.
+  return `“${flag}” is not an allowed clone flag`;
+}
+
+/**
+ * Why `since` is not a usable date, or null. The field is plain text (a date input shows the system
+ * locale's mask), so a value such as 2026-13-45 must be rejected here: it has to round-trip as a real day.
+ */
+export function sinceDateError(since: string | null): string | null {
+  const s = since?.trim();
+  if (!s) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s);
+  if (!m) return 'Enter the date as YYYY-MM-DD';
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  if (date.getUTCFullYear() !== y || date.getUTCMonth() !== mo - 1 || date.getUTCDate() !== d) return `${s} is not a valid date`;
+  return null;
 }
 
 /** Why the options cannot be used, or null. Mirrors the backend's validation. */
 export function cloneOptionsError(p: CloneOptionsPayload): string | null {
   if (p.depth !== null && p.since) return 'Choose either a depth or a date, not both';
+  const dateError = sinceDateError(p.since);
+  if (dateError) return dateError;
   if (p.depth !== null && p.depth > 1_000_000) return 'Depth must be between 1 and 1,000,000';
   for (const f of p.extra_flags) {
     const e = extraFlagError(f);
@@ -94,7 +114,7 @@ export function cloneOptionsError(p: CloneOptionsPayload): string | null {
   if (filters > 1) return 'Only one partial clone filter can be used (blobless or --filter)';
   for (const f of p.sparse) {
     if (f.startsWith('-') || /[*?[\\]/.test(f) || f.split('/').some(c => !c || c === '.' || c === '..')) {
-      return `'${f}' is not a folder path for sparse checkout (use folders like src/app)`;
+      return `“${f}” is not a folder path for sparse checkout (use folders like src/app)`;
     }
   }
   return null;

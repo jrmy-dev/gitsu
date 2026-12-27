@@ -12,6 +12,8 @@ import {
   dropGroup, moveGroup, moveUnits, planFromDraft, planProblem, hunkLabel, recomposeSubtitle, setMessage, splitFiles, toGroupSpecs, unitsByFile,
   type ChangeUnit, type ComposeDraft, type ComposePlan, type ComposeSource,
 } from '../../utils/aiCompose';
+import { Icon } from '../../icons';
+import { StateNotice } from '../hosting/shared';
 import '../../styles/ai.css';
 
 interface ComposeOutcome { commits: string[]; backup_ref: string | null; left_over: string[] }
@@ -65,8 +67,8 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
             ? ` Some were written by ${d.other_authors.join(', ')}: a new commit keeps its author only when all its changes come from one original commit; otherwise you are the author and they are credited as Co-authored-by.`
             : ''),
         detail: d.commits.join('\n'),
+        // Not red: the backup ref keeps the original commits, so nothing is lost.
         confirmLabel: 'Recompose',
-        dangerConfirm: true,
       });
       if (!ok) return;
     }
@@ -108,7 +110,7 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
   function MoveSelect(p: { ids: string[]; from: string | null; label: string }) {
     return (
       <select
-        class="ai-move"
+        class="form-input ai-move"
         aria-label={p.label}
         value=""
         disabled={busy()}
@@ -140,7 +142,12 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
                   <div class="ai-unit">
                     <button class="ai-unit-toggle" onClick={() => setOpenPatch(openPatch() === u.id ? null : u.id)} aria-expanded={openPatch() === u.id}>
                       <span class="ai-unit-label">{u.hunk === null ? u.label : `Hunk ${u.hunk + 1} · ${hunkLabel(u.label)}`}</span>
-                      <span class="ai-unit-stat"><span class="add">+{u.added}</span> <span class="rem">−{u.removed}</span></span>
+                      {/* Zero sides are left out: a "−0" on every unit was noise. */}
+                      <span class="ai-unit-stat">
+                        <Show when={u.added}><span class="add">+{u.added}</span></Show>
+                        <Show when={u.added && u.removed}>{' '}</Show>
+                        <Show when={u.removed}><span class="rem">−{u.removed}</span></Show>
+                      </span>
                     </button>
                     <Show when={file.units.length > 1}>
                       <MoveSelect ids={[u.id]} from={p.from} label={`Move hunk ${(u.hunk ?? 0) + 1} of ${file.path}`} />
@@ -175,20 +182,27 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
       busy={phase() === 'applying'}
       footer={
         <>
-          <label class="ai-skip-hooks" title="Commit without running the pre-commit and commit-msg hooks (like git commit --no-verify)">
-            <input type="checkbox" checked={skipHooks()} onChange={e => setSkipHooks(e.currentTarget.checked)} />
-            Skip hooks
-          </label>
+          {/* Shown exactly while Create commits is (a kept proposal survives a failed regenerate): before the first
+              proposal it qualified an action that was not there, and a hidden ticked box must never still apply. */}
+          <Show when={!!draft() && phase() !== 'loading'}>
+            <label class="ai-skip-hooks" title="Commit without running the pre-commit and commit-msg hooks (like git commit --no-verify)">
+              <input type="checkbox" checked={skipHooks()} onChange={e => setSkipHooks(e.currentTarget.checked)} />
+              Skip hooks
+            </label>
+          </Show>
           <Show when={problem() && phase() === 'review'}>
             <span class="ai-problem">{problem()}</span>
           </Show>
-          <Show when={phase() !== 'loading'}>
+          {/* While the error box shows, its Retry is the one way to ask again. */}
+          <Show when={phase() !== 'loading' && !error()}>
             <button class="btn-secondary" disabled={busy()} onClick={() => void prepare()}>
-              {draft() ? '↻ Propose again' : 'Propose commits'}
+              {draft() ? 'Regenerate' : 'Propose commits'}
             </button>
           </Show>
-          <button class="btn-secondary" disabled={phase() === 'applying'} onClick={() => closeModal()}>Cancel</button>
-          <Show when={phase() !== 'loading'}>
+          {/* Initial focus on Cancel, not on "Skip hooks": a reflexive Space must not turn the hooks off. */}
+          <button class="btn-secondary" autofocus disabled={phase() === 'applying'} onClick={() => closeModal()}>{error() && !draft() ? 'Done' : 'Cancel'}</button>
+          {/* No dead primary under an error with nothing to commit; a proposal kept after a failed regenerate keeps it. */}
+          <Show when={phase() !== 'loading' && (!error() || !!draft())}>
             <button class="btn-primary" disabled={!draft() || !!problem() || busy()} onClick={() => void apply()}>
               {phase() === 'applying' ? 'Committing…' : plan().groups.length === 0 ? 'Create commits' : `Create ${plan().groups.length} commit${plan().groups.length === 1 ? '' : 's'}`}
             </button>
@@ -202,21 +216,21 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
             const f = () => friendlyError(msg());
             const unreadable = () => /json|parse|valid/i.test(msg());
             return (
-              <div class="ai-error" role="alert">
-                <strong>{unreadable() ? 'The model’s answer could not be used' : f().title}</strong>
-                <span class="ai-error-hint">{unreadable() ? 'It was not in the expected format. Propose again, or try another model.' : f().hint}</span>
-                <span class="ai-error-detail">{msg()}</span>
-                <span class="ai-error-actions">
-                  <button class="btn-secondary" disabled={busy()} onClick={() => void prepare()}>Retry</button>
-                  <button class="btn-secondary" onClick={() => openModal('settings', 'ai')}>AI provider settings…</button>
-                </span>
-              </div>
+              // The hosting notice, so one failure looks and is toned the same everywhere: amber for a wait, red otherwise.
+              <StateNotice tone={f().wait && !unreadable() ? 'warn' : 'error'} icon={Icon.warning(16)}
+                title={unreadable() ? "The model's answer could not be used" : f().title}
+                text={(unreadable() ? 'It was not in the expected format. Retry, or pick another model in Settings › AI.' : f().hint) || undefined}
+                detail={unreadable() || f().title !== 'Something went wrong' ? '' : msg()}>
+                <button class="btn-secondary" disabled={busy()} onClick={() => void prepare()}>Retry</button>
+                <button class="btn-secondary" onClick={() => openModal('ai-settings')}>AI settings…</button>
+              </StateNotice>
             );
           }}
         </Show>
-        <Show when={phase() === 'loading'}>
-          <div class="ai-progress"><span class="spinner" /> Asking the model to group the changes…</div>
-        </Show>
+        {/* Always rendered: a live region inserted together with its text is often not announced. */}
+        <div class="ai-progress" role="status">
+          <Show when={phase() === 'loading'}><span class="spinner" aria-hidden="true" /> Asking the model to group the changes…</Show>
+        </div>
         <Show when={phase() === 'idle' && !draft() && !error()}>
           <div class="ai-progress">Nothing was sent.</div>
         </Show>
@@ -224,7 +238,7 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
           {(d) => (
             <>
               <Show when={d().excluded.length > 0}>
-                <div class="ai-note ai-note-warn" role="note"><strong>Not sent and not committed</strong> — these files may contain secrets: {d().excluded.join(', ')}</div>
+                <div class="ai-note ai-note-warn" role="note"><strong>Not sent and not committed</strong> (may contain secrets): {d().excluded.join(', ')}</div>
               </Show>
               <Show when={d().truncated}>
                 <div class="ai-note">Some diffs were not sent (maximum input size): the model only saw their file names.</div>
@@ -235,8 +249,8 @@ export function AIComposeModal(props: { repoId: string; source: ComposeSource })
                     <li class="ai-group">
                       <div class="ai-group-head">
                         <span class="ai-group-title">Commit {i + 1}</span>
-                        <button class="diff-tool-btn" disabled={busy() || i === 0} title="Move up" aria-label="Move commit up" onClick={() => setPlan(moveGroup(plan(), g().key, -1))}>↑</button>
-                        <button class="diff-tool-btn" disabled={busy() || i === plan().groups.length - 1} title="Move down" aria-label="Move commit down" onClick={() => setPlan(moveGroup(plan(), g().key, 1))}>↓</button>
+                        <button class="diff-tool-btn" disabled={busy() || i === 0} title="Move up" aria-label="Move commit up" onClick={() => setPlan(moveGroup(plan(), g().key, -1))}>{Icon.chev(12, 'up')}</button>
+                        <button class="diff-tool-btn" disabled={busy() || i === plan().groups.length - 1} title="Move down" aria-label="Move commit down" onClick={() => setPlan(moveGroup(plan(), g().key, 1))}>{Icon.chev(12, 'down')}</button>
                         <button class="diff-tool-btn" disabled={busy()} title="Leave these changes uncommitted" onClick={() => setPlan(dropGroup(plan(), g().key))}>Drop</button>
                       </div>
                       <textarea

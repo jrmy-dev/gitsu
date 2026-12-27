@@ -141,11 +141,11 @@ export type SubjectLevel = 'ok' | 'near' | 'over';
 export function subjectLimit(length: number): { level: SubjectLevel; message: string | null } {
   if (length > SUBJECT_LIMIT) {
     const over = length - SUBJECT_LIMIT;
-    return { level: 'over', message: `${over} character${over === 1 ? '' : 's'} over the ${SUBJECT_LIMIT} limit. Consider moving details to the description.` };
+    return { level: 'over', message: `${over} character${over === 1 ? '' : 's'} over ${SUBJECT_LIMIT}` };
   }
   if (length >= SUBJECT_NEAR) {
     const left = SUBJECT_LIMIT - length;
-    return { level: 'near', message: `${left} character${left === 1 ? '' : 's'} left before the ${SUBJECT_LIMIT} limit.` };
+    return { level: 'near', message: `${left} character${left === 1 ? '' : 's'} left before ${SUBJECT_LIMIT}` };
   }
   return { level: 'ok', message: null };
 }

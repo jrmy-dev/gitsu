@@ -1,6 +1,6 @@
 // Settings › Graph: commits loaded at first, lazy loading and worktree rows.
 import type { JSX } from 'solid-js';
-import { appSettings, GRAPH_INITIAL_MAX, GRAPH_INITIAL_MIN, updateAppSettings } from '../stores/appStore';
+import { appSettings, GRAPH_INITIAL_MAX, GRAPH_INITIAL_MIN, openModal, updateAppSettings } from '../stores/appStore';
 
 export function GraphSettings(): JSX.Element {
   const s = appSettings;
@@ -12,21 +12,20 @@ export function GraphSettings(): JSX.Element {
   };
 
   return (
-    <div class="settings-section modal-form" style="padding-top:8px">
-      <p class="settings-hint">Author avatars and dates follow Settings › Appearance.</p>
-      <label class="form-label" for="settings-graph-initial" style="margin-top:12px">Commits loaded at first</label>
+    <div class="settings-section modal-form">
+      <p class="settings-hint">Author avatars and dates follow the <button class="link-btn" type="button" onClick={() => openModal('settings', 'appearance')}>Appearance</button> tab.</p>
+      <label class="form-label" for="settings-graph-initial">Commits loaded when a repository opens</label>
       <input
         id="settings-graph-initial"
-        class="form-input"
+        class="form-input w-num"
         type="number"
-        style="width:120px"
         min={GRAPH_INITIAL_MIN} max={GRAPH_INITIAL_MAX} step="500"
         value={s().graph_initial_commits}
         onChange={e => commitInitial(e.currentTarget.value)}
       />
-      <p class="settings-hint">The rest of the history is loaded in pages of 1,000 commits, or all at once with “Show all commits” in the graph menu.</p>
+      <p class="settings-hint">The rest of the history is loaded in pages of 1000 commits, or all at once with “Show all commits” in the graph menu.</p>
 
-      <label class="form-checkbox" style="margin-top:12px">
+      <label class="form-checkbox">
         <input
           type="checkbox"
           checked={s().graph_lazy_loading}
@@ -36,7 +35,7 @@ export function GraphSettings(): JSX.Element {
       </label>
       <p class="settings-hint">When off, a “Load more” button is shown below the last commit.</p>
 
-      <label class="form-checkbox" style="margin-top:12px">
+      <label class="form-checkbox">
         <input
           type="checkbox"
           checked={s().graph_worktree_wip}

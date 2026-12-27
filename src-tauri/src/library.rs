@@ -156,6 +156,12 @@ pub struct RepoSummary {
     pub ahead: u64,
     pub behind: u64,
     pub last_fetch: Option<u64>,
+    /// Configured remotes, so the UI can tell "never fetched" from "nothing to fetch from".
+    pub remotes: u32,
+}
+
+fn remote_count(path: &str) -> u32 {
+    git2::Repository::open(path).and_then(|r| r.remotes().map(|l| l.len() as u32)).unwrap_or(0)
 }
 
 pub fn summary(path: &str) -> RepoSummary {
@@ -169,8 +175,9 @@ pub fn summary(path: &str) -> RepoSummary {
             ahead: s.ahead,
             behind: s.behind,
             last_fetch: s.last_fetch,
+            remotes: remote_count(path),
         },
-        None => RepoSummary { path: path.to_string(), available: false, branch: String::new(), dirty: false, changes: 0, ahead: 0, behind: 0, last_fetch: None },
+        None => RepoSummary { path: path.to_string(), available: false, branch: String::new(), dirty: false, changes: 0, ahead: 0, behind: 0, last_fetch: None, remotes: 0 },
     }
 }
 
@@ -243,7 +250,11 @@ mod tests {
         std::fs::write(root.path().join("r/new.txt"), "x").unwrap();
         let s = summary(&root.path().join("r").to_string_lossy());
         assert!(s.available && s.dirty && s.changes == 1);
-        assert!(!summary(&root.path().join("missing").to_string_lossy()).available);
+        assert_eq!(s.remotes, 0);
+        git2::Repository::open(root.path().join("r")).unwrap().remote("origin", "https://example.com/r.git").unwrap();
+        assert_eq!(summary(&root.path().join("r").to_string_lossy()).remotes, 1);
+        let missing = summary(&root.path().join("missing").to_string_lossy());
+        assert!(!missing.available && missing.remotes == 0);
     }
 
     #[test]

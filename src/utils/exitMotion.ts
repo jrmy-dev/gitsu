@@ -4,13 +4,12 @@
  * so polish.css can fade it out. The copy is inert (no focus, no pointer events, hidden
  * from assistive tech) and always removed after GHOST_MS, so it never blocks the UI.
  */
-export const EXIT_SELECTOR = '.modal-backdrop, .confirm-backdrop, .palette-backdrop, .gmenu, .wt-menu, .sb-ctx-menu, .bsw-pop';
-const GHOST_MS = 200;
+import { motionReduced } from './motion';
 
-function motionReduced(): boolean {
-  return document.documentElement.hasAttribute('data-reduce-motion')
-    || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches);
-}
+export const EXIT_SELECTOR = '.modal-backdrop, .confirm-backdrop, .palette-backdrop, .gmenu, .wt-menu, .sb-ctx-menu, .bsw-pop, .pr-slideover';
+const GHOST_MS = 200;
+/** Surfaces positioned against their container, not the window: their copy goes back into the parent they left. */
+const IN_PLACE_SELECTOR = '.pr-slideover';
 
 /** The removed node itself, or a Portal container whose direct child is a surface. */
 function isSurface(node: Node): node is HTMLElement {
@@ -20,13 +19,14 @@ function isSurface(node: Node): node is HTMLElement {
   return false;
 }
 
-function ghost(node: HTMLElement) {
+function ghost(node: HTMLElement, parent: Node) {
   node.classList.add('motion-ghost');
   node.setAttribute('inert', '');
   node.setAttribute('aria-hidden', 'true');
   // Focus traps look for the topmost aria-modal dialog: the copy must not count.
   for (const el of [node, ...node.querySelectorAll('[aria-modal]')]) el.removeAttribute('aria-modal');
-  document.body.appendChild(node);
+  const host = node.matches(IN_PLACE_SELECTOR) && parent.isConnected ? parent : document.body;
+  host.appendChild(node);
   setTimeout(() => node.remove(), GHOST_MS);
 }
 
@@ -36,7 +36,7 @@ export function startExitMotion(root: Node = document.body): () => void {
     for (const record of records) {
       for (const node of record.removedNodes) {
         // Moved nodes (reordered by Solid) are connected again by the time this runs.
-        if (!node.isConnected && isSurface(node)) ghost(node);
+        if (!node.isConnected && isSurface(node)) ghost(node, record.target);
       }
     }
   });

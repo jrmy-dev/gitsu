@@ -49,10 +49,18 @@ export function addEntry(list: readonly ActivityEntry[], entry: ActivityEntry, m
   return [entry, ...list.filter(e => e.id !== entry.id)].slice(0, max);
 }
 
+// Backend ops whose name describes the plumbing (a repository given by path) rather than the action.
+const OP_LABELS: Record<string, string> = {
+  fetch_path: 'Fetch',
+  pull_path: 'Pull',
+  pull_ff_path: 'Pull (fast-forward only)',
+};
+
 /** "stage_file" → "Stage file"; Git commands and hooks keep their name. */
 export function activityTitle(e: Pick<ActivityEntry, 'kind' | 'name'>): string {
   if (e.kind === 'git') return `git ${e.name}`;
   if (e.kind === 'hook') return `${e.name} hook`;
+  if (OP_LABELS[e.name]) return OP_LABELS[e.name];
   const s = e.name.replace(/_/g, ' ');
   return s.charAt(0).toUpperCase() + s.slice(1);
 }

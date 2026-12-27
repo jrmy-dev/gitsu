@@ -173,10 +173,13 @@ export default function FileEditor(props: {
           Editing · {eol.toUpperCase()} · {encoding}{dirty() ? ' · modified' : ''}
         </span>
         <div class="diff-toolbar-right">
-          <button class="diff-tool-btn" disabled={saving()} onClick={() => void close()}>Close editor</button>
+          {/* While dirty, Save is the one primary and Close editor steps back to a ghost. */}
+          <button class="diff-tool-btn" classList={{ 'is-ghost': dirty() }} disabled={saving()} onClick={() => void close()}>Close editor</button>
           <button class="diff-tool-btn" disabled={saving()} onClick={() => void save(true)}>{dirty() ? 'Save and stage' : 'Stage file'}</button>
-          <button class="diff-tool-btn accent" disabled={saving() || !dirty()} title={dirty() ? `Save (${formatShortcut('Mod+S')})` : 'No changes to save'}
-            onClick={() => void save(false)}>Save</button>
+          {/* aria-disabled, not disabled: the reason stays reachable from the keyboard. */}
+          <button class={dirty() ? 'btn-primary fv-editor-save' : 'diff-tool-btn accent'} aria-disabled={saving() || !dirty() ? 'true' : undefined}
+            title={dirty() ? `Save (${formatShortcut('Mod+S')})` : 'No changes to save'}
+            onClick={() => { if (!saving() && dirty()) void save(false); }}>Save</button>
         </div>
       </div>
       <Show when={mixed}>

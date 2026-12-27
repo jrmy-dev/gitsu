@@ -1,7 +1,7 @@
 export type BitbucketTokenKind = 'api_token' | 'access_token';
 
 export const BITBUCKET_TOKEN_KINDS: { id: BitbucketTokenKind; label: string; hint: string }[] = [
-  { id: 'api_token', label: 'API token (Atlassian account)', hint: 'Your Atlassian account e-mail and an API token created with scopes, app Bitbucket.' },
+  { id: 'api_token', label: 'API token (Atlassian account)', hint: 'Your Atlassian account email and an API token with Bitbucket scopes (in Atlassian: Create API token with scopes, app Bitbucket).' },
   { id: 'access_token', label: 'Access token (repository, project or workspace)', hint: 'A token limited to one repository, project or workspace. It cannot list your other repositories.' },
 ];
 
@@ -21,8 +21,8 @@ export const BITBUCKET_SCOPES: { scope: string; why: string }[] = [
 
 /** Why Connect is unavailable, or null when the form is complete. */
 export function bitbucketConnectBlocker(kind: BitbucketTokenKind, email: string, token: string): string | null {
-  if (kind === 'api_token' && !email.trim()) return 'Enter your Atlassian account e-mail';
-  if (kind === 'api_token' && !/^\S+@\S+$/.test(email.trim())) return 'The e-mail address looks invalid';
+  if (kind === 'api_token' && !email.trim()) return 'Enter your Atlassian account email';
+  if (kind === 'api_token' && !/^\S+@\S+$/.test(email.trim())) return 'Enter a valid email address';
   if (!token.trim()) return 'Paste the token';
   return null;
 }

@@ -151,6 +151,7 @@ fn main() {
             cmd_list_branches,
             cmd_list_tags,
             cmd_list_remotes,
+            cmd_publish_remote,
             cmd_get_remotes,
             cmd_add_remote,
             cmd_edit_remote,
@@ -175,6 +176,7 @@ fn main() {
             cmd_get_commit_details,
             // Pilier 2 — Status & Staging
             cmd_get_status,
+            cmd_prepared_commit_message,
             cmd_stage_file,
             cmd_stage_all,
             cmd_unstage_file,
@@ -344,7 +346,6 @@ fn main() {
             cmd_get_settings,
             cmd_save_settings,
             cmd_reset_settings,
-            cmd_set_ui_scale,
             cmd_get_repo_settings,
             cmd_set_repo_settings,
             cmd_list_hidden_repos,

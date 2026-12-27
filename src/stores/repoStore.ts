@@ -297,7 +297,8 @@ async function trustAndRetry(path: string, message: string): Promise<ManagedRepo
   const wsl = isWslPath(path);
   const ok = await confirm({
     title: 'Trust this repository?',
-    message: `${wsl ? 'This repository is inside a WSL distribution and belongs to its Linux user' : 'This folder belongs to another user'}, so Git refuses to open it until you trust it. Trusting adds it to safe.directory in your global Git config (for this folder only). Only trust repositories whose content you trust: their configuration can run commands.`,
+    // What happens, then the risk as a second, quieter paragraph.
+    message: `${wsl ? 'This repository is inside a WSL distribution and belongs to its Linux user' : 'This folder belongs to another user'}, so Git refuses to open it until you trust it. Trusting adds this folder to safe.directory in your global Git config.\nOnly trust repositories whose content you trust: their configuration can run commands.`,
     detail: path,
     confirmLabel: 'Trust and open',
     warn: true,

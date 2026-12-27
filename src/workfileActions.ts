@@ -1,7 +1,7 @@
 // Working-tree file actions shared by the staging panel, the diff panel, file history and the
 // command palette: ignore rules, create / rename / delete, mode changes, restore from a commit.
 import { invoke } from '@tauri-apps/api/core';
-import { confirm, promptText } from './components/ConfirmDialog';
+import { confirm, promptText, type ConfirmOptions } from './components/ConfirmDialog';
 import { showToast } from './components/Toast';
 import { exclusive } from './gitActions';
 import { openFileView } from './stores/fileViewStore';
@@ -38,6 +38,18 @@ export function ignoreChoices(path: string): IgnoreChoice[] {
   return out;
 }
 
+/** Confirm of "Ignore and stop tracking": the files stay on disk, so it is a normal confirm, not a danger one. */
+export function untrackPrompt(plan: IgnorePlan): ConfirmOptions {
+  return {
+    title: `Ignore and stop tracking ${plural(plan.tracked.length, 'file')}?`,
+    message: plan.tracked.length === 1
+      ? `“${plan.pattern}” is added to ${plan.file}, and the file is removed from the index (kept on disk). Committing records its deletion from the repository.`
+      : `“${plan.pattern}” is added to ${plan.file}, and the files it covers are removed from the index (kept on disk). Committing records their deletion from the repository.`,
+    detail: plan.tracked.slice(0, 20).join('\n') + (plan.tracked.length > 20 ? `\n… and ${plan.tracked.length - 20} more` : ''),
+    confirmLabel: 'Ignore and stop tracking',
+  };
+}
+
 /**
  * Adds an ignore rule for `path`. `untrack` also removes the covered tracked files from the
  * index (they stay on disk) after a confirmation listing them.
@@ -55,13 +67,7 @@ export async function ignorePath(
   }
   const untrack = !!opts.untrack && plan.tracked.length > 0;
   if (untrack) {
-    const ok = await confirm({
-      title: `Ignore and stop tracking ${plural(plan.tracked.length, 'file')}?`,
-      message: `“${plan.pattern}” is added to ${plan.file}, and the files it covers are removed from the index (kept on disk). Committing records their deletion from the repository.`,
-      detail: plan.tracked.slice(0, 20).join('\n') + (plan.tracked.length > 20 ? `\n… and ${plan.tracked.length - 20} more` : ''),
-      confirmLabel: 'Ignore and stop tracking',
-      dangerConfirm: true,
-    });
+    const ok = await confirm(untrackPrompt(plan));
     if (!ok) return false;
   }
   return mutate(repoId, 'ignore', 'Ignore failed', async () => {
@@ -130,13 +136,22 @@ export function isTrashUnavailable(message: string): boolean {
   return message.startsWith('Cannot move to the trash');
 }
 
+/**
+ * Confirm of a move to the OS trash: recoverable, so not a danger confirm. Gitsu's Undo does not journal it, so the
+ * sentence points at the system trash.
+ */
+export function trashPrompt(path: string): ConfirmOptions {
+  return {
+    title: `Move ${path.split('/').pop() || path} to the trash?`,
+    message: 'It can be restored from the system trash.',
+    confirmLabel: 'Move to trash',
+    dangerConfirm: false,
+  };
+}
+
 /** Moves a file or folder to the OS trash; when that is impossible, offers a permanent delete. */
 export async function deletePath(repoId: string, path: string): Promise<boolean> {
-  const ok = await confirmDestructive({
-    title: `Move ${path.split('/').pop() || path} to the trash?`,
-    message: `${path} is moved to the trash.`,
-    confirmLabel: 'Move to trash',
-  });
+  const ok = await confirmDestructive(trashPrompt(path));
   if (!ok) return false;
   let fallback = false;
   const done = await exclusive(repoId, 'delete', async () => {

@@ -5,6 +5,7 @@ import { ModalFrame } from './ModalFrame';
 import type { WorkdirStatus } from '../../utils/fileStatus';
 import { statusClass, statusCode, statusTitle } from '../../utils/fileStatus';
 import { restoreFiles } from '../../workfileActions';
+import { plural } from '../../utils/dialogCopy';
 
 export interface RestoreFilesProps {
   repoId: string;
@@ -63,20 +64,26 @@ export function RestoreFiles(props: RestoreFilesProps): JSX.Element {
           <button class="btn-secondary" disabled={busy() || !picked().length || !props.parent}
             title={props.parent ? 'The files as they were before this commit' : 'This commit has no parent'}
             onClick={() => void restore(true)}>Restore before {short}</button>
-          <button class="btn-primary confirm-danger" disabled={busy() || !picked().length} onClick={() => void restore(false)}>Restore from {short}</button>
+          {/* Not red: files with uncommitted changes get their own confirm before anything is overwritten. */}
+          <button class="btn-primary" disabled={busy() || !picked().length} onClick={() => void restore(false)}>
+            {picked().length ? `Restore ${plural(picked().length, 'file')}` : 'Restore files'}
+          </button>
         </>
       }
     >
       <div class="modal-form restore-files">
         <p class="restore-files-hint">The checked files are written to the working tree and staged. A file absent from the chosen version is deleted. Files with uncommitted changes ask for a second confirmation before they are overwritten.</p>
-        <div class="restore-files-actions">
-          <button class="diff-tool-btn" onClick={() => setChecked(new Set(props.files.map(f => f.path)))}>Select all</button>
-          <button class="diff-tool-btn" onClick={() => setChecked(new Set<string>())}>Select none</button>
-        </div>
+        {/* Bulk selection only means something with several files. */}
+        <Show when={props.files.length > 1}>
+          <div class="restore-files-actions">
+            <button class="diff-tool-btn" onClick={() => setChecked(new Set(props.files.map(f => f.path)))}>Select all</button>
+            <button class="diff-tool-btn" onClick={() => setChecked(new Set<string>())}>Select none</button>
+          </div>
+        </Show>
         <div class="restore-files-list" role="group" aria-label="Files">
           <For each={props.files}>
             {(f) => (
-              <label class="form-checkbox restore-files-row" title={`${f.path} — ${statusTitle(f.status)}`}>
+              <label class="form-checkbox restore-files-row" title={`${f.path} · ${statusTitle(f.status)}`}>
                 <input type="checkbox" checked={checked().has(f.path)} onChange={e => toggle(f.path, e.currentTarget.checked)} />
                 <span class={`file-status-badge wt-stat-${statusClass(f.status)}`}>{statusCode(f.status)}</span>
                 <span class="restore-files-path">{f.path}</span>

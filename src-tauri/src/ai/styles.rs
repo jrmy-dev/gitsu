@@ -48,7 +48,7 @@ impl Default for AIStyles {
 /// Presets each feature accepts; anything else stored for it is ignored.
 pub fn presets_for(feature: &str) -> &'static [&'static str] {
     match feature {
-        "commit" | "compose" => &["conventional", "imperative", "summary50", "no_body", "concise", "issue", "language"],
+        "commit" | "compose" => &["imperative", "summary50", "no_body", "concise", "issue", "language"],
         "stash" => &["imperative", "summary50", "concise", "issue", "language"],
         "pr" => &["concise", "issue", "language"],
         _ => &["concise", "language"],
@@ -98,7 +98,6 @@ impl AIStyles {
                 continue;
             }
             let line = match *preset {
-                "conventional" => "Use the Conventional Commits format: type(optional scope): description, with type among feat, fix, refactor, docs, test, chore, style, perf, build, ci.".to_string(),
                 "imperative" => "Write the summary in the imperative mood (\"Add\", \"Fix\", not \"Added\" or \"Fixes\").".to_string(),
                 "summary50" => "Keep the summary line at 50 characters or fewer.".to_string(),
                 "no_body" => "Write only the summary line, without a body.".to_string(),
@@ -195,21 +194,21 @@ mod tests {
 
     #[test]
     fn presets_combine_with_custom_text() {
-        let s = with("commit", &["conventional", "summary50", "no_body", "language"], "French", "Mention the module.");
+        let s = with("commit", &["imperative", "summary50", "no_body", "language"], "French", "Mention the module.");
         let text = s.instructions("commit", None);
-        assert!(text.contains("Conventional Commits"), "{text}");
+        assert!(text.contains("imperative mood"), "{text}");
         assert!(text.contains("50 characters"), "{text}");
         assert!(text.contains("without a body"), "{text}");
         assert!(text.contains("in French"), "{text}");
         assert!(text.contains("Mention the module."), "{text}");
-        assert!(!text.contains("imperative"), "{text}");
+        assert!(!text.contains("concise"), "{text}");
     }
 
     #[test]
     fn presets_not_meant_for_a_feature_are_ignored() {
-        let s = with("explain", &["conventional", "concise"], "", "");
+        let s = with("explain", &["imperative", "concise"], "", "");
         let text = s.instructions("explain", None);
-        assert!(!text.contains("Conventional"), "{text}");
+        assert!(!text.contains("imperative"), "{text}");
         assert!(text.contains("concise"), "{text}");
         // Another feature's style does not leak.
         assert_eq!(s.instructions("commit", None), "");
@@ -249,12 +248,12 @@ mod tests {
 
     #[test]
     fn sanitize_drops_unknown_entries() {
-        let mut s = with("commit", &["conventional", "bogus", "conventional"], "", "");
+        let mut s = with("commit", &["imperative", "bogus", "conventional", "imperative"], "", "");
         s.features.insert("nope".into(), FeatureStyle::default());
         s.acknowledged = vec!["explain".into(), "x".into(), "explain".into()];
         s.max_input_tokens = 1;
         let s = sanitize(s);
-        assert_eq!(s.style("commit").presets, vec!["conventional"]);
+        assert_eq!(s.style("commit").presets, vec!["imperative"]);
         assert!(!s.features.contains_key("nope"));
         assert_eq!(s.acknowledged, vec!["explain"]);
         assert_eq!(s.max_input_tokens, 1000);

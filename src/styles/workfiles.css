@@ -1,9 +1,17 @@
 /* Working tree extras: partial discard, file list views, mode changes, tools. */
-.diff-stage-hunk.wt-danger:hover:not(:disabled) {
-  background: color-mix(in oklch, var(--removed) 18%, transparent);
-  color: var(--removed);
-}
+/* The hunk Discard hover (ink on --danger-soft) lives in tokens.css with the other danger buttons: no second rule here. */
 .dv-hunk-header .diff-stage-hunk + .diff-stage-hunk { margin-left: 4px; }
+/* Hunk actions stay in view at the right edge, in the UI font; the context text gives way first. */
+.dv-hunk-actions {
+  position: sticky; right: 0; margin-left: auto; padding: 0 8px; display: inline-flex; align-items: center; gap: 4px;
+  flex-shrink: 0; background: inherit; font-family: var(--font-ui); font-size: var(--fs-xs);
+}
+.dv-hunk-actions .diff-stage-hunk + .diff-stage-hunk { margin-left: 0; }
+/* Hunk actions show on the hunk being used; the first keeps them so the affordance stays discoverable. */
+:root:not([data-motion="reduce"]) .dv-hunk-actions { transition: opacity var(--dur-fast) var(--ease-standard); }
+.dv-hunk-header .dv-hunk-actions { opacity: 0; }
+.dv-hunk-header:is(:hover, :focus-within) .dv-hunk-actions, .dv-hunk-header.dv-hunk-first .dv-hunk-actions { opacity: 1; }
+@media (forced-colors: active) { .dv-hunk-header .dv-hunk-actions { opacity: 1; } }
 .mode-badge {
   font-family: var(--font-mono);
   font-size: 10px;
@@ -31,7 +39,6 @@
 .restore-files-list { max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px; }
 .restore-files-row { display: flex; align-items: center; gap: 6px; padding: 2px 4px; }
 .restore-files-path { font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wt-bulk-label { font-size: 11px; color: var(--fg-3); margin-left: auto; }
 .stash-files { margin-top: 10px; max-height: 40vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .stash-file { display: flex; align-items: center; gap: 6px; padding: 3px 6px; }
 .stash-file-path { flex: 1; font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -62,7 +69,7 @@
   color: var(--fg-2);
 }
 .wt-folder-row { gap: 4px; cursor: pointer; }
-.wt-folder-chevron { display: inline-block; width: 12px; color: var(--fg-3); transition: transform 120ms; }
+.wt-folder-chevron { display: inline-flex; align-items: center; justify-content: center; width: 12px; color: var(--fg-3); transition: transform 120ms; }
 .wt-folder-chevron.collapsed { transform: rotate(-90deg); }
 .wt-folder-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-2); font-size: 12px; }
 .dv-files .file-list-bar { padding: 4px 6px; flex-wrap: wrap; }
@@ -71,3 +78,34 @@
 .diff-stage-hunk { color: var(--fg-2); }
 .dv-lines ::selection { background: color-mix(in oklch, var(--focus-ring) 35%, transparent); color: inherit; }
 .dv-row.selectable .dv-ln, .dv-row.selectable .dv-sym { user-select: none; }
+
+/* ── Working tree rows: one selection colour (decision D2), a visible focus ring, actions reachable from the keyboard ── */
+.wt-row.selected { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); }
+.wt-row.selected:hover { background: var(--selection-bg-hover, color-mix(in srgb, var(--focus-ring) 22%, var(--bg))); }
+.wt-row.selected .wt-dir { color: var(--fg-3); }
+/* No UA ring on a pointer click; the themed ring for keyboard focus. */
+.file-row:focus { outline: none; }
+/* Inset ring, held 4px off the edges: an outline at the row edge was cut by the overlay scrollbar. */
+.file-row:focus-visible { outline: 2px solid transparent; outline-offset: -2px; box-shadow: inset 0 0 0 2px var(--focus-ring); border-radius: var(--radius-sm); margin-inline: 4px; }
+.staging-panel .file-row:focus-visible:not(.wt-folder-row) { padding-inline: calc(var(--wt-inset, 12px) - 4px); }
+.wt-row:focus-within .wt-row-actions { display: inline-flex; }
+.wt-row:focus-within .wt-lines { display: none; }
+.wt-icon-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); border-color: var(--border-strong); }
+.file-list-filter:focus-visible { outline: none; border-color: var(--focus-ring); box-shadow: 0 0 0 2px var(--focus-halo, color-mix(in srgb, var(--focus-ring) 30%, transparent)); }
+
+/* ── Diff details ── */
+.dv-meta .dv-restore-btn { margin-left: auto; height: 20px; font-size: var(--fs-xs); }
+.dv-notice-action { display: flex; align-items: center; gap: 8px; }
+.dv-notice-action > span { flex: 1; min-width: 0; }
+.dv-notice-action .staging-action-btn { flex-shrink: 0; color: var(--fg); text-decoration: underline; text-underline-offset: 2px; }
+.dv-empty .load-error { max-width: 520px; text-align: left; }
+/* A pane-wide state (large diff, missing file): title, one quiet line, then its action, stacked and centred. */
+.dv-empty.dv-state { flex-direction: column; gap: 4px; }
+.dv-state-title { font-size: var(--fs-md); font-weight: 600; color: var(--fg-2); }
+.dv-state-sub { font-size: var(--fs-sm); color: var(--fg-3); max-width: 520px; overflow-wrap: anywhere; }
+.dv-state > button { margin-top: 8px; }
+:root:not([data-line-numbers="off"]) .dv-lines.only-add:not(.split):not(.with-blame) .dv-row { grid-template-columns: 0 46px 18px 1fr; }
+:root:not([data-line-numbers="off"]) .dv-lines.only-add.with-blame:not(.split) .dv-row { grid-template-columns: 120px 0 46px 18px 1fr; }
+:root:not([data-line-numbers="off"]) .dv-lines.only-del:not(.split):not(.with-blame) .dv-row { grid-template-columns: 46px 0 18px 1fr; }
+:root:not([data-line-numbers="off"]) .dv-lines.only-del.with-blame:not(.split) .dv-row { grid-template-columns: 120px 46px 0 18px 1fr; }
+.dv-lines.only-add .dv-ln-old, .dv-lines.only-del .dv-ln-new { overflow: hidden; padding: 0; }

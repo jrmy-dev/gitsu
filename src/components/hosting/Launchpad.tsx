@@ -7,20 +7,23 @@ import { openRepo, openRepos } from '../../stores/repoStore';
 import { loadWorkspaces, requestSummary, summaryOf, workspaces } from '../../stores/repoLibrary';
 import { openExternal } from '../../utils/external';
 import { toastError } from '../../utils/errorHandler';
+import { displayPath } from '../../actions/pickers';
 import {
-  PROVIDER_LABEL, REVIEW_DECISION_LABEL, launchKey, launchpadView, repoKey,
+  PROVIDER_LABEL, REVIEW_DECISION_LABEL, launchKey, launchpadView, repoKey, statusLabel,
   type AccountItem, type LaunchGroup,
 } from '../../utils/hosting';
 import { launchState as state, loadLaunchpad, localRepos, setLaunchItems, updateLaunchState as update } from '../../hosting/launchpad';
 import { SNOOZE_PRESETS, snoozeUntil, wipLabel, wipRepos, type SnoozePreset } from '../../utils/launchpadExtras';
 import { openPullRequest } from '../../hosting/pullRequests';
+import type { PrViewOpenProps } from './PullRequestView';
 import type { IssuesViewProps } from '../../hosting/issues';
 import { Chips, ErrorNotice, StateNotice, StatusDot } from './shared';
-import { exactDate, formatDate } from '../../utils/dateFormat';
+import { exactDate, formatDate, formatUntil } from '../../utils/dateFormat';
+import { Icon } from '../../icons';
 
 const GROUPS: { id: LaunchGroup; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'review', label: 'Needs my review' },
+  { id: 'review', label: 'Review requested' },
   { id: 'assigned', label: 'Assigned to me' },
   { id: 'authored', label: 'Opened by me' },
 ];
@@ -51,8 +54,15 @@ export function Launchpad(props: { tab?: 'wip' }) {
     showSnoozed: showSnoozed(),
     now: Date.now() / 1000,
   }));
+  // Shows snoozed items too, so a cleared filter really shows everything the tab holds.
+  const clearFilters = () => { setQuery(''); setGroup('all'); setOnlyMine(false); setShowSnoozed(true); };
   const onlyErrors = () => (data()?.errors.length ?? 0) > 0 && (data()?.items.length ?? 0) === 0;
   const count = (k: 'pr' | 'issue') => (data()?.items ?? []).filter(i => i.kind === k).length;
+  // A count only once something was listed: with no account, a failed load or a load in progress the count is
+  // unknown, not zero. With one item listed, a zero for the other kind is real.
+  const showCounts = () => (data()?.items.length ?? 0) > 0;
+  // A muted figure as in the sidebar; the parentheses stay for screen readers, so the name still reads "Issues (1)".
+  const segCount = (n: number) => <><span class="sr-only"> (</span><span class="hx-seg-count">{n}</span><span class="sr-only">)</span></>;
 
   const isPinned = (i: AccountItem) => state().pinned.includes(launchKey(i));
   const snoozedUntil = (i: AccountItem) => state().snoozed[launchKey(i)] ?? 0;
@@ -66,6 +76,7 @@ export function Launchpad(props: { tab?: 'wip' }) {
 
   // Work in progress: open tabs plus the workspaces' repositories, summarised lazily.
   const wipPaths = () => [...openRepos().map(r => r.path), ...workspacePaths()];
+  const nothingAnywhere = () => kind() !== 'wip' && !data.loading && !!data() && !data()!.items.length && !data()!.errors.length && !wipPaths().length;
   // requestSummary reads the summaries it fills: untracked, or each answer would re-run this effect.
   createEffect(() => {
     if (kind() !== 'wip') return;
@@ -90,6 +101,12 @@ export function Launchpad(props: { tab?: 'wip' }) {
     } catch (e) { toastError(e, 'Could not open the repository'); }
   }
 
+  const unreadableText = () => (wipUnavailable() > 0
+    ? `${wipUnavailable()} ${wipUnavailable() === 1 ? 'repository' : 'repositories'} could not be read (folder moved or deleted).`
+    : '');
+  // Set once the user clicks or keys in the kind segment: the filter field then no longer takes focus when it appears.
+  let segmentTouched = false;
+
   /** Opens the item in Gitsu when its repository is open (or in a workspace), else in the browser. */
   async function openItem(i: AccountItem) {
     const local = locals()?.get(repoKey(i.provider, i.host, i.repo));
@@ -98,48 +115,66 @@ export function Launchpad(props: { tab?: 'wip' }) {
     if (!repoId) {
       try { repoId = (await openRepo(local.path)).id; } catch (e) { toastError(e, 'Could not open the repository'); return; }
     }
-    if (i.kind === 'pr') openPullRequest({ repoId, remote: local.remote, number: i.number });
+    if (i.kind === 'pr') { const view: PrViewOpenProps = { repoId, remote: local.remote, number: i.number, title: i.title }; openPullRequest(view); }
     else openModal('issues', { repoId, remote: local.remote, number: i.number } satisfies IssuesViewProps);
   }
 
   return (
     <ModalFrame title="Launchpad" subtitle="Pull requests and issues across your connected accounts" width="1000px" onClose={closeModal}
-      footer={<button class="btn-secondary" onClick={closeModal}>Close</button>}>
+      footer={<button class="btn-secondary" onClick={closeModal}>Done</button>}>
+      <span class="sr-only" role="status">{kind() === 'wip' ? (wipPending() && !wip().length ? 'Checking your repositories…' : unreadableText()) : data.loading ? 'Loading…' : ''}</span>
       <div class="hx-launchpad">
+        {/* Nothing anywhere (no account, no repository to check): the segment and refresh would act on nothing above
+            the notice, which carries its own actions. */}
+        <Show when={!nothingAnywhere()}>
         <div class="hx-filters">
-          <div class="hx-segment" role="group" aria-label="Kind">
-            <button classList={{ active: kind() === 'pr' }} aria-pressed={kind() === 'pr'} onClick={() => setKind('pr')}>Pull requests ({count('pr')})</button>
-            <button classList={{ active: kind() === 'issue' }} aria-pressed={kind() === 'issue'} onClick={() => setKind('issue')}>Issues ({count('issue')})</button>
-            <button classList={{ active: kind() === 'wip' }} aria-pressed={kind() === 'wip'} onClick={() => setKind('wip')} title="Repositories with uncommitted changes or unpushed commits">Work in progress{wipPending() ? '' : ` (${wip().length})`}</button>
+          <div class="hx-segment" role="group" aria-label="Kind" onClick={() => { segmentTouched = true; }} onKeyDown={() => { segmentTouched = true; }}>
+            <button classList={{ active: kind() === 'pr' }} aria-pressed={kind() === 'pr'} onClick={() => setKind('pr')}>Pull requests<Show when={showCounts()}>{segCount(count('pr'))}</Show></button>
+            <button classList={{ active: kind() === 'issue' }} aria-pressed={kind() === 'issue'} onClick={() => setKind('issue')}>Issues<Show when={showCounts()}>{segCount(count('issue'))}</Show></button>
+            <button classList={{ active: kind() === 'wip' }} aria-pressed={kind() === 'wip'} onClick={() => setKind('wip')} title="Repositories with uncommitted changes or unpushed commits">Work in progress<Show when={!wipPending()}>{segCount(wip().length)}</Show></button>
           </div>
-          <Show when={kind() !== 'wip'}>
-          <select class="form-input" value={group()} onChange={e => setGroup(e.currentTarget.value as LaunchGroup)} aria-label="Show">
-            <For each={GROUPS}>{(g) => <option value={g.id} disabled={kind() === 'issue' && g.id === 'review'}>{g.label}</option>}</For>
-          </select>
-          <input class="form-input" placeholder="Filter by repository, title, author, label…" value={query()} onInput={e => setQuery(e.currentTarget.value)} aria-label="Filter" />
-          <label class="hx-check" title="Repositories open in a tab or part of a workspace"><input type="checkbox" checked={onlyMine()} onChange={e => setOnlyMine(e.currentTarget.checked)} /> My repositories</label>
-          <label class="hx-check"><input type="checkbox" checked={showSnoozed()} onChange={e => setShowSnoozed(e.currentTarget.checked)} /> Snoozed</label>
+          {/* The filters show once there is something to filter: with no account or only errors they had nothing to act on. */}
+          <Show when={kind() !== 'wip' && (data()?.items.length ?? 0) > 0}>
+          <label class="hx-select-label hx-launch-group">
+            <span>Show</span>
+            <select class="form-input" value={group()} onChange={e => setGroup(e.currentTarget.value as LaunchGroup)}>
+              <For each={GROUPS}>{(g) => <option value={g.id} disabled={kind() === 'issue' && g.id === 'review'}>{g.label}</option>}</For>
+            </select>
+          </label>
+          {/* The filter appears once data loads, after the dialog focused the segment: it takes focus then, unless the
+              user has meanwhile used the segment (autofocus only works on elements present when the dialog opens). */}
+          <input class="form-input" ref={(el) => queueMicrotask(() => { if (document.activeElement?.closest('.hx-segment') && !segmentTouched) el.focus(); })} placeholder="Filter by repository, title, author, label…" value={query()} onInput={e => setQuery(e.currentTarget.value)} aria-label="Filter" />
+          {/* Toggles in the 28px row: two checkboxes read as a form inside the filter bar. */}
+          <button class="pr-header-nav" aria-pressed={onlyMine()} data-tip="Repositories open in a tab or part of a workspace" onClick={() => setOnlyMine(v => !v)}>My repositories</button>
+          <button class="pr-header-nav" aria-pressed={showSnoozed()} onClick={() => setShowSnoozed(v => !v)}>Snoozed</button>
           </Show>
-          <button class="pr-icon-btn" title="Refresh" aria-label="Refresh" disabled={kind() === 'wip' ? wipPending() : data.loading} onClick={() => (kind() === 'wip' ? refreshWip() : refetch())}>↻</button>
+          <button class="pr-icon-btn" title="Refresh" aria-label="Refresh" disabled={kind() === 'wip' ? wipPending() : data.loading} onClick={() => (kind() === 'wip' ? refreshWip() : refetch())}>{Icon.refresh(14)}</button>
         </div>
+        </Show>
         <Show when={kind() === 'wip'}>
           <div class="hx-launch-list">
             <Show when={wipPaths().length > 0} fallback={
               <StateNotice title="No repositories to check" text="Work in progress lists the repositories open in a tab or part of a workspace that have uncommitted changes or unpushed commits." />
             }>
-              <For each={wip()} fallback={<p class="hx-empty">{wipPending() ? 'Checking your repositories…' : 'Nothing in progress: every repository is clean and pushed.'}</p>}>
+              <For each={wip()} fallback={wipPending()
+                ? <div class="hx-loading hx-pr-loading"><span class="spinner" aria-hidden="true" /> Checking your repositories…</div>
+                : <StateNotice title="Nothing in progress" text="Every repository open in a tab or part of a workspace has a clean working tree and nothing to push on its current branch." />}>
                 {(r) => (
                   <div class="hx-launch-row">
-                    <button class="hx-launch-main" onClick={() => void openWip(r.path)} title={`Open ${r.path}`}>
-                      <span class="hx-launch-title">{r.name}</span>
-                      <span class="hx-dim"><span class="mono">{r.branch || '(detached)'}</span> · {wipLabel(r)}</span>
+                    {/* No lead glyph: the same branch icon on every row said nothing; the body takes the full width. */}
+                    <button class="hx-launch-main hx-launch-main-bare" onClick={() => void openWip(r.path)} data-tip={`Open ${displayPath(r.path)}`}>
+                      <span class="hx-launch-body">
+                        <span class="hx-launch-title">{r.name}</span>
+                        <span class="hx-dim"><span class="mono">{r.branch || '(detached)'}</span> · {wipLabel(r)}</span>
+                      </span>
                     </button>
                   </div>
                 )}
               </For>
             </Show>
             <Show when={wipUnavailable() > 0}>
-              <p class="hx-hint" role="status">{wipUnavailable()} {wipUnavailable() === 1 ? 'repository' : 'repositories'} could not be read (folder moved or deleted).</p>
+              {/* Announced by the view's persistent status above: a status inserted with its text is often not read. */}
+              <p class="hx-hint">{unreadableText()}</p>
             </Show>
           </div>
         </Show>
@@ -154,20 +189,14 @@ export function Launchpad(props: { tab?: 'wip' }) {
             />
           )}
         </For>
-        <Show when={kind() === 'pr' && count('pr') > 0}>
-          <div class="hx-legend" aria-label="Status legend">
-            <span><StatusDot state="Success" /> Checks passed</span>
-            <span><StatusDot state="Failure" /> Checks failed</span>
-            <span><StatusDot state="Pending" /> Running</span>
-            <span><StatusDot state="Unknown" /> No checks</span>
-          </div>
-        </Show>
-        <Show when={!data.loading || data()} fallback={<div class="hx-empty"><span class="spinner" /> Loading…</div>}>
+        {/* No legend: each status dot has its own shape and names its state in a tooltip and to screen readers. */}
+        <Show when={!data.loading || data()} fallback={<div class="hx-loading hx-pr-loading"><span class="spinner" aria-hidden="true" /> Loading…</div>}>
           <Show when={!onlyErrors()}>
           <Show when={(data()?.items.length ?? 0) > 0} fallback={
-            <StateNotice title="Nothing to show yet" text="Launchpad lists the pull requests and issues of your connected accounts. Connect GitHub, GitLab or Bitbucket, or refresh if you just did.">
-              <button class="btn-primary" onClick={() => openModal('settings', 'accounts')}>Connect an account…</button>
-              <button class="btn-secondary" onClick={() => refetch()}>Refresh</button>
+            <StateNotice icon={Icon.pullRequest(16)} title="Nothing to show yet" text="Launchpad lists the pull requests and issues of your connected accounts. Connect GitHub, GitLab or Bitbucket, or refresh if you just did.">
+              <button class="btn-primary" onClick={() => openModal('settings', 'accounts')}>Connect account…</button>
+              {/* The filter band (and its refresh) is hidden when there is nothing anywhere: refresh lives here then. */}
+              <Show when={nothingAnywhere()}><button class="btn-secondary" onClick={() => refetch()}>Refresh</button></Show>
             </StateNotice>
           }>
             <div class="hx-launch-list">
@@ -175,25 +204,49 @@ export function Launchpad(props: { tab?: 'wip' }) {
                 <StateNotice
                   title={count(kind() === 'issue' ? 'issue' : 'pr') === 0 ? `No ${kind() === 'issue' ? 'issues' : 'pull requests'}` : 'No items match these filters'}
                   text={count(kind() === 'issue' ? 'issue' : 'pr') === 0 ? 'Nothing was found on your connected accounts.' : 'Change or clear the filters, or show snoozed items.'}
-                />
+                >
+                  <Show when={count(kind() === 'issue' ? 'issue' : 'pr') > 0}>
+                    <button class="btn-secondary" onClick={clearFilters}>Clear filters</button>
+                  </Show>
+                </StateNotice>
               }>
                 {(i) => (
                   <div class="hx-launch-row" classList={{ pinned: isPinned(i), snoozed: snoozedUntil(i) > Date.now() / 1000 }}>
-                    <button class="hx-launch-main" onClick={() => void openItem(i)} title={locals()?.has(repoKey(i.provider, i.host, i.repo)) ? 'Open in Gitsu' : 'Open in the browser'}>
-                      <span class="hx-launch-title">
-                        <Show when={i.kind === 'pr'}><StatusDot state={i.checks ?? 'Unknown'} /></Show>
-                        <span>{i.title}<Show when={i.draft}> <span class="hx-chip">Draft</span></Show></span>
+                    <button class="hx-launch-main" onClick={() => void openItem(i)} title={locals()?.has(repoKey(i.provider, i.host, i.repo)) ? 'Open in Gitsu' : 'Open on the web'}>
+                      {/* The lead is the pull request's state, as in the PR panel and the stack list. It has its own column, so
+                          the meta line starts under the title, not under the glyph. The hollow ring already says draft. */}
+                      <span class="hx-launch-lead">
+                        <Show when={i.kind === 'pr'} fallback={<span class="hx-issue-dot open" aria-hidden="true" />}>
+                          <span class={`pr-state-dot pr-state-${i.draft ? 'draft' : 'open'}`} role="img" title={i.draft ? 'Draft' : 'Open'} aria-label={i.draft ? 'Draft' : 'Open'} />
+                        </Show>
                       </span>
-                      <span class="hx-dim">{i.repo} #{i.number} · {i.author} · <span title={exactDate(i.updated_at)}>{formatDate(i.updated_at)}</span></span>
-                      <Show when={i.review}><span class={`hx-review hx-review-${i.review}`}>{REVIEW_DECISION_LABEL[i.review!] ?? i.review}</span></Show>
-                      <Chips items={i.groups.map(g => GROUPS.find(x => x.id === g)?.label ?? g)} />
-                      <Show when={i.labels.length}><Chips items={i.labels} kind="label" /></Show>
+                      <span class="hx-launch-body">
+                        <span class="hx-launch-title">
+                          {/* After the title: in front of it the glyph pushed pinned titles off the column the others start on. */}
+                          <span>{i.title}</span>
+                          <Show when={isPinned(i)}><span class="hx-launch-pin" role="img" aria-label="Pinned">{Icon.pin(12)}</span></Show>
+                        </span>
+                        {/* The review decision, then the checks with their own label: flush together, the checks dot read as
+                            the bullet of the decision. */}
+                        {/* The snooze is time, so it is text next to the other time, not a chip in the grammar of the relation
+                            chips; no seconds, the exact time stays in the tooltip. */}
+                        <span class="hx-dim hx-launch-meta">{i.repo} #{i.number} · {i.author} · <span title={exactDate(i.updated_at)}>updated {formatDate(i.updated_at)}</span>
+                          <Show when={snoozedUntil(i) > Date.now() / 1000}> · <span title={exactDate(snoozedUntil(i))}>snoozed until {formatUntil(snoozedUntil(i))}</span></Show>
+                          <Show when={i.review}> · <span class={`hx-review hx-review-${i.review}`}>{REVIEW_DECISION_LABEL[i.review!] ?? i.review}</span></Show>
+                          <Show when={i.kind === 'pr' && i.checks && i.checks !== 'Unknown'}>
+                            <span class="hx-launch-checks"><span aria-hidden="true"><StatusDot state={i.checks} /></span>{statusLabel(i.checks)}</span>
+                          </Show>
+                        </span>
+                        {/* "Review requested" beside "Review required" said the same thing twice. */}
+                        <Chips items={i.groups.filter(g => !(g === 'review' && i.review === 'review_required')).map(g => GROUPS.find(x => x.id === g)?.label ?? g)} />
+                        <Show when={i.labels.length}><Chips items={i.labels} kind="label" /></Show>
+                      </span>
                     </button>
                     <div class="hx-launch-actions">
                       <button class="hx-launch-btn" aria-pressed={isPinned(i)} onClick={() => togglePin(i)}>{isPinned(i) ? 'Unpin' : 'Pin'}</button>
                       <Show when={snoozedUntil(i) > Date.now() / 1000} fallback={
                         <select
-                          class="hx-launch-btn hx-snooze"
+                          class="form-input hx-snooze"
                           aria-label={`Snooze ${i.title}`}
                           value=""
                           onChange={(e) => { const v = e.currentTarget.value as SnoozePreset; e.currentTarget.value = ''; if (v) snooze(i, v); }}
@@ -212,7 +265,7 @@ export function Launchpad(props: { tab?: 'wip' }) {
                           onClick={() => void startAgent(i)}
                         >Start agent session</button>
                       </Show>
-                      <button class="hx-launch-btn" onClick={() => openExternal(i.url)} title="Open in the browser" aria-label={`Open ${i.title} in the browser`}>↗</button>
+                      <button class="hx-launch-btn" onClick={() => openExternal(i.url)} title="Open on the web" aria-label={`Open ${i.title} on the web`}>{Icon.external(12)}</button>
                     </div>
                   </div>
                 )}

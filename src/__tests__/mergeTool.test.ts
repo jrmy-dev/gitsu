@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { diff3Merge } from '../utils/diff3';
 import {
   buildOutput, changedConflicts, chunkText, conflictForSides, conflictRegions, conflictStatus, contentForSave, countMarkerBlocks,
-  editLegend, editorTextCodec, initialState, mapPos, mapRanges, markerKindsOfLines, markerLineKinds, mergeToolReducer, resolutionChoice, sideDetail, sideRoles, suggestionChunk, type MergeToolState,
+  editLegend, editorTextCodec, initialState, mapPos, mapRanges, markerKindsOfLines, markerLineKinds, mergeToolReducer, resolutionChoice, sideDetail, sideNote, sideRoles, splitSideSha, suggestionChunk, type MergeToolState,
 } from '../utils/mergeTool';
 
 const L = (...lines: string[]) => lines.map(l => `${l}\n`).join('');
@@ -168,7 +168,7 @@ describe('side vocabulary', () => {
   });
 
   it('does not repeat the role inside the side label', () => {
-    expect(sideDetail("Current branch 'main'")).toBe("'main'");
+    expect(sideDetail("Current branch 'main'")).toBe('“main”');
     expect(sideDetail('Incoming 07eb78f feat: x')).toBe('07eb78f feat: x');
     expect(sideDetail('Your commit 1a2b3c4 fix')).toBe('1a2b3c4 fix');
     expect(sideDetail('Current HEAD')).toBe('HEAD');
@@ -176,10 +176,34 @@ describe('side vocabulary', () => {
     expect(sideDetail('Cherry-picked commit abc')).toBe('Cherry-picked commit abc');
   });
 
+  it('drops the quotes around a value that is a SHA and a subject', () => {
+    expect(sideDetail("Upstream '205c5b6 chore: don't track' (with the commits already rebased)"))
+      .toBe("205c5b6 chore: don't track");
+    expect(sideDetail("Incoming 07eb78f Merge branches 'a' and 'b'")).toBe("07eb78f Merge branches 'a' and 'b'");
+  });
+
+  it('moves the backend note after the value to the tooltip, never a subject of its own', () => {
+    expect(sideNote("Upstream '205c5b6 chore: track' (with the commits already rebased)")).toBe('with the commits already rebased');
+    expect(sideDetail("Upstream 'main' (with the commits already rebased)")).toBe('“main”');
+    expect(sideNote('Incoming 07eb78f feat: x (#26)')).toBe('');
+    expect(sideDetail('Incoming 07eb78f feat: x (#26)')).toBe('07eb78f feat: x (#26)');
+  });
+
+  it('sets a leading commit id apart from the subject', () => {
+    expect(splitSideSha('07eb78f feat: x')).toEqual({ sha: '07eb78f', rest: ' feat: x' });
+    expect(splitSideSha('“main”')).toEqual({ sha: null, rest: '“main”' });
+    expect(splitSideSha('HEAD')).toEqual({ sha: null, rest: 'HEAD' });
+  });
+
+  it('writes the raw label, straight quotes included, into the marker lines', () => {
+    const raw = { a: "Current branch 'main'", b: 'Incoming x' };
+    expect(chunkText(result, conflictRegions(result)[0], null, raw, '\n').startsWith("<<<<<<< Current branch 'main'\n")).toBe(true);
+  });
+
   it('explains the markers with the same names', () => {
     const legend = editLegend(sideRoles('rebase'));
-    expect(legend).toContain('<<<<<<< and ======= are Current (upstream)');
-    expect(legend).toContain('======= and >>>>>>> are Incoming (your commit)');
+    expect(legend).toContain('<<<<<<< to ======= is Current (upstream)');
+    expect(legend).toContain('======= to >>>>>>> is Incoming (your commit)');
   });
 });
 
@@ -205,7 +229,7 @@ describe('sideDetail word boundary', () => {
     expect(sideDetail('upstream/main')).toBe('upstream/main');
     expect(sideDetail('currentuser')).toBe('currentuser');
     expect(sideDetail('Upstream')).toBe('');
-    expect(sideDetail("Upstream 'main' (with the commits already rebased)")).toBe("'main' (with the commits already rebased)");
+    expect(sideDetail("Upstream 'main' (with the commits already rebased)")).toBe('“main”');
   });
 });
 

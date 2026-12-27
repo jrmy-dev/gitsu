@@ -1,5 +1,6 @@
 // Settings › Editor: code font, size, tab size, line numbers, word wrap, line endings for
-// new files and syntax highlighting, applied to diffs, file, blame and editor views.
+// new files and syntax highlighting, applied to diffs, file, blame and editor views, plus
+// spell checking of the commit and tag message editors.
 import { createSignal, For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { appSettings, updateAppSettings } from '../stores/appStore';
@@ -24,15 +25,15 @@ export function EditorSettings(): JSX.Element {
   };
 
   return (
-    <div class="settings-section modal-form" style="padding-top:8px">
+    <div class="settings-section modal-form">
+      <h3 class="settings-section-title">Code view</h3>
       <p class="settings-hint">Applies to diffs, file history, blame, file views and the editor.</p>
 
       <label class="form-label" for="settings-code-font">Font</label>
-      <div style="display:flex; gap:8px; align-items:center">
+      <div class="lc-row">
         <select
           id="settings-code-font"
-          class="form-input"
-          style="width:220px"
+          class="form-input w-md"
           value={custom() ? CUSTOM : s().editor_font_family}
           onChange={e => {
             const v = e.currentTarget.value;
@@ -47,34 +48,34 @@ export function EditorSettings(): JSX.Element {
         </select>
         <Show when={custom()}>
           <input
-            class="form-input mono"
-            style="width:220px"
+            class="form-input mono w-md"
+            aria-label="Custom font family"
             placeholder="Font family, e.g. Iosevka"
             value={s().editor_font_family}
             onInput={e => void updateAppSettings({ editor_font_family: e.currentTarget.value })}
           />
         </Show>
       </div>
-      <p class="settings-hint" style={{ 'font-family': 'var(--code-font, var(--font-mono))', 'font-size': 'var(--code-size)' }}>
+      <p class="settings-hint settings-code-preview">
         {'const preview = (x) => x !== 0 && "0O1lI|{}";'}
       </p>
 
-      <div style="display:flex; gap:24px; margin-top:8px">
+      <div class="settings-fields-row">
         <div>
           <label class="form-label" for="settings-code-size">Font size</label>
-          <input id="settings-code-size" class="form-input" type="number" min="8" max="32" style="width:90px"
+          <input id="settings-code-size" class="form-input w-num" type="number" min="8" max="32"
             value={s().editor_font_size}
             onChange={e => void updateAppSettings({ editor_font_size: num(e.currentTarget.value, 8, 32, 12) })} />
         </div>
         <div>
           <label class="form-label" for="settings-tab-size">Tab size</label>
-          <input id="settings-tab-size" class="form-input" type="number" min="1" max="16" style="width:90px"
+          <input id="settings-tab-size" class="form-input w-num" type="number" min="1" max="16"
             value={s().editor_tab_size}
             onChange={e => void updateAppSettings({ editor_tab_size: num(e.currentTarget.value, 1, 16, 4) })} />
         </div>
         <div>
           <label class="form-label" for="settings-eol">Line endings for new files</label>
-          <select id="settings-eol" class="form-input" style="width:250px" value={s().editor_eol}
+          <select id="settings-eol" class="form-input w-md" value={s().editor_eol}
             onChange={e => void updateAppSettings({ editor_eol: e.currentTarget.value as EolSetting })}>
             <option value="auto">Automatic (CRLF on Windows)</option>
             <option value="lf">LF</option>
@@ -84,25 +85,34 @@ export function EditorSettings(): JSX.Element {
       </div>
       <p class="settings-hint">Existing files keep the line endings they have.</p>
 
-      <label class="form-checkbox" style="margin-top:12px">
+      <label class="form-checkbox">
         <input type="checkbox" checked={s().editor_line_numbers}
           onChange={e => void updateAppSettings({ editor_line_numbers: e.currentTarget.checked })} />
         Show line numbers
       </label>
-      <label class="form-checkbox" style="margin-top:8px">
+      <label class="form-checkbox">
         <input type="checkbox" checked={s().editor_word_wrap}
           onChange={e => void updateAppSettings({ editor_word_wrap: e.currentTarget.checked })} />
-        Wrap long lines by default (the diff toolbar's Wrap button overrides it)
+        Wrap long lines
       </label>
-      <label class="form-checkbox" style="margin-top:8px">
+      <p class="settings-hint">The diff toolbar's Wrap button overrides it per diff.</p>
+      <label class="form-checkbox">
         <input type="checkbox" checked={s().syntax_highlighting}
           onChange={e => void updateAppSettings({ syntax_highlighting: e.currentTarget.checked })} />
         Syntax highlighting
       </label>
-      <label class="form-checkbox" style="margin-top:8px">
+      <label class="form-checkbox">
         <input type="checkbox" checked={diffPrefs().wordDiff}
           onChange={e => setDiffPrefs({ wordDiff: e.currentTarget.checked })} />
-        Highlight changed words inside modified lines (diffs, file history and merge tool)
+        Highlight changed words inside modified lines
+      </label>
+      <p class="settings-hint">In diffs, file history and the merge tool.</p>
+
+      <h3 class="settings-section-title">Commit messages</h3>
+      <label class="form-checkbox">
+        <input type="checkbox" checked={s().commit_spellcheck}
+          onChange={e => void updateAppSettings({ commit_spellcheck: e.currentTarget.checked })} />
+        Check spelling in commit and tag messages
       </label>
     </div>
   );

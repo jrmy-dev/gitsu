@@ -2,67 +2,80 @@
    Gitsu — colour palettes (loaded after forms.css)
    A palette only swaps colour tokens: <html data-theme> stays "dark" or "light" so every
    rule written for the base theme still applies, and data-palette recolours it.
-   Colours come from each theme's published specification.
+   Colours come from each theme's published specification; the inks (muted text, accent, link, diff, danger,
+   warning and control-border tones) are moved in lightness only (same hue) until they pass WCAG AA on bg,
+   bg-2, bg-3 and the selection tint.
+   --focus-ring is each palette's own blue or cyan, so focus and selection never borrow the base theme's blue.
    ============================================================ */
 
 /* Dark bases */
 :root[data-palette="nord"] {
-  --bg: #2e3440; --bg-2: #3b4252; --bg-3: #434c5e;
+  --bg: #2e3440; --bg-2: #3b4252; --bg-3: #3f4758;
   --border: rgb(76 86 106 / 0.6); --border-strong: #4c566a;
-  --fg: #eceff4; --fg-2: #d8dee9; --fg-3: #a5afc2; --fg-4: #7b88a1;
-  --accent: #88c0d0; --accent-2: #81a1c1; --accent-fg: #2e3440;
-  --added: #a3be8c; --removed: #bf616a; --feat: #a3be8c; --fix: #d08770;
-  --danger: #bf616a; --danger-strong: #bf616a;
+  --fg: #eceff4; --fg-2: #d8dee9; --fg-3: #b6c0d4; --fg-4: #a9b7d1;
+  --accent: #88c0d0; --accent-2: #99badb; --accent-fg: #2e3440;
+  --added: #a4bf8d; --removed: #fe9ba2; --feat: #a3be8c; --fix: #efa48c;
+  --danger: #fe9ba2; --danger-strong: #b55861;
+  --chore: #aab7cd; --hx-merged: #b48ead; --focus-ring: #81a1c1;
+  --tok-comment: #a9b7d1; --tok-keyword: oklch(0.80 0.12 305); --tok-meta: oklch(0.79 0.08 30);
   --lane-0: #88c0d0; --lane-1: #b48ead; --lane-2: #a3be8c; --lane-3: #ebcb8b; --lane-4: #d08770;
-  --control-bg: #3b4252; --control-bg-hover: #434c5e; --control-border: #616e88; --control-border-hover: #7b88a1;
+  --control-bg: #3b4252; --control-bg-hover: var(--bg-3); --control-border: #818faa; --control-border-hover: #a9b7d1;
   --switch-track: #4c566a; --switch-track-hover: #5a657c;
 }
 
 :root[data-palette="dracula"] {
-  --bg: #282a36; --bg-2: #343746; --bg-3: #44475a;
+  --bg: #282a36; --bg-2: #343746; --bg-3: #3c3f50;
   --border: rgb(68 71 90 / 0.7); --border-strong: #44475a;
-  --fg: #f8f8f2; --fg-2: #e2e2dc; --fg-3: #b0b4cc; --fg-4: #7a86b8;
-  --accent: #bd93f9; --accent-2: #ff79c6; --accent-fg: #282a36;
-  --added: #50fa7b; --removed: #ff5555; --feat: #50fa7b; --fix: #ffb86c;
-  --danger: #ff5555; --danger-strong: #e04848;
+  --fg: #f8f8f2; --fg-2: #e2e2dc; --fg-3: #bcc0d8; --fg-4: #a7b5ea;
+  --accent: #c9a7fe; --accent-2: #fe95cf; --accent-fg: #282a36;
+  --added: #50fa7b; --removed: #fe9c96; --feat: #50fa7b; --fix: #ffb86c;
+  --danger: #fe9c96; --danger-strong: #d53d3f;
+  --chore: #adb8c3; --hx-merged: #bd93f9; --focus-ring: #8be9fd;
+  --tok-comment: #a7b5ea;
   --lane-0: #bd93f9; --lane-1: #ff79c6; --lane-2: #50fa7b; --lane-3: #8be9fd; --lane-4: #ffb86c;
-  --control-bg: #343746; --control-bg-hover: #44475a; --control-border: #6272a4; --control-border-hover: #7a86b8;
+  --control-bg: #343746; --control-bg-hover: var(--bg-3); --control-border: #7081b4; --control-border-hover: #a7b5ea;
   --switch-track: #44475a; --switch-track-hover: #525670;
 }
 
 :root[data-palette="tokyo-night"] {
   --bg: #1a1b26; --bg-2: #24283b; --bg-3: #292e42;
   --border: rgb(59 66 97 / 0.6); --border-strong: #3b4261;
-  --fg: #c0caf5; --fg-2: #a9b1d6; --fg-3: #8890b8; --fg-4: #646c99;
+  --fg: #c0caf5; --fg-2: #abb3d8; --fg-3: #9ea9d3; --fg-4: #959fcf;
   --accent: #7aa2f7; --accent-2: #bb9af7; --accent-fg: #1a1b26;
-  --added: #9ece6a; --removed: #f7768e; --feat: #9ece6a; --fix: #ff9e64;
-  --danger: #f7768e; --danger-strong: #db4b4b;
+  --added: #9ece6a; --removed: #f97890; --feat: #9ece6a; --fix: #ff9e64;
+  --danger: #f97890; --danger-strong: #d24244;
+  --hx-merged: #bb9af7; --focus-ring: #7dcfff;
+  --tok-comment: #959fcf;
   --lane-0: #7aa2f7; --lane-1: #bb9af7; --lane-2: #9ece6a; --lane-3: #e0af68; --lane-4: #7dcfff;
-  --control-bg: #1f2335; --control-bg-hover: #292e42; --control-border: #414868; --control-border-hover: #565f89;
+  --control-bg: #1f2335; --control-bg-hover: #292e42; --control-border: #6a7295; --control-border-hover: #959fcf;
   --switch-track: #3b4261; --switch-track-hover: #414868;
 }
 
 :root[data-palette="gruvbox-dark"] {
-  --bg: #282828; --bg-2: #3c3836; --bg-3: #504945;
+  --bg: #282828; --bg-2: #3c3836; --bg-3: #46403e;
   --border: rgb(80 73 69 / 0.7); --border-strong: #504945;
-  --fg: #ebdbb2; --fg-2: #d5c4a1; --fg-3: #bdae93; --fg-4: #928374;
-  --accent: #fabd2f; --accent-2: #fe8019; --accent-fg: #282828;
-  --added: #b8bb26; --removed: #fb4934; --feat: #b8bb26; --fix: #fe8019;
-  --danger: #fb4934; --danger-strong: #cc241d;
+  --fg: #ebdbb2; --fg-2: #d5c4a1; --fg-3: #c8b99e; --fg-4: #bcac9c;
+  --accent: #fabd2f; --accent-2: #ff944d; --accent-fg: #282828;
+  --added: #b8bb26; --removed: #ff927c; --feat: #b8bb26; --fix: #ff944d;
+  --danger: #ff927c; --danger-strong: #cc241d;
+  --chore: #a5b1bc; --hx-merged: #d3869b; --focus-ring: #83a598;
+  --tok-comment: #bcac9c;
   --lane-0: #fabd2f; --lane-1: #d3869b; --lane-2: #b8bb26; --lane-3: #83a598; --lane-4: #fe8019;
-  --control-bg: #32302f; --control-bg-hover: #3c3836; --control-border: #665c54; --control-border-hover: #7c6f64;
+  --control-bg: #32302f; --control-bg-hover: #3c3836; --control-border: #8c8179; --control-border-hover: #bcac9c;
   --switch-track: #504945; --switch-track-hover: #665c54;
 }
 
 :root[data-palette="catppuccin-mocha"] {
-  --bg: #1e1e2e; --bg-2: #313244; --bg-3: #45475a;
+  --bg: #1e1e2e; --bg-2: #313244; --bg-3: #3b3c4f;
   --border: rgb(69 71 90 / 0.6); --border-strong: #45475a;
-  --fg: #cdd6f4; --fg-2: #bac2de; --fg-3: #a6adc8; --fg-4: #7f849c;
+  --fg: #cdd6f4; --fg-2: #bac2de; --fg-3: #b1b8d3; --fg-4: #a3a9c2;
   --accent: #cba6f7; --accent-2: #b4befe; --accent-fg: #1e1e2e;
   --added: #a6e3a1; --removed: #f38ba8; --feat: #a6e3a1; --fix: #fab387;
-  --danger: #f38ba8; --danger-strong: #e06c8f;
+  --danger: #f38ba8; --danger-strong: #bf4f73;
+  --chore: #a1acb7; --hx-merged: #cba6f7; --focus-ring: #89b4fa;
+  --tok-comment: #a3a9c2;
   --lane-0: #cba6f7; --lane-1: #89b4fa; --lane-2: #a6e3a1; --lane-3: #f9e2af; --lane-4: #fab387;
-  --control-bg: #181825; --control-bg-hover: #313244; --control-border: #585b70; --control-border-hover: #6c7086;
+  --control-bg: #181825; --control-bg-hover: #313244; --control-border: #797c92; --control-border-hover: #a3a9c2;
   --switch-track: #45475a; --switch-track-hover: #585b70;
 }
 
@@ -70,24 +83,26 @@
 :root[data-palette="catppuccin-latte"] {
   --bg: #eff1f5; --bg-2: #e6e9ef; --bg-3: #dce0e8;
   --border: rgb(188 192 204 / 0.7); --border-strong: #bcc0cc;
-  --fg: #4c4f69; --fg-2: #5c5f77; --fg-3: #6c6f85; --fg-4: #8c8fa1;
-  --accent: #8839ef; --accent-2: #7287fd; --accent-fg: #ffffff;
-  --added: #40a02b; --removed: #d20f39; --feat: #40a02b; --fix: #fe640b;
-  --danger: #d20f39; --danger-strong: #b00d30;
+  --fg: #4c4f69; --fg-2: #4f5269; --fg-3: #51546c; --fg-4: #5b5d6e;
+  --accent: #7d28e1; --accent-2: #4452c3; --accent-fg: #ffffff;
+  --added: #0c6e02; --removed: #bf0332; --feat: #0c7900; --fix: #b52903;
+  --danger: #bf0332; --danger-strong: #b00d30;
+  --hx-merged: #8839ef; --focus-ring: #1e66f5;
   --lane-0: #8839ef; --lane-1: #1e66f5; --lane-2: #40a02b; --lane-3: #df8e1d; --lane-4: #e64553;
-  --control-bg: #ffffff; --control-bg-hover: #e6e9ef; --control-border: #acb0be; --control-border-hover: #8c8fa1;
+  --control-bg: #ffffff; --control-bg-hover: #e6e9ef; --control-border: #808491; --control-border-hover: #5b5d6e;
   --switch-track: #ccd0da; --switch-track-hover: #bcc0cc;
 }
 
 :root[data-palette="gruvbox-light"] {
   --bg: #fbf1c7; --bg-2: #f2e5bc; --bg-3: #ebdbb2;
   --border: rgb(213 196 161 / 0.8); --border-strong: #d5c4a1;
-  --fg: #3c3836; --fg-2: #504945; --fg-3: #665c54; --fg-4: #7c6f64;
-  --accent: #af3a03; --accent-2: #b57614; --accent-fg: #fbf1c7;
-  --added: #79740e; --removed: #9d0006; --feat: #79740e; --fix: #af3a03;
+  --fg: #3c3836; --fg-2: #504945; --fg-3: #5c524a; --fg-4: #665a50;
+  --accent: #a73600; --accent-2: #885001; --accent-fg: #fbf1c7;
+  --added: #635f03; --removed: #9d0006; --feat: #6d6800; --fix: #a73600;
   --danger: #9d0006; --danger-strong: #9d0006;
+  --hx-merged: #8f3f71; --focus-ring: #076678;
   --lane-0: #af3a03; --lane-1: #8f3f71; --lane-2: #79740e; --lane-3: #076678; --lane-4: #b57614;
-  --control-bg: #fbf1c7; --control-bg-hover: #f2e5bc; --control-border: #bdae93; --control-border-hover: #928374;
+  --control-bg: #fbf1c7; --control-bg-hover: #f2e5bc; --control-border: #8e8066; --control-border-hover: #665a50;
   --switch-track: #d5c4a1; --switch-track-hover: #bdae93;
 }
 
@@ -98,15 +113,23 @@
   --danger-soft: color-mix(in srgb, var(--danger) 16%, transparent);
   --feat-soft: color-mix(in srgb, var(--feat) 16%, transparent);
   --fix-soft: color-mix(in srgb, var(--fix) 16%, transparent);
-  --btn-primary-bg: var(--accent);
-  --btn-primary-bg-hover: color-mix(in srgb, var(--accent) 86%, var(--fg));
-  --btn-primary-fg: var(--accent-fg);
+  --btn-primary-bg: var(--fg);
+  --btn-primary-bg-hover: color-mix(in oklch, var(--fg) 86%, var(--bg));
+  --btn-primary-fg: var(--bg);
   --switch-knob: var(--fg);
   --placeholder: var(--fg-4);
+  --focus-halo: color-mix(in srgb, var(--focus-ring) 28%, transparent);
+  /* The palette's warning colour, not the base theme's amber. */
+  --warn: var(--fix);
+  --warn-soft: var(--fix-soft);
+  /* The graph draws with --graph-lane-N (GraphCanvas, avatars): lanes 5-9 cycle the palette's five. */
+  --graph-lane-0: var(--lane-0); --graph-lane-1: var(--lane-1); --graph-lane-2: var(--lane-2);
+  --graph-lane-3: var(--lane-3); --graph-lane-4: var(--lane-4);
+  --graph-lane-5: var(--lane-0); --graph-lane-6: var(--lane-1); --graph-lane-7: var(--lane-2);
+  --graph-lane-8: var(--lane-3); --graph-lane-9: var(--lane-4);
 }
 :root[data-palette][data-theme="light"] {
   --switch-knob: #ffffff;
-  --btn-primary-bg-hover: color-mix(in srgb, var(--accent) 86%, black);
 }
 
 /* Surfaces the base themes colour with fixed values instead of tokens. */
@@ -118,14 +141,56 @@
 :root[data-palette][data-theme="light"] .graph-row { border-bottom-color: var(--border); }
 :root[data-palette][data-theme="light"] .graph-row.wip,
 :root[data-palette][data-theme="light"] .diff-hunk-head { background: var(--bg-2); }
-:root[data-palette][data-theme="light"] .toast { background: color-mix(in srgb, var(--bg-2) 94%, transparent); }
+:root[data-palette][data-theme="light"] .toast { background: var(--bg-2); }
 
-/* Theme picker swatches (Settings › Appearance): the card shows the palette's own colours. */
-.theme-card-preview[data-palette] { position: relative; }
-.theme-card-preview[data-palette="nord"] { background: linear-gradient(135deg, #2e3440 60%, #88c0d0 60%); }
-.theme-card-preview[data-palette="dracula"] { background: linear-gradient(135deg, #282a36 60%, #bd93f9 60%); }
-.theme-card-preview[data-palette="tokyo-night"] { background: linear-gradient(135deg, #1a1b26 60%, #7aa2f7 60%); }
-.theme-card-preview[data-palette="gruvbox-dark"] { background: linear-gradient(135deg, #282828 60%, #fabd2f 60%); }
-.theme-card-preview[data-palette="catppuccin-mocha"] { background: linear-gradient(135deg, #1e1e2e 60%, #cba6f7 60%); }
-.theme-card-preview[data-palette="catppuccin-latte"] { background: linear-gradient(135deg, #eff1f5 60%, #8839ef 60%); }
-.theme-card-preview[data-palette="gruvbox-light"] { background: linear-gradient(135deg, #fbf1c7 60%, #af3a03 60%); }
+/* File status badge inks where the palette's own diff colour falls under 4.5:1 on the badge tint. */
+:root[data-palette="nord"] .file-status-badge.wt-stat-A { color: #c4e0ad; }
+:root[data-palette="nord"] .file-status-badge.wt-stat-M { color: #feccbc; }
+:root[data-palette="nord"] .file-status-badge.wt-stat-D { color: #fdcbce; }
+:root[data-palette="dracula"] .file-status-badge.wt-stat-M { color: #ffc68b; }
+:root[data-palette="dracula"] .file-status-badge.wt-stat-D { color: #fdc3bf; }
+:root[data-palette="tokyo-night"] .file-status-badge.wt-stat-D { color: #fe94a5; }
+:root[data-palette="gruvbox-dark"] .file-status-badge.wt-stat-A { color: #d8dc51; }
+:root[data-palette="gruvbox-dark"] .file-status-badge.wt-stat-M { color: #fecaab; }
+:root[data-palette="gruvbox-dark"] .file-status-badge.wt-stat-D { color: #fecabf; }
+:root[data-palette="catppuccin-mocha"] .file-status-badge.wt-stat-M { color: #fec4a1; }
+:root[data-palette="catppuccin-mocha"] .file-status-badge.wt-stat-D { color: #fdc2d0; }
+:root[data-palette="catppuccin-latte"] .file-status-badge.wt-stat-A { color: #076000; }
+:root[data-palette="catppuccin-latte"] .file-status-badge.wt-stat-M { color: #9d2000; }
+:root[data-palette="catppuccin-latte"] .file-status-badge.wt-stat-D { color: #a3052a; }
+:root[data-palette="gruvbox-light"] .file-status-badge.wt-stat-A { color: #585400; }
+:root[data-palette="gruvbox-light"] .file-status-badge.wt-stat-M { color: #922f01; }
+/* R/C and U inks: at least 4.6:1 on every row surface (bg, bg-2, bg-3, selected, selected hover) under their 12% tint. */
+:root[data-palette="nord"] .file-status-badge:is(.wt-stat-R, .wt-stat-C) { --badge-rc: #d8d2ff; }
+:root[data-palette="nord"] .file-status-badge.wt-stat-U { --badge-u: #cddcc1; }
+:root[data-palette="dracula"] .file-status-badge:is(.wt-stat-R, .wt-stat-C) { --badge-rc: #e1dcff; }
+:root[data-palette="dracula"] .file-status-badge.wt-stat-U { --badge-u: #67fb8c; }
+:root[data-palette="tokyo-night"] .file-status-badge:is(.wt-stat-R, .wt-stat-C) { --badge-rc: #c7bdff; }
+:root[data-palette="tokyo-night"] .file-status-badge.wt-stat-U { --badge-u: #a6d276; }
+:root[data-palette="gruvbox-dark"] .file-status-badge:is(.wt-stat-R, .wt-stat-C) { --badge-rc: #d5cfff; }
+:root[data-palette="gruvbox-dark"] .file-status-badge.wt-stat-U { --badge-u: #d8da88; }
+:root[data-palette="catppuccin-mocha"] .file-status-badge:is(.wt-stat-R, .wt-stat-C) { --badge-rc: #d2cbff; }
+:root[data-palette="catppuccin-latte"] .file-status-badge:is(.wt-stat-R, .wt-stat-C) { --badge-rc: #543d9b; }
+:root[data-palette="catppuccin-latte"] .file-status-badge.wt-stat-U { --badge-u: #095b00; }
+:root[data-palette="gruvbox-light"] .file-status-badge:is(.wt-stat-R, .wt-stat-C) { --badge-rc: #513b97; }
+:root[data-palette="gruvbox-light"] .file-status-badge.wt-stat-U { --badge-u: #524e00; }
+
+/* Merged-PR pill text: the published --hx-merged falls under 4.5:1 on bg-2 or the hover row; only the pill ink is lifted. */
+:root[data-palette="nord"] .hx-pr-pill-merged { color: #d9b2d1; }
+:root[data-palette="dracula"] .hx-pr-pill-merged { color: #dab8ff; }
+:root[data-palette="gruvbox-dark"] .hx-pr-pill-merged { color: #f3a6bb; }
+:root[data-palette="catppuccin-mocha"] .hx-pr-pill-merged { color: #cea9f9; }
+:root[data-palette="catppuccin-latte"] .hx-pr-pill-merged { color: #7429cf; }
+
+/* HEAD pill: white text on the lane colour; only the pill darkens, the lane keeps --lc. */
+:root[data-palette="catppuccin-latte"] .ref-pill-head { background: color-mix(in oklch, var(--lc) 78%, black); }
+:root[data-palette="gruvbox-light"] .ref-pill-head { background: color-mix(in oklch, var(--lc) 92%, black); }
+
+/* Theme picker swatches (Settings › Appearance): the tokens.css miniature in the palette's own bg, bg-2, fg, fg-3 and accent. */
+.theme-card-preview[data-palette="nord"] { --sw-bg: #2e3440; --sw-side: #3b4252; --sw-fg: #eceff4; --sw-dim: #b6c0d4; --sw-acc: #88c0d0; }
+.theme-card-preview[data-palette="dracula"] { --sw-bg: #282a36; --sw-side: #343746; --sw-fg: #f8f8f2; --sw-dim: #bcc0d8; --sw-acc: #c9a7fe; }
+.theme-card-preview[data-palette="tokyo-night"] { --sw-bg: #1a1b26; --sw-side: #24283b; --sw-fg: #c0caf5; --sw-dim: #9ea9d3; --sw-acc: #7aa2f7; }
+.theme-card-preview[data-palette="gruvbox-dark"] { --sw-bg: #282828; --sw-side: #3c3836; --sw-fg: #ebdbb2; --sw-dim: #c8b99e; --sw-acc: #fabd2f; }
+.theme-card-preview[data-palette="catppuccin-mocha"] { --sw-bg: #1e1e2e; --sw-side: #313244; --sw-fg: #cdd6f4; --sw-dim: #b1b8d3; --sw-acc: #cba6f7; }
+.theme-card-preview[data-palette="catppuccin-latte"] { --sw-bg: #eff1f5; --sw-side: #e6e9ef; --sw-fg: #4c4f69; --sw-dim: #51546c; --sw-acc: #7d28e1; }
+.theme-card-preview[data-palette="gruvbox-light"] { --sw-bg: #fbf1c7; --sw-side: #f2e5bc; --sw-fg: #3c3836; --sw-dim: #5c524a; --sw-acc: #a73600; }

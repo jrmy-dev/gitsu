@@ -5,6 +5,8 @@ import { openModal } from '../stores/appStore';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { RepoStateBanner } from './RepoStateBanner';
+import { withShas } from './ConfirmDialog';
+import { Icon } from '../icons';
 import { exclusive } from '../gitActions';
 import { bisectRun, cancelBisectRun } from '../repoTools/bisectRun';
 
@@ -119,31 +121,41 @@ export function BisectBanner() {
     return b.total ? Math.min(100, Math.max(0, (1 - b.remaining / b.total) * 100)) : 0;
   };
 
+  // Announced as it changes: one region that stays mounted (a region inserted already filled is often not read),
+  // mirroring the banner text without its SHA button.
+  const status = () => {
+    const b = bisect();
+    if (b.active) return `About ${stepsLeft()} step${stepsLeft() === 1 ? '' : 's'} left · ${b.remaining} candidate${b.remaining === 1 ? '' : 's'} · testing ${b.current.slice(0, 7)}`;
+    if (b.result) return `First bad commit: ${culpritSummary() ?? b.result.slice(0, 7)}`;
+    return '';
+  };
+
   return (
     <>
       <RepoStateBanner />
+      <span class="sr-only" role="status">{status()}</span>
       <Show when={bisect().active}>
         <div class="bisect-banner" style="animation:gitsu-fadein .25s both">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--accent-2)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M2 3.5h12M4 7.5h8M6.5 11.5h3"/>
-          </svg>
+          <span class="bisect-icon" aria-hidden="true">{Icon.bisect(14)}</span>
           <span class="bisect-title">Bisecting</span>
           <span class="bisect-meta">
-            ≈ {stepsLeft()} step{stepsLeft() === 1 ? '' : 's'} left · {bisect().remaining} candidate{bisect().remaining === 1 ? '' : 's'} · testing{' '}
+            About {stepsLeft()} step{stepsLeft() === 1 ? '' : 's'} left · {bisect().remaining} candidate{bisect().remaining === 1 ? '' : 's'} · testing{' '}
             <button class="bisect-sha-link" title="Show this commit" onClick={() => showCommit(bisect().current)}>
               {bisect().current.slice(0, 7)}
             </button>
           </span>
-          <div class="bisect-progress">
+          {/* Empty until the first mark: a bare track read as a stray rule (the steps left are in the text). */}
+          <div class="bisect-progress" classList={{ 'is-empty': progress() === 0 }}>
             <div class="bisect-progress-fill" style={`width:${progress()}%`} />
           </div>
           <Show
             when={runningHere()}
             fallback={
               <>
-                <button class="btn-feat" disabled={busy()} onClick={() => mark('cmd_bisect_good')}>Good</button>
-                <button class="btn-bad" disabled={busy()} onClick={() => mark('cmd_bisect_bad')}>Bad</button>
-                <button class="btn-secondary bisect-small-btn" disabled={busy()} title="This commit can't be tested" onClick={() => mark('cmd_bisect_skip')}>Skip</button>
+                {/* Two equal verdicts, neither the primary: a dot carries the meaning, the label stays in ink. */}
+                <button class="btn-secondary" disabled={busy()} onClick={() => mark('cmd_bisect_good')}><span class="bisect-dot good" aria-hidden="true" />Good</button>
+                <button class="btn-secondary" disabled={busy()} onClick={() => mark('cmd_bisect_bad')}><span class="bisect-dot bad" aria-hidden="true" />Bad</button>
+                <button class="btn-secondary bisect-small-btn" disabled={busy()} data-tip="This commit cannot be tested (Skip)" onClick={() => mark('cmd_bisect_skip')}>Skip</button>
                 <button class="btn-secondary bisect-small-btn" disabled={busy()} title="Run a test command on each commit automatically" onClick={() => openModal('bisect-run')}>Run…</button>
                 <button class="btn-secondary bisect-small-btn bisect-abort" disabled={busy()} onClick={abort}>Abort</button>
               </>
@@ -151,9 +163,16 @@ export function BisectBanner() {
           >
             {(run) => (
               <>
-                <span class="bisect-meta" title={[...run().log, run().lastOutput].filter(Boolean).join('\n')}>
+                <span class="bisect-meta">
                   Running <code>{run().command}</code> · {run().log.length} tested
                 </span>
+                {/* A disclosure, not a tooltip: keyboard and screen reader users reach the log too. */}
+                <Show when={run().log.length > 0 || run().lastOutput}>
+                  <details class="bisect-log">
+                    <summary>Run log</summary>
+                    <pre>{[...run().log, run().lastOutput].filter(Boolean).join('\n')}</pre>
+                  </details>
+                </Show>
                 <button class="btn-secondary bisect-small-btn bisect-abort" onClick={() => void cancelBisectRun()}>Cancel run</button>
               </>
             )}
@@ -163,13 +182,12 @@ export function BisectBanner() {
       <Show when={!bisect().active && bisect().result}>
         {(culprit) => (
           <div class="bisect-banner bisect-done" style="animation:gitsu-fadein .25s both">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="var(--removed)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="8" cy="8" r="6"/><path d="M8 5v3.5M8 11v.1"/>
-            </svg>
+            <span class="bisect-icon" aria-hidden="true">{Icon.bisect(14)}</span>
             <span class="bisect-title">First bad commit</span>
-            <span class="bisect-meta bisect-culprit">{culpritSummary() ?? culprit().slice(0, 7)}</span>
+            {/* The SHA in mono, the subject in the UI font, as elsewhere in the app. */}
+            <span class="bisect-meta bisect-culprit">{culpritSummary() ? withShas(culpritSummary()!) : <span class="prose-sha">{culprit().slice(0, 7)}</span>}</span>
             <div style="flex:1" />
-            <button class="btn-feat" onClick={() => showCommit(culprit())}>Show commit</button>
+            <button class="btn-primary" onClick={() => showCommit(culprit())}>Show commit</button>
             <button class="btn-secondary bisect-small-btn" onClick={() => setBisect(b => ({ ...b, result: null }))}>Dismiss</button>
           </div>
         )}

@@ -6,6 +6,7 @@ import type { FileBytesDTO } from '../../types';
 import { errorMessage } from '../../utils/errorHandler';
 import { formatBytes, imageMime } from '../../utils/textFile';
 import type { SideRef } from './shared';
+import { LoadingState } from '../Diff';
 
 interface Loaded { url: string | null; size: number; note: string | null }
 
@@ -22,7 +23,8 @@ async function load(repoId: string, side: SideRef | null): Promise<Loaded | null
   }
 }
 
-export function ImageDiff(props: { repoId: string; old: SideRef | null; new: SideRef | null }): JSX.Element {
+/** `single`: a plain file view (no previous version to compare), so only the image and its dimensions show (the toolbar has the size). */
+export function ImageDiff(props: { repoId: string; old: SideRef | null; new: SideRef | null; single?: boolean }): JSX.Element {
   const [images, setImages] = createSignal<{ old: Loaded | null; new: Loaded | null } | null>(null);
   const [opacity, setOpacity] = createSignal(50);
   let req = 0;
@@ -37,7 +39,8 @@ export function ImageDiff(props: { repoId: string; old: SideRef | null; new: Sid
   const both = () => !!images()?.old?.url && !!images()?.new?.url;
 
   return (
-    <div class="img-diff">
+    <div class="img-diff" classList={{ single: !!props.single }}>
+      <Show when={!props.single}>
       <div class="img-diff-bar">
         <div class="diff-seg" role="group" aria-label="Image comparison">
           <button class="diff-seg-btn" classList={{ active: mode() === 'side' }} aria-pressed={mode() === 'side'} onClick={() => setMode('side')}>Side by side</button>
@@ -51,8 +54,13 @@ export function ImageDiff(props: { repoId: string; old: SideRef | null; new: Sid
           </label>
         </Show>
       </div>
-      <Show when={images()} fallback={<div class="dv-empty">Loading images…</div>}>
-        {(imgs) => (
+      </Show>
+      <Show when={images()} fallback={<LoadingState text="Loading images…" />}>
+        {(imgs) => props.single ? (
+          <div class="img-diff-sides">
+            <ImagePane label="" alt={props.new?.path ?? 'Image'} img={imgs().new} missing="Not present" kind="file" noSize />
+          </div>
+        ) : (
           <Show
             when={mode() === 'overlay' && both()}
             fallback={
@@ -73,19 +81,20 @@ export function ImageDiff(props: { repoId: string; old: SideRef | null; new: Sid
   );
 }
 
-function ImagePane(props: { label: string; img: Loaded | null; missing: string; kind: 'add' | 'del' }): JSX.Element {
+function ImagePane(props: { label: string; alt?: string; img: Loaded | null; missing: string; kind: 'add' | 'del' | 'file'; noSize?: boolean }): JSX.Element {
   const [dims, setDims] = createSignal<string | null>(null);
   return (
     <figure class={`img-diff-pane ${props.kind}`}>
       <figcaption>
-        <span>{props.label}</span>
+        <Show when={props.label}><span>{props.label}</span></Show>
         <Show when={props.img?.url}>
-          <span class="img-diff-meta">{dims() ?? '…'} · {formatBytes(props.img!.size)}</span>
+          {/* Before and after keep their sizes: no toolbar shows them. */}
+          <span class="img-diff-meta">{dims() ?? '…'}{props.noSize ? '' : ` · ${formatBytes(props.img!.size)}`}</span>
         </Show>
       </figcaption>
       <Show when={props.img?.url} fallback={<div class="img-diff-missing">{props.img?.note ?? props.missing}</div>}>
         <div class="img-diff-frame">
-          <img src={props.img!.url!} alt={props.label}
+          <img src={props.img!.url!} alt={props.alt ?? props.label}
             onLoad={e => setDims(`${e.currentTarget.naturalWidth} × ${e.currentTarget.naturalHeight}`)} />
         </div>
       </Show>

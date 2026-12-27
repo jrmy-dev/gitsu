@@ -24,7 +24,8 @@ describe('stepMatch / matchLabel', () => {
   });
   it('labels the match count', () => {
     expect(matchLabel('', 0, -1)).toBe('');
-    expect(matchLabel('x', 0, -1)).toBe('No results');
+    expect(matchLabel('x', 0, -1)).toBe('No matches');
+    expect(matchLabel('x', 4, -1)).toBe('4 matches');
     expect(matchLabel('x', 12, 2)).toBe('3 of 12');
     expect(matchLabel('x', 5000, 0, true)).toBe('1 of 5000+');
   });

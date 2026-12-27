@@ -4,7 +4,7 @@ export const COLUMN_IDS = ['branch', 'changes', 'sync', 'fetch'] as const;
 export type ColumnId = (typeof COLUMN_IDS)[number];
 export type ColumnWidths = Record<ColumnId, number>;
 
-export const DEFAULT_COLUMN_WIDTHS: ColumnWidths = { branch: 120, changes: 56, sync: 104, fetch: 80 };
+export const DEFAULT_COLUMN_WIDTHS: ColumnWidths = { branch: 120, changes: 72, sync: 104, fetch: 80 };
 export const MIN_COLUMN_WIDTH = 44;
 export const MAX_COLUMN_WIDTH = 360;
 /** Gap between the cells of the status block (matches `.rm-status` in the stylesheet). */

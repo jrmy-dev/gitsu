@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from 'solid-js';
+import { createSignal, createUniqueId, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from '../modals/ModalFrame';
 import { activeModal, closeModal } from '../../stores/appStore';
@@ -39,12 +39,15 @@ export function GitFlowInitModal(props: { repoId: string }) {
     }
   }
 
-  const field = (label: string, key: keyof GitFlowConfig, placeholder = '') => (
+  const field = (label: string, key: keyof GitFlowConfig, placeholder = '') => {
+    const id = createUniqueId();
+    return (
     <div class="flow-field">
-      <label class="form-label">{label}</label>
-      <input class="form-input mono" placeholder={placeholder} value={cfg()[key]} onInput={e => setCfg(c => ({ ...c, [key]: e.currentTarget.value }))} />
+      <label class="form-label" for={id}>{label}</label>
+      <input id={id} class="form-input mono" placeholder={placeholder} value={cfg()[key]} onInput={e => setCfg(c => ({ ...c, [key]: e.currentTarget.value }))} />
     </div>
-  );
+    );
+  };
 
   return (
     <ModalFrame
@@ -55,7 +58,7 @@ export function GitFlowInitModal(props: { repoId: string }) {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={busy() || !!problem()} onClick={submit}>{busy() ? 'Saving…' : 'Save'}</button>
+          <button class="btn-primary" disabled={busy() || !!problem()} aria-busy={busy() ? 'true' : undefined} onClick={submit}>{busy() ? 'Saving…' : 'Save'}</button>
         </>
       }
     >
@@ -77,6 +80,8 @@ export function GitFlowInitModal(props: { repoId: string }) {
 }
 
 export function GitFlowStartModal(props: { repoId: string }) {
+  // Pairs each visible label with its field, so the field is named by it (not by its placeholder).
+  const fid = createUniqueId();
   const preset = (activeModal()?.props as { kind?: FlowKind } | undefined)?.kind ?? 'feature';
   const [kind, setKind] = createSignal<FlowKind>(preset);
   const [name, setName] = createSignal('');
@@ -104,8 +109,9 @@ export function GitFlowStartModal(props: { repoId: string }) {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <Show when={!busy() && problem()}><span class="modal-why">{problem()}</span></Show>
-          <button class="btn-primary" disabled={busy() || !!problem()} onClick={submit}>{busy() ? 'Starting…' : `Start ${kind()}`}</button>
+          <Show when={!busy() && problem()}><span class="modal-why" id={`${fid}-why`}>{problem()}</span></Show>
+          {/* A disabled button leaves the Tab order: the reason is tied to it and to the field that clears it. */}
+          <button class="btn-primary" disabled={busy() || !!problem()} aria-busy={busy() ? 'true' : undefined} aria-describedby={!busy() && problem() ? `${fid}-why` : undefined} onClick={submit}>{busy() ? 'Starting…' : `Start ${kind()}`}</button>
         </>
       }
     >
@@ -115,13 +121,13 @@ export function GitFlowStartModal(props: { repoId: string }) {
             {(k) => <button class="conflict-chip" classList={{ active: kind() === k }} aria-pressed={kind() === k} onClick={() => setKind(k)}>{flowLabel(k)}</button>}
           </For>
         </div>
-        <label class="form-label">{kind() === 'release' || kind() === 'hotfix' ? 'Version' : 'Name'}</label>
-        <input class="form-input mono" classList={{ invalid: !!name() && !!problem() }} aria-invalid={!!name() && !!problem()} autofocus placeholder={kind() === 'feature' ? 'login-page' : '1.2.0'} value={name()} onInput={e => setName(e.currentTarget.value)} />
+        <label class="form-label" for={`${fid}-name`}>{kind() === 'release' || kind() === 'hotfix' ? 'Version' : 'Name'}</label>
+        <input id={`${fid}-name`} class="form-input mono" classList={{ invalid: !!name() && !!problem() }} aria-invalid={!!name() && !!problem()} aria-describedby={!busy() && problem() ? `${fid}-why` : undefined} autofocus placeholder={kind() === 'feature' ? 'login-page' : '1.2.0'} value={name()} onInput={e => setName(e.currentTarget.value)} />
         <Show when={cfg()}>
           {(c) => <p class="settings-hint">Branch <code>{flowPrefix(c(), kind())}{name().trim() || '…'}</code></p>}
         </Show>
-        <label class="form-label" style="margin-top:6px">Start from</label>
-        <input class="form-input mono" placeholder={cfg() ? flowBase(cfg()!, kind()) : ''} value={base()} onInput={e => setBase(e.currentTarget.value)} />
+        <label class="form-label" style="margin-top:6px" for={`${fid}-base`}>Start from</label>
+        <input id={`${fid}-base`} class="form-input mono" placeholder={cfg() ? flowBase(cfg()!, kind()) : ''} value={base()} onInput={e => setBase(e.currentTarget.value)} />
         <Show when={name() && problem()}><span class="form-error" role="alert">{problem()}</span></Show>
       </div>
     </ModalFrame>
@@ -129,6 +135,8 @@ export function GitFlowStartModal(props: { repoId: string }) {
 }
 
 export function GitFlowFinishModal(props: { repoId: string }) {
+  // Pairs each visible label with its field, so the field is named by it (not by its placeholder).
+  const fid = createUniqueId();
   const target = activeModal()?.props as { kind: FlowKind; name: string };
   const versioned = target.kind === 'release' || target.kind === 'hotfix';
   const [deleteBranch, setDeleteBranch] = createSignal(true);
@@ -163,14 +171,15 @@ export function GitFlowFinishModal(props: { repoId: string }) {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={busy()} onClick={submit}>{busy() ? 'Finishing…' : 'Finish'}</button>
+          {/* First focus on the purpose of the dialog (a versioned finish focuses its tag message instead). */}
+          <button class="btn-primary" autofocus disabled={busy()} aria-busy={busy() ? 'true' : undefined} onClick={submit}>{busy() ? 'Finishing…' : 'Finish'}</button>
         </>
       }
     >
       <div class="modal-form">
         <Show when={versioned}>
-          <label class="form-label">Tag message</label>
-          <input class="form-input" autofocus value={tagMessage()} onInput={e => setTagMessage(e.currentTarget.value)} />
+          <label class="form-label" for={`${fid}-tag`}>Tag message</label>
+          <input id={`${fid}-tag`} class="form-input" autofocus value={tagMessage()} onInput={e => setTagMessage(e.currentTarget.value)} />
         </Show>
         <Show when={target.kind === 'feature'}>
           <label class="form-checkbox">

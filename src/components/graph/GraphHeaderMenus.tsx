@@ -1,8 +1,8 @@
 // Graph header menus: the hidden / soloed refs list and the graph options menu.
 import { For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
-import { MenuHeader, MenuItem, MenuSep, MenuShell } from './GraphMenu';
-import { refDisplayName, type GraphRefPrefs } from './graphPrefs';
+import { MenuHeader, MenuItem, MenuNote, MenuSep, MenuShell } from './GraphMenu';
+import { hiddenCount, refDisplayName, type GraphRefPrefs } from './graphPrefs';
 
 interface HiddenRefsMenuProps {
   prefs:   GraphRefPrefs;
@@ -20,7 +20,7 @@ export function HiddenRefsMenu(props: HiddenRefsMenuProps): JSX.Element {
   const p = props.prefs;
   return (
     <MenuShell x={props.x} y={props.y} onClose={props.onClose}>
-      <MenuHeader kind="Graph" title="Hidden refs" sub="Commits only reachable from hidden refs are not shown" />
+      <MenuHeader title="Hidden refs" sub="Commits only reachable from hidden refs are not shown" />
       <Show when={p.solo.length}>
         <MenuItem label={`Stop solo: ${p.solo.map(refDisplayName).join(', ')}`} onClick={act(props.onStopSolo)} />
       </Show>
@@ -33,8 +33,11 @@ export function HiddenRefsMenu(props: HiddenRefsMenuProps): JSX.Element {
       <Show when={!p.solo.length && !p.hidden.length && !p.hideStashes}>
         <div class="gmenu-empty">Nothing is hidden.</div>
       </Show>
-      <MenuSep />
-      <MenuItem label="Show all" onClick={act(props.onShowAll)} disabled={!p.solo.length && !p.hidden.length && !p.hideStashes} />
+      {/* With one entry its own row does the same; with none there is nothing to show. */}
+      <Show when={hiddenCount(p) >= 2}>
+        <MenuSep />
+        <MenuItem label="Show all" onClick={act(props.onShowAll)} />
+      </Show>
     </MenuShell>
   );
 }
@@ -46,6 +49,8 @@ export interface GraphOption {
   /** A toggle: shows a check mark when on. */
   checked?:  boolean;
   title?:    string;
+  /** A caption in place of an item: a fact about the group, with nothing to run. */
+  note?:     boolean;
   run:       () => void;
 }
 
@@ -58,7 +63,8 @@ export function GraphOptionsMenu(props: { groups: GraphOption[][]; x: number; y:
           <>
             <Show when={i() > 0}><MenuSep /></Show>
             <For each={group}>
-              {(o) => <MenuItem label={o.label} hint={o.hint} disabled={o.disabled} checked={o.checked} title={o.title} onClick={() => { props.onClose(); o.run(); }} />}
+              {(o) => (o.note ? <MenuNote text={o.label} />
+                : <MenuItem label={o.label} hint={o.hint} disabled={o.disabled} checked={o.checked} title={o.title} onClick={() => { props.onClose(); o.run(); }} />)}
             </For>
           </>
         )}

@@ -9,7 +9,9 @@ import { asCommitSha } from '../graph/graphStore';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { findHeadSha, WIP_SHA } from '../graph/graphModel';
-import type { CommitInfo, TagInfo } from '../../types';
+import type { CommitDetailsInfo, CommitInfo, TagInfo } from '../../types';
+import type { RemoteOutcome } from '../../utils/remotes';
+import { commitSubject } from '../../utils/dialogCopy';
 import { validateRefName } from '../../utils/refNames';
 import { gitConfigBool, type ConfigValue } from '../../utils/gitConfig';
 
@@ -17,7 +19,14 @@ export function NewTag() {
   const presetSha = () => (activeModal()?.props as { sha?: string } | undefined)?.sha;
   const [name, setName] = createSignal('');
   const [touched, setTouched] = createSignal(false);
-  const [target, setTarget] = createSignal(presetSha() ?? asCommitSha(selectedCommitSha()) ?? 'HEAD');
+  // A preset commit reads as its short SHA (the full one was 40 characters of noise); its subject is the hint below.
+  const initialSha = presetSha() ?? asCommitSha(selectedCommitSha());
+  const [target, setTarget] = createSignal(initialSha?.slice(0, 7) ?? 'HEAD');
+  const [presetSubject] = createResource(() => (initialSha ? { repoId: getActiveRepo()?.id, sha: initialSha } : undefined), async ({ repoId, sha }) => {
+    if (!repoId) return null;
+    try { return commitSubject((await invoke<CommitDetailsInfo>('cmd_get_commit_details', { repoId, sha })).message); }
+    catch { return null; }
+  });
   const [annotated, setAnnotated] = createSignal(false);
   const [message, setMessage] = createSignal('');
   const [push, setPush] = createSignal(false);
@@ -32,6 +41,10 @@ export function NewTag() {
     catch { return [] as string[]; }
   });
   const pushRemote = () => (remotes()?.includes('origin') ? 'origin' : remotes()?.[0]);
+  // The subject names the preset commit only while the field still holds it.
+  const showSubject = () => !!initialSha && !!presetSubject() && target().trim() === initialSha.slice(0, 7);
+  // The short form only shows; a 7-character prefix can be ambiguous in a large repository, so the full SHA is sent.
+  const resolvedTarget = () => (initialSha && target().trim() === initialSha.slice(0, 7) ? initialSha : target().trim());
 
   // Signing defaults to the "Sign tags" setting or `tag.gpgSign`; untouched, the backend decides the same way.
   const [signConfig] = createResource(() => getActiveRepo()?.id, async (repoId) => {
@@ -56,7 +69,7 @@ export function NewTag() {
     try {
       const all = await invoke<CommitInfo[]>('cmd_list_commits', { repoId: r.id, maxCount: 5000 });
       const commits = all.filter(c => c.sha !== WIP_SHA);
-      const t = target().trim();
+      const t = resolvedTarget();
       const headSha = !t || t === 'HEAD' ? findHeadSha(all) :commits.find(c => c.sha.startsWith(t) || c.refs?.some(ref => ref.name === t))?.sha;
       if (!headSha) throw new Error(`Cannot find ${t || 'HEAD'} in the loaded history`);
       const start = commits.findIndex(c => c.sha === headSha);
@@ -75,7 +88,7 @@ export function NewTag() {
   }
 
   const error = () => validateRefName(name(), 'tag')
-    ?? (existing()?.includes(name().trim()) ? `A tag named "${name().trim()}" already exists` : null);
+    ?? (existing()?.includes(name().trim()) ? `A tag named “${name().trim()}” already exists` : null);
   const canCreate = () => !error() && !!target().trim() && (!annotated() || !!message().trim()) && !loading();
 
   // The inline error already says why when it is shown; the footer never repeats it.
@@ -90,7 +103,7 @@ export function NewTag() {
     try {
       await exclusive(r.id, 'create tag', async () => {
         try {
-          const sha = target().trim();
+          const sha = resolvedTarget();
           await invoke('cmd_create_tag', {
             repoId: r.id,
             name: tag,
@@ -101,8 +114,9 @@ export function NewTag() {
           const remote = pushRemote();
           if (push() && remote) {
             try {
-              await invoke('cmd_push_tags', { repoId: r.id, remote, interactive: true });
-              showToast(`Tag ${tag} created and pushed`, 'success', `${sha} → ${remote}`);
+              const [outcome] = await invoke<RemoteOutcome[]>('cmd_push_tag_remotes', { repoId: r.id, tag, remotes: [remote], interactive: true });
+              if (outcome?.error) throw new Error(outcome.error);
+              showToast(`Pushed ${tag} to ${remote}`, 'success');
             } catch (e) {
               toastError(e, `Tag ${tag} created, but push failed`);
             }
@@ -128,8 +142,8 @@ export function NewTag() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
-          <Show when={!loading() && why()}><span class="modal-why">{why()}</span></Show>
-          <button class="btn-primary" disabled={!canCreate()} onClick={create}>
+          <Show when={!loading() && why()}><span class="modal-why" id="newtag-why">{why()}</span></Show>
+          <button class="btn-primary" disabled={!canCreate()} aria-busy={loading() ? 'true' : undefined} aria-describedby={!loading() && why() ? 'newtag-why' : undefined} onClick={create}>
             {loading() ? 'Creating…' : 'Create tag'}
           </button>
         </>
@@ -151,34 +165,39 @@ export function NewTag() {
           <span class="form-error" role="alert">{error()}</span>
         </Show>
 
-        <label class="form-label" for="newtag-target" style="margin-top:12px">Commit (SHA, branch or HEAD)</label>
+        <label class="form-label" for="newtag-target">Commit</label>
         <input
           id="newtag-target"
           class="form-input mono"
-          placeholder="HEAD"
+          placeholder="Commit SHA, branch or HEAD"
+          aria-describedby={showSubject() ? 'newtag-target-hint' : undefined}
           value={target()}
           onInput={e => setTarget(e.currentTarget.value)}
         />
+        <Show when={showSubject()}>
+          <p class="modal-hint" id="newtag-target-hint">{presetSubject()}</p>
+        </Show>
 
         <div class="newtag-annotated-row">
-          <label class="form-checkbox" style="margin-top:12px">
+          <label class="form-checkbox">
             <input type="checkbox" checked={annotated()} onChange={e => setAnnotated(e.currentTarget.checked)} />
-            Annotated tag (with message)
+            Annotated tag
           </label>
           <button
             class="btn-secondary newtag-notes-btn"
             disabled={notesBusy() || loading()}
             title="Generate release notes with AI from the commits since the previous tag"
             onClick={releaseNotes}
-          >{notesBusy() ? 'Generating…' : 'Release notes'}</button>
+          >{notesBusy() ? 'Generating…' : 'Generate release notes'}</button>
         </div>
         <Show when={notesError()}>
           <span class="form-error" role="alert">{notesError()}</span>
         </Show>
         <Show when={annotated()}>
+          <label class="form-label" for="newtag-message">Message</label>
           <textarea
+            id="newtag-message"
             class="form-input form-textarea"
-            aria-label="Tag message"
             placeholder="Release v1.0.0"
             spellcheck={appSettings().commit_spellcheck}
             value={message()}
@@ -186,17 +205,16 @@ export function NewTag() {
           />
         </Show>
 
-        <label class="form-checkbox" style="margin-top:8px">
+        {/* A lightweight tag has no tag object to carry a signature: the reason stays on the option's own line. */}
+        <label class="form-checkbox form-option" title={annotated() ? undefined : 'A lightweight tag is only a name for a commit: make it annotated to sign it'}>
           <input type="checkbox" checked={annotated() && sign()} disabled={!annotated()} onChange={e => setSignChoice(e.currentTarget.checked)} />
-          Sign the tag{signConfig() ? ` (${signConfig()!.format === 'ssh' ? 'SSH' : signConfig()!.format === 'x509' ? 'X.509' : 'OpenPGP'})` : ''}
+          Sign the tag{signConfig() ? ` with ${signConfig()!.format === 'ssh' ? 'SSH' : signConfig()!.format === 'x509' ? 'X.509' : 'OpenPGP'}` : ''}
+          <Show when={!annotated()}><span class="form-checkbox-note">Annotated tags only</span></Show>
         </label>
-        <Show when={!annotated()}>
-          <p class="settings-hint">A lightweight tag is only a name for a commit, with no tag object to carry a signature. Make it annotated to sign it.</p>
-        </Show>
 
-        <label class="form-checkbox" style="margin-top:8px" title={pushRemote() ? '' : 'No remote configured'}>
+        <label class="form-checkbox form-option" title={pushRemote() ? '' : 'No remote configured'}>
           <input type="checkbox" checked={push()} disabled={!pushRemote()} onChange={e => setPush(e.currentTarget.checked)} />
-          Push tags to {pushRemote() ?? 'remote'}
+          Push the tag to {pushRemote() ?? 'the remote'}
         </label>
       </div>
     </ModalFrame>

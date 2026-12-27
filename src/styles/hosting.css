@@ -1,79 +1,136 @@
 /* Hosting integrations: self-hosted servers, pull request view, issues, launchpad, pills. */
 .self-hosted { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-.self-hosted-title { font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-4); margin-top: 4px; }
-.self-hosted-form { display: flex; flex-direction: column; gap: 6px; background: var(--bg-2); border: 1px dashed var(--border-strong); border-radius: 8px; padding: 10px 12px; }
+/* Unframed under its "Add a server" label: only the connected servers are bordered rows. 8px over the 8px gap = 16px. */
+.self-hosted-form { display: flex; flex-direction: column; gap: 6px; background: transparent; border: 0; padding: 0; margin-top: 8px; }
 .self-hosted-row { display: flex; gap: 6px; }
-.self-hosted-row .form-input { flex: 1; min-width: 0; font-size: 12px; }
+.self-hosted-row .form-input { flex: 1; min-width: 0; font-size: inherit; }
 .self-hosted-row .self-hosted-kind { flex: 0 0 170px; }
-.self-hosted-error { font-size: 11.5px; color: var(--rem, var(--removed)); font-family: var(--font-mono); }
-.self-hosted-hint { font-size: 11px; color: var(--fg-4); margin: 0; line-height: 1.5; }
+.self-hosted-hint { font-size: var(--fs-sm); color: var(--fg-3); margin: 0; line-height: 1.5; }
+/* The token link sits under its field at its own width, a 24px target like the other lone links. */
+.self-hosted-form > .settings-link { align-self: flex-start; min-height: 24px; display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); }
 
 /* Pull request / issue views */
 .hx-view { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
-.hx-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg-2); }
-.hx-meta code { font-family: var(--font-mono); font-size: 11.5px; background: var(--bg-2); padding: 1px 5px; border-radius: 4px; }
+.hx-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: var(--fs-md); color: var(--fg-2); }
+.hx-meta code { font-family: var(--font-mono); font-size: var(--fs-sm); background: var(--bg-2); padding: 1px 5px; border-radius: var(--radius-sm); }
 .hx-spacer { flex: 1; }
-.hx-dim { color: var(--fg-4); font-size: 12px; }
-.hx-empty { color: var(--fg-4); font-size: 12px; font-style: italic; margin: 4px 0; }
-.hx-hint { color: var(--fg-4); font-size: 11.5px; margin: 4px 0; line-height: 1.45; }
-.hx-warn { color: var(--warn, var(--modified)); }
-.hx-state { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 10px; background: var(--bg-3); color: var(--fg-2); }
-.hx-state-open { background: oklch(0.32 0.06 150 / 0.6); color: var(--added); }
-.hx-state-merged { background: var(--hx-merged-bg); color: var(--hx-merged); }
-.hx-state-closed { background: oklch(0.32 0.08 25 / 0.5); color: var(--removed); }
-.hx-state-draft { background: var(--bg-3); color: var(--fg-3); }
-.hx-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); }
-.hx-tabs button { background: none; border: none; border-bottom: 2px solid transparent; padding: 6px 12px; color: var(--fg-3); font-size: 12.5px; cursor: pointer; }
-.hx-tabs button.active { color: var(--fg); border-bottom-color: var(--accent); }
-.hx-columns { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; max-height: 65vh; min-height: 0; }
-.hx-main, .hx-side { overflow-y: auto; min-height: 0; scrollbar-width: thin; }
-.hx-side { display: flex; flex-direction: column; gap: 10px; }
+.hx-dim { color: var(--fg-3); font-size: var(--fs-sm); }
+.hx-empty { color: var(--fg-3); font-size: var(--fs-sm); margin: 4px 0; }
+.hx-hint { color: var(--fg-3); font-size: var(--fs-sm); margin: 4px 0; line-height: 1.45; }
+.hx-warn { color: var(--warn); }
+.hx-state { font-size: var(--fs-xs); font-weight: 600; padding: 2px 8px; border-radius: var(--radius-full); background: var(--bg-3); color: var(--fg-2); }
+/* Tints derive from the theme tokens so both themes and every palette keep the pill readable. */
+/* Same map as the list dots (.pr-state-*): the tint carries the state, the text stays at --fg for contrast. */
+.hx-state-open { background: color-mix(in srgb, var(--added) 12%, transparent); color: var(--fg); }
+.hx-state-merged { background: color-mix(in srgb, var(--hx-merged) 14%, transparent); color: var(--fg); }
+.hx-state-closed { background: var(--bg-3); color: var(--fg-3); }
+.hx-state-draft { background: transparent; color: var(--fg-3); border: 1px solid var(--border-strong); padding: 1px 7px; }
+/* The tabs stay in view while the body scrolls; --bg is the modal frame's own background.
+   -16px cancels the modal body's top padding: at 0 the bar stuck 16px low and content scrolled through that band. */
+.hx-tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border); position: sticky; top: -16px; z-index: 1; background: var(--bg); box-shadow: 0 -1px 0 var(--bg); }
+/* A control reached with Shift+Tab scrolls in below the stuck bar, not under it. */
+.modal-body:has(.hx-tabs) { scroll-padding-top: 44px; }
+.hx-tabs button { background: none; border: none; border-bottom: 2px solid transparent; border-radius: var(--radius-sm) var(--radius-sm) 0 0; padding: 6px 12px; color: var(--fg-3); font-size: var(--fs-md); cursor: pointer; }
+.hx-tabs button:hover:not(.active) { color: var(--fg-2); }
+.hx-tabs button.active { color: var(--fg); border-bottom-color: var(--fg); }
+/* One scroll: the modal body scrolls both columns; a nested scroller in the side column hid Merge at 1024x640. */
+.hx-columns { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; min-height: 0; }
+.hx-main { min-height: 0; }
+.hx-side { display: flex; flex-direction: column; gap: 10px; align-self: start; min-height: 0; }
 .hx-md { padding: 4px 0 8px; max-width: none; }
-.hx-h { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--fg-4); margin: 12px 0 6px; }
-.hx-box { background: var(--bg-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+/* Headings stay under the modal title in the hierarchy, and the first and last blocks add no margin to the comment rhythm.
+   Two classes outrank `.md-preview h1` whatever order the sheets load in. */
+.md-preview.hx-md :is(h1, h2, h3, h4) { font-size: var(--fs-md); font-weight: 600; border: 0; padding: 0; margin: 14px 0 4px; }
+.md-preview.hx-md > :first-child { margin-top: 0; }
+.md-preview.hx-md > :last-child { margin-bottom: 0; }
+.hx-h { font-size: var(--fs-xs); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--fg-3); margin: 12px 0 6px; }
+.hx-box { background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
 .hx-box .hx-h { margin-top: 0; }
+.hx-box > .btn-primary, .hx-box > .btn-secondary { align-self: flex-start; }
+.hx-callout { list-style: none; margin: 0; padding: 8px 10px; display: flex; flex-direction: column; gap: 4px; border-radius: var(--radius-md); background: var(--warn-soft, var(--fix-soft)); color: var(--fg-2); font-size: var(--fs-xs); line-height: 1.45; }
+/* Each warning is its own line: run together, two or three sentences read as one. */
+.hx-callout { gap: 0; }
+.hx-callout > * + * { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
+.hx-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px; color: var(--fg-3); font-size: var(--fs-sm); }
+.hx-loading .spinner { display: inline-block; flex: none; }
+.hx-pr-loading { min-height: min(50vh, 420px); }
+/* PR view footer: one line. The reason takes the free space and truncates; the menu and the visible actions keep their width. */
+.modal-footer:has(> .hx-footer-more) { flex-wrap: nowrap; }
+.hx-footer-reason { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.modal-footer > .hx-footer-more { flex: none; width: 28px; height: 28px; min-height: 28px; display: inline-flex; align-items: center; justify-content: center; }
 .hx-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.hx-kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--fg-2); }
-.hx-check { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-2); }
-.hx-link { background: none; border: none; color: var(--accent-2); cursor: pointer; font-size: 11.5px; padding: 0; }
+.hx-kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--fs-sm); color: var(--fg-2); }
+.hx-check { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--fg-2); }
+.hx-check-name { display: inline-flex; align-items: center; gap: 6px; }
+.hx-link { background: none; border: none; color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--fg-4); cursor: pointer; font-size: var(--fs-sm); padding: 0; }
+.hx-link:hover { color: var(--fg); }
 .hx-chips { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.hx-chip { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--bg-3); color: var(--fg-2); }
+.hx-chip { font-size: var(--fs-xs); padding: 1px 7px; border-radius: var(--radius-full); background: var(--bg-3); color: var(--fg-2); }
 .hx-chip.ok { color: var(--added); }
 .hx-chip.label { border: 1px solid var(--border-strong); background: transparent; }
-.hx-review { font-size: 11px; color: var(--fg-3); }
+.hx-review { font-size: var(--fs-xs); color: var(--fg-3); }
 .hx-review-approved { color: var(--added); }
 .hx-review-changes_requested { color: var(--removed); }
 .hx-status { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--fg-4); flex: none; }
 .hx-status-ok { background: var(--added); }
 .hx-status-fail { background: var(--removed); border-radius: 1px; transform: rotate(45deg) scale(0.9); }
-.hx-status-pending { background: transparent; border: 2px solid var(--modified, #d9a400); box-sizing: border-box; }
-.hx-comment { border: 1px solid var(--border); border-radius: 8px; margin: 6px 0; background: var(--bg-1, var(--bg)); }
-.hx-comment-head { display: flex; gap: 6px; align-items: center; padding: 5px 10px; border-bottom: 1px solid var(--border); background: var(--bg-2); border-radius: 8px 8px 0 0; font-size: 12px; }
+.hx-status-pending { background: transparent; border: 2px solid var(--warn); box-sizing: border-box; }
+/* One surface per thread: comments are flat (avatar, name, body), only a review thread gets a panel. */
+/* 4px from the author line to the body, 12px and a hairline between comments. */
+.hx-comment { margin: 0; padding: 12px 0; }
+.hx-comment + .hx-comment { border-top: 1px solid var(--border); }
+.hx-comment-head { display: flex; gap: 8px; align-items: center; padding: 0 0 2px; font-size: var(--fs-sm); }
 .hx-comment-author { font-weight: 600; color: var(--fg); }
-.hx-comment .hx-md { padding: 6px 10px; font-size: 13px; }
-.hx-thread { border-left: 2px solid var(--border-strong); padding-left: 10px; margin: 10px 0; }
-.hx-thread.resolved { opacity: 0.75; }
-.hx-thread-head { display: flex; gap: 8px; align-items: center; font-size: 12px; }
-.hx-thread-head code { font-family: var(--font-mono); font-size: 11.5px; color: var(--fg-3); }
+.hx-comment .hx-md { padding: 0 0 0 26px; font-size: var(--fs-md); }
+.hx-thread { padding: 10px 12px; margin: 10px 0; background: var(--bg-2); border-radius: var(--radius-lg); }
+/* Resolved threads stay at full contrast: the "Resolved" chip carries the state, the body steps down one text level. */
+.hx-thread.resolved .hx-md { color: var(--fg-3); }
+.hx-thread-head { display: flex; gap: 8px; align-items: center; font-size: var(--fs-sm); }
+.hx-thread-head code { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-3); }
 .hx-reply { display: flex; flex-direction: column; gap: 6px; align-items: flex-end; margin: 8px 0; }
-.hx-reply textarea { width: 100%; resize: vertical; font-size: 12.5px; }
+.hx-reply textarea { width: 100%; resize: vertical; font-size: var(--fs-md); }
 .hx-reply.compact { margin: 4px 0; }
+/* The review comment starts at one line and opens up once it is in use; (0,2,1) outranks forms.css's 64px. */
+.hx-side textarea.form-input.hx-review-input { min-height: 32px; resize: vertical; }
+.hx-side textarea.form-input.hx-review-input:is(:focus, :not(:placeholder-shown)) { min-height: 72px; }
+/* The idle reply is one line: forms.css gives every textarea 64px (0,1,1), this one outranks it. */
+.hx-reply.compact:not(.expanded) textarea.form-input { min-height: 32px; height: var(--btn-h); padding-block: 6px; resize: none; overflow: hidden; }
 .btn-secondary.danger { color: var(--removed); }
-.hx-review-actions { flex-wrap: nowrap; }
-.hx-review-actions button { padding: 4px 8px; font-size: 11.5px; white-space: nowrap; }
+/* On the bg-3 hover fill --removed misses 4.5:1 in the light theme; --danger reaches it. */
+.btn-secondary.danger:hover { color: var(--danger); }
+.hx-review-actions { flex-wrap: wrap; row-gap: 6px; justify-content: flex-end; }
+/* One button height in the side column: review, Ready for review, Merge and Close share the 28px tier. */
+.hx-side :is(.btn-primary, .btn-secondary) { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 28px; min-height: 28px; padding: 0 10px; font-size: var(--fs-sm); white-space: nowrap; }
+/* Three review buttons share the 278px box: 8px padding and 4px gaps fit them on one row at the default font, and a
+   larger font wraps the last one instead of overflowing the box. (0,2,1) outranks the side-column tier just above. */
+.hx-side .hx-review-actions { gap: 6px 4px; }
+/* Growing buttons fill the box edge to edge, so the row shares the textarea's left edge as well as its right one. */
+.hx-side .hx-review-actions > button { padding-inline: 8px; flex: 1 1 auto; }
 
 /* Pull request creation */
-.hx-template { width: auto; max-width: 220px; margin-left: auto; font-size: 12px; padding: 3px 6px; }
+.hx-template { width: auto; max-width: 220px; margin-left: auto; font-size: var(--fs-sm); padding: 3px 6px; }
 .pr-create-desc-label .hx-template + .pr-generate-btn { margin-left: 6px; }
-.hx-pick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+/* Head and base fill equal columns around the arrow, so the form's right edges line up. */
+.pr-create .pr-create-branches { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: end; gap: 8px; }
+.pr-create .pr-create-branches .form-input, .hx-pick .form-input { width: 100%; box-sizing: border-box; }
+.pr-create .pr-create-arrow { display: inline-flex; align-items: center; height: var(--btn-h); padding: 0; color: var(--fg-4); }
+.hx-pick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 12px; }
 .hx-pick { display: flex; flex-direction: column; min-width: 0; }
 .hx-pick-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-.hx-pick-add { width: auto; min-width: 90px; font-size: 12px; padding: 2px 6px; }
-.hx-chip-x { background: none; border: none; color: var(--fg-4); cursor: pointer; padding: 0 0 0 4px; font-size: 12px; }
+.hx-pick-add { width: 100%; box-sizing: border-box; font-size: var(--fs-sm); }
+.hx-chip-x { display: inline-flex; align-items: center; vertical-align: -1px; background: none; border: none; color: var(--fg-4); cursor: pointer; padding: 0 0 0 4px; font-size: var(--fs-sm); }
+/* Create forms keep the dialogs' 4/12 field rhythm (forms.css), and the draft box stands clear of the textarea. */
+:is(.pr-create, .hx-new-issue) .hx-check { margin-top: 8px; }
+/* The pull request form: 6px from a label to its field, 16px between field groups (the 6px gap + 10px). Most of its
+   labels sit inside wrappers the forms.css rhythm rule never reaches, so the form read as one block. */
+.pr-create.modal-form > .form-label:not(:first-child),
+.pr-create > :is(.pr-create-branches, .pr-create-desc-label, .hx-pick-grid, .hx-check) { margin-top: 10px; }
+.pr-create :is(.pr-create-branches, .hx-pick) label.form-label { margin-bottom: 6px; }
+.pr-create .pr-create-desc-label label.form-label { margin-bottom: 0; }
 .hx-chip-x:hover { color: var(--fg); }
 
 /* Branch pull request pills (sidebar, graph) */
-.hx-pr-pill { display: inline-flex; align-items: center; gap: 3px; font-family: var(--font-mono); font-size: 10.5px; line-height: 1; padding: 2px 5px; border-radius: 8px; border: 1px solid var(--border-strong); color: var(--fg-3); cursor: pointer; flex: none; white-space: nowrap; }
+.hx-pr-pill { display: inline-flex; align-items: center; gap: 3px; font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 1; padding: 2px 5px; border-radius: var(--radius-full); border: 1px solid var(--border-strong); color: var(--fg-3); cursor: pointer; flex: none; white-space: nowrap; }
 .hx-pr-pill:hover { color: var(--fg); border-color: var(--fg-4); }
 .hx-pr-pill .hx-status { width: 6px; height: 6px; }
 .hx-pr-pill-open { color: var(--added); }
@@ -83,119 +140,212 @@
 
 /* Pull request panel filters */
 .hx-filters { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); }
-.hx-filters input { flex: 1 1 180px; min-width: 0; font-size: 12px; }
-.hx-filters select { flex: 0 0 auto; width: auto; font-size: 12px; }
-.hx-segment { display: inline-flex; border: 1px solid var(--border-strong); border-radius: 6px; overflow: hidden; }
-.hx-segment button { background: none; border: none; border-right: 1px solid var(--border); padding: 3px 8px; font-size: 11.5px; color: var(--fg-3); cursor: pointer; }
-.hx-segment button:last-child { border-right: none; }
-.hx-segment button.active { background: var(--bg-3); color: var(--fg); }
+.hx-filters input { flex: 1 1 180px; min-width: 0; font-size: var(--fs-sm); }
+.hx-filters select { flex: 0 0 auto; width: auto; font-size: var(--fs-sm); }
+.hx-segment { display: inline-flex; gap: 2px; padding: 2px; border: 0; border-radius: var(--radius-md); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border); }
+.hx-segment button { height: 24px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg-3); font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.hx-segment button:hover:not(:disabled):not(.active) { color: var(--fg-2); }
+.hx-segment button.active, .hx-segment button[aria-pressed="true"] { background: var(--seg-active-bg, var(--bg-3)); color: var(--fg); box-shadow: var(--elev-1); }
 .hx-segment button:disabled { opacity: 0.5; cursor: default; }
 
 /* Issues */
-.hx-issues { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 14px; height: 68vh; min-height: 0; }
-.hx-issue-list, .hx-issue-detail { overflow-y: auto; min-height: 0; scrollbar-width: thin; }
+/* One scroller per column: the modal body stops scrolling and the frame takes a fixed height for the two columns to fill,
+   so the search field and the form buttons stay in view at 1024x640. */
+.modal-frame:has(.hx-issues) { height: min(82vh, calc(100vh - 32px)); }
+.modal-body:has(> .hx-issues) { overflow: hidden; display: flex; flex-direction: column; padding-bottom: 16px; -webkit-mask-image: none; mask-image: none; }
+.hx-issues { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 14px; flex: 1 1 auto; min-height: 0; }
+/* A list that failed to load: the notice takes the one column, without an empty list column beside it. */
+.hx-issues.hx-issues-single { grid-template-columns: minmax(0, 1fr); }
+.hx-issues-single > .hx-issue-list { display: none; }
+.hx-issue-list, .hx-issue-detail { overflow-y: auto; min-height: 0; }
+/* The scrollbar keeps clear of the text, and the last line of the detail clears the panel's edge. */
+.hx-issue-detail { padding: 0 12px 16px 0; }
 .hx-issue-list { border-right: 1px solid var(--border); padding-right: 8px; }
 .hx-filters-stacked { flex-direction: column; padding: 0 0 8px; }
 .hx-filters-stacked .hx-row select { flex: 1; }
-.hx-issue-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 6px; width: 100%; text-align: left; background: none; border: none; border-radius: 6px; padding: 6px 8px; cursor: pointer; color: var(--fg-2); font-size: 12.5px; }
 .hx-issue-row:hover { background: var(--bg-2); }
-.hx-issue-row.active { background: var(--bg-3); color: var(--fg); }
+.hx-issue-row.active { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); }
+.hx-issue-row.active:hover { background: var(--selection-bg-hover, color-mix(in srgb, var(--focus-ring) 22%, var(--bg))); }
+/* --fg-2, not --fg-3: on the selection tint --fg-3 falls under 4.5:1 in Catppuccin Latte. */
+.hx-issue-row.active .hx-dim, .pl-job-row.active .hx-dim { color: var(--fg-2); }
 .hx-issue-title { flex: 1 1 60%; min-width: 0; font-weight: 500; }
 .hx-issue-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--added); flex: none; align-self: center; }
+/* The dot has its own column, so the meta line starts under the title; meta and labels share a line where they fit. */
+.hx-issue-row { display: grid; grid-template-columns: 8px minmax(0, 1fr); column-gap: 8px; row-gap: 2px; align-items: baseline; width: 100%; text-align: left; background: none; border: none; border-radius: var(--radius-md); padding: 6px 8px; cursor: pointer; color: var(--fg-2); font-size: var(--fs-md); }
+.hx-issue-row > .hx-issue-dot { grid-row: 1; align-self: center; }
+.hx-issue-row > :is(.hx-issue-title, .hx-issue-meta) { grid-column: 2; }
+/* Labels wrap to another line instead of being sliced mid-word: a row grows a third line only in the narrow list. */
+.hx-issue-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-width: 0; }
+/* The meta text ellipsizes only past the full column. */
+.hx-issue-meta > .hx-dim { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hx-issue-meta .hx-chips { flex: 0 1 auto; flex-wrap: wrap; row-gap: 4px; min-width: 0; overflow: visible; }
 .hx-issue-dot.closed { background: transparent; border: 2px solid var(--hx-merged); box-sizing: border-box; }
-.hx-select-label { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; font-size: 11.5px; color: var(--fg-3); }
+.hx-select-label { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; font-size: var(--fs-sm); color: var(--fg-3); }
 .hx-select-label select { flex: 1; min-width: 0; }
-.hx-new-issue-btn { align-self: flex-start; margin: 0 0 8px; }
+.hx-issue-search { flex-wrap: nowrap; }
+/* The state select sits beside the search at its content width; the search takes the rest. */
+.hx-filters-stacked .hx-issue-search > select.hx-issue-state { flex: 0 0 auto; width: 92px; }
+.hx-filters-stacked > .hx-segment { align-self: flex-start; }
+/* Icon only: with a label it pushed the row past the 340px column. */
+.hx-issue-search .hx-new-issue-btn { flex: none; width: 28px; height: 28px; min-height: 28px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+/* forms.css (later, 0,3,1) sizes every text input; this one must shrink inside the filter row. */
+.hx-filters-stacked .hx-issue-search > input.form-input:not([type="checkbox"]) { flex: 1 1 0; width: auto; min-width: 0; }
+.hx-filters-stacked .hx-row .hx-labels-filter { flex: 1 1 0; }
+.hx-issue-detail > .hx-notice:only-child { min-height: 100%; justify-content: center; margin: 0; box-sizing: border-box; }
 .hx-more { margin: 8px; }
 .hx-meta-group { display: inline-flex; align-items: center; gap: 6px; }
-.hx-issue-heading { margin: 0; font-size: 16px; color: var(--fg); }
-.hx-branch-form .form-input { font-size: 12px; }
+.hx-issue-heading { margin: 0; font-size: var(--fs-lg); font-weight: 600; color: var(--fg); }
+/* Form headings step down from the panel or modal title above them; the issue title keeps --fs-lg as the content title. */
+:is(.pr-create, .hx-new-issue) > .hx-issue-heading, .agents-form-heading { font-size: var(--fs-md); }
+.hx-branch-form .form-input { font-size: var(--fs-sm); }
 .hx-new-issue textarea { resize: vertical; }
+.hx-new-issue > .hx-pick { margin-top: 12px; }
+/* Create issue stays reachable when the form is taller than the column at 1024x640. The hairline is the modal
+   footer's edge: without it, content scrolled under the bar read as sliced. */
+.hx-new-issue > .pr-create-actions { position: sticky; bottom: 0; padding: 8px 0; background: var(--bg); border-top: 1px solid var(--border); }
+/* Same for the pull request form, whose actions fell below the fold at 1024x640 (.pr-body is the scroller).
+   .pr-create has 16px side padding: the band spans the panel, as the modal footers do. */
+.pr-create > .pr-create-actions { position: sticky; bottom: 0; padding: 8px 16px; margin: 0 -16px; background: var(--bg); border-top: 1px solid var(--border); }
 
 /* Launchpad */
 .hx-launchpad { display: flex; flex-direction: column; gap: 8px; min-height: 320px; max-height: 68vh; }
 .hx-launchpad > .hx-filters { padding: 0 0 8px; align-items: center; }
-.hx-launch-list { overflow-y: auto; min-height: 0; scrollbar-width: thin; }
+.hx-launch-list { overflow-y: auto; min-height: 0; }
 .hx-launch-row { display: flex; align-items: flex-start; gap: 8px; border-bottom: 1px solid var(--border); padding: 4px 0; }
-.hx-launch-row.pinned { background: color-mix(in oklch, var(--accent) 7%, transparent); }
-.hx-launch-row.snoozed { opacity: 0.6; }
-.hx-launch-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; text-align: left; background: none; border: none; padding: 6px 8px; border-radius: 6px; cursor: pointer; color: var(--fg-2); font-size: 12.5px; }
+/* Snoozed rows keep working buttons, so they step down a text level instead of fading (opacity broke contrast). */
+.hx-launch-row.snoozed .hx-launch-title { color: var(--fg-3); }
+.hx-launch-pin { color: var(--fg-3); display: inline-flex; }
+/* The lead has its own column, so the meta line and the chips start under the title, as in the PR panel. */
+.hx-launch-main { flex: 1; min-width: 0; display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; align-items: start; text-align: left; background: none; border: none; padding: 6px 8px; border-radius: var(--radius-md); cursor: pointer; color: var(--fg-2); font-size: var(--fs-md); }
+.hx-launch-body { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
 .hx-launch-main:hover { background: var(--bg-2); }
+.hx-launch-main.hx-launch-main-bare { grid-template-columns: minmax(0, 1fr); }
 .hx-launch-title { flex: 1 1 100%; display: flex; align-items: center; gap: 8px; color: var(--fg); font-weight: 500; }
+/* A fixed leading slot (status dot, issue dot or branch icon), so every title starts at the same x. */
+.hx-launch-lead { flex: 0 0 14px; display: inline-flex; align-items: center; justify-content: center; color: var(--fg-3); }
+/* One title line tall, so the glyph centres on the title and not on the whole row. */
+.hx-launch-main > .hx-launch-lead { height: 1lh; }
+.hx-launch-checks { display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.hx-launch-checks .hx-status { margin-left: 0; }
+/* Segment counts as muted figures, like the sidebar's; --fg-3, as --fg-4 falls under 4.5:1 on the segment. */
+.hx-seg-count { margin-left: 4px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.hx-segment button.active .hx-seg-count { color: var(--fg-2); }
+.hx-launch-lead .pr-state-dot { margin-top: 0; }
+.hx-launch-meta .hx-status { vertical-align: middle; margin-left: 2px; }
+/* One size in the meta line; the PR view's Reviewers box keeps --fs-xs. */
+.hx-launch-meta .hx-review { font-size: inherit; }
 .hx-launch-actions { display: flex; gap: 6px; padding-top: 6px; flex: none; align-items: flex-start; }
+/* The row's actions appear on the row in use (opacity keeps them in the tab order); a pinned row keeps its Unpin in view. */
+.hx-launch-row .hx-launch-actions { opacity: 0; }
+.hx-launch-row:is(:hover, :focus-within, .pinned) .hx-launch-actions { opacity: 1; }
 
 /* Empty / not-connected / error states */
 .hx-notice { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 28px 20px; margin: 8px 0; }
-.hx-notice-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
-.hx-notice.error .hx-notice-title { color: var(--removed); }
-.hx-notice-text { margin: 0; max-width: 42ch; font-size: 12px; line-height: 1.5; color: var(--fg-3); }
-.hx-notice-detail { margin: 0; max-width: 52ch; font-family: var(--font-mono); font-size: 11px; color: var(--fg-4); overflow-wrap: anywhere; }
+.hx-notice-title { margin: 0; font-size: var(--fs-md); font-weight: 600; color: var(--fg); }
+.hx-notice-icon { color: var(--fg-4); margin-bottom: 2px; display: inline-flex; }
+.hx-notice.error .hx-notice-icon { color: var(--danger); }
+/* A rate limit is a wait, not a failure: amber, not the error red. */
+.hx-notice.warn .hx-notice-icon { color: var(--warn); }
+.hx-notice-text { margin: 0; max-width: 42ch; font-size: var(--fs-sm); line-height: 1.5; color: var(--fg-3); text-wrap: pretty; }
+/* The raw message is kept for support but reads as a footnote: boxed, it weighed as much as the title it restates.
+   Wider than the hint, and balanced, so a centred two-line detail does not leave a two-word widow. */
+.hx-notice-detail { margin: 0; max-width: 60ch; text-align: center; text-wrap: balance; background: none; padding: 0; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-3); overflow-wrap: anywhere; }
 .hx-notice-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
 
 /* Pull request panel header: the slug truncates instead of wrapping and the actions keep their size. */
 .pr-header-title { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.pr-header-repo { font-family: var(--font-mono); font-size: 11px; font-weight: 400; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pr-header-btn { flex-shrink: 0; white-space: nowrap; padding: 4px 10px; font-size: 11.5px; }
-.pr-header { gap: 6px; }
-.pr-empty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 32px 24px; }
-.pr-empty-icon { color: var(--fg-4); }
-.pr-empty-title { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--fg); }
-.pr-empty-text { margin: 0; max-width: 44ch; font-size: 12px; line-height: 1.5; color: var(--fg-3); }
-.pr-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
-.pr-loading { display: flex; align-items: center; justify-content: center; gap: 8px; padding: 24px; color: var(--fg-3); font-size: 12px; }
-.pr-title[title] { cursor: inherit; }
+.pr-header-repo { font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 400; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* One 28px tier for every header control; the title block stays centred whether or not the slug line shows. */
+.pr-header .pr-header-btn, .pr-header-btn { flex-shrink: 0; white-space: nowrap; height: 28px; min-height: 24px; padding: 0 10px; font-size: var(--fs-sm); display: inline-flex; align-items: center; gap: 4px; }
+.pr-header-new { display: inline-flex; align-items: center; gap: 6px; }
+.pr-header { gap: 6px; align-items: center; }
+.pr-header-nav { flex-shrink: 0; white-space: nowrap; height: 28px; padding: 0 8px; border: 0; border-radius: var(--radius-md); background: none; color: var(--fg-3); font-size: var(--fs-sm); cursor: pointer; }
+.pr-header-nav:hover:not(:disabled) { color: var(--fg); background: var(--bg-3); }
+.pr-header-nav:disabled { opacity: 0.5; cursor: default; }
+/* A pressed filter toggle (Launchpad) keeps the segment's selected fill. */
+.pr-header-nav[aria-pressed="true"] { color: var(--fg); background: var(--bg-3); }
+.pr-saved-filters { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.pr-filters { flex-direction: column; }
+.pr-filter-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pr-filter-row > input { flex: 1 1 0; min-width: 0; }
+/* (0,2,1) beats .hx-filters select; the cap keeps a 60-character name from widening the row. */
+.pr-filters select.pr-saved-select { flex: 0 1 130px; max-width: 130px; min-width: 0; }
+.hx-launchpad .hx-launch-group { flex: 0 0 auto; }
+.pr-row-into { display: inline-flex; color: var(--fg-4); }
+/* The row's main button carries the row layout; the hover fill stays on the .pr-row wrapper, the web link is its sibling. */
+.pr-row-main { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 10px; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pr-row-main > .pr-row-body { display: block; }
+.pr-row-main:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+.pr-title[data-tip] { cursor: inherit; }
+/* The loading line sits in the middle of the empty list, as in Launchpad, not under the filters. */
+.hx-loading.pr-list-loading { min-height: 100%; box-sizing: border-box; }
 
-/* Markdown task list checkboxes stay visible on both themes. */
-.md-preview input[type="checkbox"] { appearance: auto; width: 14px; height: 14px; margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent); opacity: 1; }
+/* Markdown task lists use the app's own checkbox (ink when checked). The boxes are disabled, read-only content, but they
+   carry the done / not-done state, so they skip the disabled fade and keep a readable border. */
+.md-preview input[type="checkbox"] { width: 14px; height: 14px; margin: 0 6px 0 0; vertical-align: -2px; border-color: var(--fg-3); }
+.md-preview input[type="checkbox"]:disabled { opacity: 1; cursor: default; }
 .md-preview li:has(> input[type="checkbox"]) { list-style: none; margin-left: -18px; }
 
-/* Status dot legend */
-.hx-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--fg-3); }
-.hx-legend span { display: inline-flex; align-items: center; gap: 5px; }
-.hx-launch-btn { background: none; border: 1px solid var(--border-strong); border-radius: 6px; color: var(--fg-3); font-size: 11.5px; padding: 3px 8px; cursor: pointer; white-space: nowrap; }
-.hx-launch-btn:hover:not(:disabled) { color: var(--fg); background: var(--bg-2); }
+/* Quiet at rest, framed on hover or focus: a bordered button on every row made a grid of boxes. */
+.hx-launch-btn { background: transparent; border: 1px solid transparent; border-radius: var(--radius-md); color: var(--fg-3); font-size: var(--fs-sm); padding: 3px 8px; min-height: 24px; min-width: 24px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; }
+.hx-launch-btn:is(:hover, :focus-visible):not(:disabled) { color: var(--fg); background: var(--bg-2); border-color: var(--control-border, var(--border-strong)); }
 .hx-launch-btn[aria-pressed="true"] { color: var(--fg); background: var(--bg-3); }
 
-.hx-snooze { max-width: 96px; }
+select.form-input.hx-snooze { height: 24px; max-width: 112px; font-size: var(--fs-xs); padding: 0 24px 0 8px; background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%; }
 .hx-launch-btn:disabled { opacity: 0.5; cursor: default; }
 
 /* Review suggestions */
-.hx-suggestion { border: 1px solid var(--border-strong); border-radius: 6px; margin: 6px 0; overflow: hidden; }
-.hx-suggestion-head { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; font-size: 11.5px; font-weight: 600; background: var(--bg-3); color: var(--fg-2); }
-.hx-suggestion-diff { margin: 0; padding: 0; font-family: var(--font-mono); font-size: 12px; overflow-x: auto; }
+.hx-suggestion { border: 1px solid var(--border-strong); border-radius: var(--radius-md); margin: 6px 0; overflow: hidden; }
+.hx-suggestion-head { display: flex; gap: 8px; align-items: baseline; padding: 4px 10px; font-size: var(--fs-sm); font-weight: 600; background: var(--bg-3); color: var(--fg-2); }
+.hx-suggestion-head .hx-dim { color: var(--fg-3); }
+.hx-suggestion-diff { margin: 0; padding: 0; font-family: var(--font-mono); font-size: var(--fs-sm); overflow-x: auto; }
 .hx-sg-rem, .hx-sg-add { padding: 0 10px; white-space: pre; }
-.hx-sg-rem { background: color-mix(in oklch, var(--removed) 16%, transparent); color: var(--removed); }
-.hx-sg-add { background: color-mix(in oklch, var(--added) 16%, transparent); color: var(--added); }
+/* Body text stays at --fg on both sides, as in the main diff: the tint and the sign carry the meaning (--removed on its tint fell under 4.5:1). */
+.hx-sg-rem { background: color-mix(in srgb, var(--removed) 10%, var(--bg-2)); color: var(--fg); }
+.hx-sg-add { background: color-mix(in oklch, var(--added) 16%, transparent); color: var(--fg); }
 .hx-suggestion-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--border); }
 
 /* Stacked pull requests */
-.hx-stack-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.hx-stack-list li { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+/* 24px rows: a 15px title on a 19px pitch was under the 24px target size. */
+.hx-stack-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.hx-stack-list li { display: flex; align-items: center; gap: 6px; min-height: 24px; font-size: var(--fs-sm); }
 .hx-stack-list li.current .hx-stack-title { font-weight: 600; color: var(--fg); }
-.hx-stack-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+/* The row centres its items: the dot's own top offset (made for a text baseline) pushed it below the title. */
+.hx-stack-list .pr-state-dot { margin-top: 0; }
+.hx-stack-title { flex: 1; min-width: 0; min-height: 24px; line-height: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+/* A list of permanently underlined titles reads as a block of links: the underline shows on hover only. */
+.hx-stack-list .hx-link { text-decoration: none; }
+.hx-stack-list .hx-link:hover { text-decoration: underline; }
 
 /* Pipelines */
-.pl-dot { width: 9px; height: 9px; border-radius: 50%; flex: none; align-self: center; display: inline-block; background: var(--fg-4); }
+.pl-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; align-self: center; display: inline-block; background: var(--fg-4); }
 .pl-dot.pl-success { background: var(--added); }
 .pl-dot.pl-failure { background: var(--removed); }
-.pl-dot.pl-running { background: var(--accent); animation: pl-pulse 1.4s ease-in-out infinite; }
+.pl-dot.pl-running { background: var(--warn); animation: pl-pulse 1.4s ease-in-out infinite; }
 .pl-dot.pl-queued, .pl-dot.pl-manual { background: transparent; border: 2px solid var(--fg-3); box-sizing: border-box; }
 .pl-dot.pl-cancelled, .pl-dot.pl-skipped { background: var(--fg-4); }
 @keyframes pl-pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .pl-dot.pl-running { animation: none; } }
-:root[data-reduce-motion] .pl-dot.pl-running { animation: none; }
+:root[data-motion="reduce"] .pl-dot.pl-running { animation: none; }
 .pl-state.pl-success { color: var(--added); }
 .pl-state.pl-failure { color: var(--removed); }
-.pl-state.pl-running { color: var(--accent); }
+.pl-state.pl-running { color: var(--warn); }
+/* Light theme: --warn and --removed miss 4.5:1 on the pill's bg-3; the label carries the state in ink. */
+:root[data-theme="light"] .hx-state.pl-state:is(.pl-running, .pl-failure) { color: var(--fg-2); }
+.pl-watch { display: inline-flex; align-items: center; gap: 6px; }
+.pl-watch[aria-pressed="true"] { background: var(--bg-3); color: var(--fg); }
 .pl-stage { display: flex; flex-direction: column; gap: 2px; }
-.pl-stage-name { font-size: 11px; font-weight: 600; color: var(--fg-3); margin-top: 4px; }
-.pl-job-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; border-radius: 6px; padding: 5px 8px; color: var(--fg-2); font-size: 12.5px; cursor: pointer; }
+.pl-stage-name { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-3); margin-top: 4px; }
+.pl-job-row { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: none; border: none; border-radius: var(--radius-md); padding: 5px 8px; color: var(--fg-2); font-size: var(--fs-md); cursor: pointer; }
 .pl-job-row:hover { background: var(--bg-2); }
-.pl-job-row.active { background: var(--bg-3); color: var(--fg); }
+.pl-job-row.active { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); }
 .pl-job-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pl-steps { margin: 2px 0 6px 26px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--fg-3); }
+.pl-steps { margin: 2px 0 6px 26px; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-sm); color: var(--fg-3); }
 .pl-steps li { display: flex; align-items: center; gap: 6px; }
 .pl-log-box { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
 .pl-log-head { align-items: center; }
 .pl-log-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pl-log { margin: 0; max-height: 46vh; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font-family: var(--font-mono); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--fg-2); }
+.pl-log { margin: 0; max-height: 46vh; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 8px 10px; font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.45; white-space: pre-wrap; word-break: break-word; color: var(--fg-2); }
+/* Every other status dot in the area is 8px; 5px centres it on the 13px title line. */
+.pr-state-dot { width: 8px; height: 8px; margin-top: 5px; }
+/* A row's icon buttons show on the row being used; transparent, not hidden, so they keep their tab stop. */
+.pr-row:not(:hover, :focus-within) > .pr-icon-btn { opacity: 0; }

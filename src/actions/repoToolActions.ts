@@ -11,6 +11,8 @@ import {
   abortFlow, continueFlow, gitflowStatus, requestGitflowFinish, requestGitflowInit, requestGitflowStart,
 } from '../repoTools/gitflow';
 import { bisectRun, cancelBisectRun } from '../repoTools/bisectRun';
+import { hasCommits } from '../stores/headStore';
+import { showToast } from '../components/Toast';
 
 function ready(): true | string {
   const r = getActiveRepo();
@@ -27,6 +29,16 @@ function flowReady(): true | string {
 
 const withRepo = (fn: (repoId: string) => unknown) => () => { const id = activeRepoId(); if (id) void fn(id); };
 
+/**
+ * False (after a toast) when the repository has no submodule: `git submodule update` succeeds on an empty set and
+ * would report "Submodules updated". No store knows the count, so it is asked at run time; a failed query lets the run go on.
+ */
+async function hasSubmodules(id: string): Promise<boolean> {
+  const subs = await invoke<unknown[]>('cmd_list_submodules', { repoId: id }).catch(() => null);
+  if (subs && subs.length === 0) { showToast('No submodules', 'info', 'This repository has no submodules.'); return false; }
+  return true;
+}
+
 const R = { needsRepo: true } as const;
 
 export const REPO_TOOL_ACTIONS: AppAction[] = [
@@ -39,23 +51,33 @@ export const REPO_TOOL_ACTIONS: AppAction[] = [
   { id: 'submodule.add', title: 'Add submodule…', category: 'Repository', keywords: ['submodule', 'gitmodules'], ...R, enabled: ready, run: requestAddSubmodule },
   { id: 'submodule.updateAll', title: 'Update all submodules', category: 'Repository', keywords: ['submodule', 'init', 'recursive'], ...R, enabled: ready,
     run: withRepo(async id => {
+      if (!(await hasSubmodules(id))) return;
       if (!(await confirmUpdateSubmodules(id, null))) return;
       await runRepoAction(id, () => invoke('cmd_update_submodules', { repoId: id, path: null, recursive: true, init: true }), 'Submodules updated', 'Submodule update failed');
     }) },
   { id: 'submodule.commitPointers', title: 'Commit submodule pointer changes', category: 'Repository', keywords: ['submodule', 'gitlink', 'pointer', 'stage', 'bump'], ...R, enabled: ready,
-    run: withRepo(id => commitSubmodulePointers(id)) },
+    run: withRepo(async id => { if (await hasSubmodules(id)) await commitSubmodulePointers(id); }) },
   { id: 'submodule.settings', title: 'Submodule settings…', category: 'Repository', keywords: ['submodule', 'auto update', 'fetch recursive'], ...R, enabled: ready, run: openSubmoduleSettings },
 
   // Sparse checkout
   { id: 'sparseCheckout', title: 'Sparse checkout…', category: 'Repository', keywords: ['sparse', 'cone', 'partial', 'monorepo'], ...R, enabled: ready, run: () => openModal('sparse-checkout') },
 
   // GitFlow
-  { id: 'gitflow.init', title: 'GitFlow: Initialize / settings…', category: 'Branch', keywords: ['gitflow', 'git flow', 'develop', 'prefix'], ...R, enabled: ready, run: requestGitflowInit },
+  // One dialog, named for what it does now: set GitFlow up, or change its branch names once set up.
+  { id: 'gitflow.init', title: 'GitFlow: Initialize…', category: 'Branch', keywords: ['gitflow', 'git flow', 'develop', 'prefix', 'setup'], ...R,
+    // GitFlow creates develop from the current commit: an unborn branch has none yet (the toolbar's rule).
+    hidden: () => !!gitflowStatus()?.initialized,
+    enabled: () => { const r = ready(); return r === true && hasCommits() === false ? 'Create the first commit first' : r; },
+    run: requestGitflowInit },
+  { id: 'gitflow.settings', title: 'GitFlow: Settings…', category: 'Branch', keywords: ['gitflow', 'git flow', 'develop', 'prefix'], ...R,
+    hidden: () => !gitflowStatus()?.initialized, enabled: ready, run: requestGitflowInit },
   ...(['feature', 'release', 'hotfix'] as const).map((kind): AppAction => ({
-    id: `gitflow.start.${kind}`, title: `GitFlow: Start ${kind}…`, category: 'Branch', keywords: ['gitflow', 'git flow', kind], ...R, enabled: flowReady,
+    id: `gitflow.start.${kind}`, title: `GitFlow: Start ${kind}…`, category: 'Branch', keywords: ['gitflow', 'git flow', kind], ...R,
+    hidden: () => !gitflowStatus()?.initialized, enabled: flowReady,
     run: () => requestGitflowStart(kind),
   })),
   { id: 'gitflow.finish', title: 'GitFlow: Finish current branch…', category: 'Branch', keywords: ['gitflow', 'git flow', 'merge', 'tag'], ...R,
+    hidden: () => !gitflowStatus()?.initialized,
     enabled: () => {
       const r = flowReady();
       if (r !== true) return r;
@@ -64,9 +86,9 @@ export const REPO_TOOL_ACTIONS: AppAction[] = [
     },
     run: () => { const cur = gitflowStatus()?.current; if (cur) requestGitflowFinish(cur.kind, cur.name); } },
   { id: 'gitflow.continue', title: 'GitFlow: Continue paused finish', category: 'Branch', keywords: ['gitflow', 'resume', 'conflicts'], ...R,
-    enabled: () => (ready() === true && gitflowStatus()?.pending ? true : 'No paused GitFlow finish'), run: withRepo(continueFlow) },
+    hidden: () => !gitflowStatus()?.pending, enabled: ready, run: withRepo(continueFlow) },
   { id: 'gitflow.abort', title: 'GitFlow: Abandon paused finish', category: 'Branch', keywords: ['gitflow', 'abort'], ...R,
-    enabled: () => (ready() === true && gitflowStatus()?.pending ? true : 'No paused GitFlow finish'), run: withRepo(abortFlow) },
+    hidden: () => !gitflowStatus()?.pending, enabled: ready, run: withRepo(abortFlow) },
 
   // Automated bisect
   { id: 'bisect.run', title: 'Bisect: Run a test command automatically…', category: 'Branch', keywords: ['bisect run', 'script', 'test'], ...R,

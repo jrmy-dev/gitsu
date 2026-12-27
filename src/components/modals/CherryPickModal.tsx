@@ -1,4 +1,4 @@
-import { createSignal, createResource, Show } from 'solid-js';
+import { createSignal, createResource, createUniqueId, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
@@ -12,6 +12,8 @@ import { cherryPickBlocker } from '../cherryPickPlan';
 import type { CommitDetailsInfo } from '../../types';
 
 export function CherryPickModal() {
+  // Pairs each visible label with its field, so the field is named by it (not by its placeholder).
+  const fid = createUniqueId();
   // Graph drag & drop may pass the commit SHA as modal props.
   const preset = () => {
     const p = activeModal()?.props;
@@ -69,15 +71,16 @@ export function CherryPickModal() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!!blocker() || loading()} onClick={pick}>
+          <button class="btn-primary" disabled={!!blocker() || loading()} aria-busy={loading() ? 'true' : undefined} onClick={pick}>
             {loading() ? 'Applying…' : 'Cherry-pick'}
           </button>
         </>
       }
     >
       <div class="modal-form">
-        <label class="form-label">Commit SHA</label>
+        <label class="form-label" for={`${fid}-sha`}>Commit SHA</label>
         <input
+          id={`${fid}-sha`}
           class="form-input mono"
           autofocus
           placeholder="e.g. abc1234"

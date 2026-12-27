@@ -8,6 +8,9 @@ import { normalizeBlame } from '../utils/blame';
 import { statusCode, statusClass } from '../utils/fileStatus';
 import { toSnapshot } from '../stores/workdirStore';
 import type { CommitDraft } from '../stores/repoStore';
+import { createSignal } from 'solid-js';
+import { render } from 'solid-js/web';
+import { bulkLabel, conflictPick, FileRow, NO_FILE_SHOWN } from '../components/Staging';
 
 const COMMIT_PATCH = [
   'diff --git a/api.js b/api.js',
@@ -250,5 +253,45 @@ describe('status helpers', () => {
     expect(snap.unstaged.map(e => [e.path, e.status])).toEqual([['b', 'Deleted'], ['d', 'Untracked']]);
     expect(snap.conflicted.map(e => e.path)).toEqual(['c']);
     expect(toSnapshot({ staged: [], unstaged: [], untracked: [] }).conflicted).toEqual([]);
+  });
+});
+
+describe('bulk actions under a filter', () => {
+  it('name the whole list without a filter and the shown files with one', () => {
+    expect(bulkLabel('Stage', null)).toBe('Stage all');
+    expect(bulkLabel('Unstage', null)).toBe('Unstage all');
+    expect(bulkLabel('Discard', null)).toBe('Discard all');
+    expect(bulkLabel('Stage', 3)).toBe('Stage 3 shown');
+    expect(bulkLabel('Unstage', 1)).toBe('Unstage 1 shown');
+    expect(bulkLabel('Discard', 2)).toBe('Discard 2 shown…');
+    expect(NO_FILE_SHOWN).toBe('No file shown by the filter');
+  });
+  it('drop the count when the filter shows no file', () => {
+    expect(bulkLabel('Stage', 0)).toBe('Stage shown');
+    expect(bulkLabel('Unstage', 0)).toBe('Unstage shown');
+    expect(bulkLabel('Discard', 0)).toBe('Discard shown…');
+  });
+});
+
+describe('conflicted row selection', () => {
+  it('ticks the checkbox when the selection changes after the row was rendered', () => {
+    const [sel, setSel] = createSignal<Set<string>>(new Set());
+    const toggle = () => setSel(s => (s.has('a.txt') ? new Set<string>() : new Set(['a.txt'])));
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => FileRow({
+      entry: { path: 'a.txt', status: 'Conflicted', side: 'conflicted' } as Parameters<typeof FileRow>[0]['entry'],
+      selected: false, disabled: false, onSelect: () => {}, onContextMenu: () => {}, onMenuKey: () => {},
+      pick: conflictPick(sel, 'a.txt', toggle),
+    }), host);
+    const box = host.querySelector<HTMLInputElement>('input.file-row-check')!;
+    expect(box.checked).toBe(false);
+    setSel(new Set(['a.txt'])); // "Select all" from the header
+    expect(box.checked).toBe(true);
+    box.click();
+    expect(sel().has('a.txt')).toBe(false);
+    expect(box.checked).toBe(false);
+    dispose();
+    host.remove();
   });
 });

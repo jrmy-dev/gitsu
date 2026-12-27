@@ -7,10 +7,8 @@ describe('diff notices', () => {
     expect(formatCount(12)).toBe('12');
   });
 
-  it('names the type of a binary file', () => {
-    expect(binaryNotice('assets/logo.PNG')).toBe('Binary file (PNG image): no text diff available.');
-    expect(binaryNotice('data.bin')).toBe('Binary file: no text diff available.');
-    expect(binaryNotice('Makefile')).toBe('Binary file: no text diff available.');
+  it('words the binary detail without repeating the "Binary file" title', () => {
+    expect(binaryNotice()).toBe('No text to show');
   });
 
   it('formats the large diff notice', () => {

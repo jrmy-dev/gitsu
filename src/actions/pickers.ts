@@ -17,6 +17,13 @@ import { loadWorkspaces, workspaces, type Workspace } from '../stores/repoLibrar
 import { lfsPatterns, untrackLfsPattern } from '../lfsActions';
 import { formatDate } from '../utils/dateFormat';
 
+/**
+ * `detailMono`: the detail is shown in the mono face it has elsewhere: all of it (paths, URLs, SHAs), or `'lead'`,
+ * its first segment before " · " (a commit's SHA ahead of its author and date).
+ * `reasonInTitle`: the disabled reason stays in the tooltip, because the row's tag already says it ("current").
+ */
+export type PickerRow = PickerItem & { detailMono?: boolean | 'lead'; reasonInTitle?: boolean };
+
 /** Commits listed by the "Go to commit" picker (the graph search covers older ones). */
 export const COMMIT_PICKER_LIMIT = 10_000;
 
@@ -25,14 +32,16 @@ export function displayPath(path: string): string {
   return /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\') ? path.replace(/\//g, '\\') : path;
 }
 
-export function commitItem(c: CommitInfo): PickerItem {
+export function commitItem(c: CommitInfo): PickerRow {
   const date = formatDate(c.date, 'short');
   return {
     id: c.sha,
     label: c.message_short || '(no message)',
     detail: [c.sha.slice(0, 7), c.author, date].filter(Boolean).join(' · '),
+    detailMono: 'lead',
     search: `${c.sha} ${c.author} ${c.author_email}`,
     hint: c.refs?.find(r => r.is_head) ? 'HEAD' : c.refs?.[0]?.name,
+    hintMono: true,
   };
 }
 
@@ -74,19 +83,23 @@ export type FileState = 'tracked' | 'index-only' | 'untracked';
 /** Why a file can't be picked, per state; a missing reason makes it pickable. */
 export type FileReasons = Partial<Record<FileState, string>>;
 
-export function fileItem(path: string, state: FileState, reasons: FileReasons = {}): PickerItem {
+export function fileItem(path: string, state: FileState, reasons: FileReasons = {}): PickerRow {
   const slash = path.lastIndexOf('/');
   return {
     id: path,
     label: slash < 0 ? path : path.slice(slash + 1),
+    // Paths keep the mono face they have in the staging list and the diff.
+    mono: true,
     detail: slash < 0 ? undefined : path.slice(0, slash),
+    detailMono: true,
     search: path,
-    hint: state === 'untracked' ? 'untracked' : state === 'index-only' ? 'new, staged' : undefined,
+    // A row that shows its reason ("Untracked: no history yet") says the state already: no chip on top.
+    hint: reasons[state] ? undefined : state === 'untracked' ? 'untracked' : state === 'index-only' ? 'new, staged' : undefined,
     disabledReason: reasons[state],
   };
 }
 
-export function fileListItems(list: FileList, reasons: FileReasons): PickerItem[] {
+export function fileListItems(list: FileList, reasons: FileReasons): PickerRow[] {
   const indexOnly = new Set(list.index_only ?? []);
   return [
     ...list.tracked.map(p => fileItem(p, indexOnly.has(p) ? 'index-only' : 'tracked', reasons)),
@@ -134,27 +147,57 @@ export async function openWorkspace(ws: Workspace): Promise<void> {
 
 const THEMES: { id: ThemeSetting; label: string }[] = THEME_CHOICES.map(t => (t.id === 'system' ? { ...t, label: 'System (follow the OS)' } : t));
 
+/** Background, text and accent of each theme (tokens.css and palettes.css), for the picker's chips. */
+const THEME_SWATCHES: Record<ThemeSetting, [string, string, string]> = {
+  // System: the light and the dark canvas side by side.
+  system: ['oklch(0.97 0.003 60)', 'oklch(0.16 0.006 60)', 'oklch(0.72 0.18 30)'],
+  light: ['oklch(0.97 0.003 60)', 'oklch(0.11 0.005 60)', 'oklch(0.56 0.18 30)'],
+  dark: ['oklch(0.16 0.006 60)', 'oklch(0.96 0.005 60)', 'oklch(0.72 0.18 30)'],
+  catppuccin_latte: ['#eff1f5', '#4c4f69', '#7d28e1'],
+  gruvbox_light: ['#fbf1c7', '#3c3836', '#a73600'],
+  nord: ['#2e3440', '#eceff4', '#88c0d0'],
+  dracula: ['#282a36', '#f8f8f2', '#c9a7fe'],
+  tokyo_night: ['#1a1b26', '#c0caf5', '#7aa2f7'],
+  gruvbox_dark: ['#282828', '#ebdbb2', '#fabd2f'],
+  catppuccin_mocha: ['#1e1e2e', '#cdd6f4', '#cba6f7'],
+};
+
+/** System first, then the light themes, then the dark ones, each under its heading. */
+const THEME_ORDER: { id: ThemeSetting; section?: string }[] = [
+  { id: 'system' },
+  ...(['light', 'catppuccin_latte', 'gruvbox_light'] as const).map(id => ({ id, section: 'Light' })),
+  ...(['dark', 'nord', 'dracula', 'tokyo_night', 'gruvbox_dark', 'catppuccin_mocha'] as const).map(id => ({ id, section: 'Dark' })),
+];
+
 export function registerPickers(): void {
   registerPicker({
     id: 'checkout',
-    title: 'Checkout branch',
+    title: 'Check out branch',
     placeholder: 'Branch name…',
     needsRepo: true,
-    emptyText: 'No matching branch',
+    noun: 'branch',
+    emptyText: 'No branch',
     async load() {
       const id = activeRepoId();
       if (!id) return [];
       const branches = await invoke<BranchInfo[]>('cmd_list_branches', { repoId: id });
       const usable = branches.filter(b => !b.name.endsWith('/HEAD'));
       const locals = new Set(usable.filter(b => b.is_local).map(b => b.name));
-      const item = (b: BranchInfo): PickerItem => {
+      const head = usable.find(b => b.is_local && b.is_head)?.name;
+      const item = (b: BranchInfo): PickerRow => {
         const short = b.name.slice(b.name.indexOf('/') + 1);
+        // A remote row whose local twin is checked out would only check out the current branch again.
+        const current = b.is_head || (!b.is_local && short === head);
         return {
           id: `${b.is_local ? 'l' : 'r'}:${b.name}`,
           label: b.name,
+          mono: true,
           detail: b.is_local ? (b.upstream ?? undefined) : locals.has(short) ? `checks out ${short}` : 'creates a tracking branch',
-          hint: b.is_head ? 'current' : b.is_local ? undefined : 'remote',
-          disabledReason: b.is_head ? 'Already checked out' : undefined,
+          detailMono: b.is_local && !!b.upstream,
+          // The "origin/" prefix and the detail already say a row is remote: no "remote" tag on top.
+          hint: b.is_head ? 'current' : undefined,
+          disabledReason: current ? 'Checked out' : undefined,
+          reasonInTitle: b.is_head,
         };
       };
       return [...usable.filter(b => b.is_local).map(item), ...usable.filter(b => !b.is_local).map(item)];
@@ -177,7 +220,8 @@ export function registerPickers(): void {
     id: 'open-repo',
     title: 'Open repository',
     placeholder: 'Open tab or recent repository…',
-    emptyText: 'No matching repository — use “Open repository…” to browse',
+    noun: 'repository',
+    emptyText: 'No open or recent repository: use “Open repository…” to browse',
     load() {
       const open = openRepos();
       const openKeys = new Set(open.map(r => pathKey(r.path)));
@@ -187,13 +231,15 @@ export function registerPickers(): void {
           id: r.path,
           label: tabLabel(r),
           detail: displayPath(r.path),
+          detailMono: true,
           hint: r.missing ? 'missing' : r.id === active ? 'current' : 'open',
           disabledReason: !r.missing && r.id === active ? 'Already the active tab' : undefined,
+          reasonInTitle: !r.missing && r.id === active,
           missing: !!r.missing,
         })),
         ...loadRecentRepos()
           .filter(r => !openKeys.has(pathKey(r.path)))
-          .map(r => ({ id: r.path, label: r.name, detail: displayPath(r.path), hint: 'recent', missing: false })),
+          .map(r => ({ id: r.path, label: r.name, detail: displayPath(r.path), detailMono: true, hint: 'recent', missing: false })),
       ];
       // A repository whose folder is gone must not be the default row: Enter on it only leads to an error.
       return [...items.filter(i => !i.missing), ...items.filter(i => i.missing)].map(({ missing: _missing, ...item }) => item);
@@ -210,7 +256,8 @@ export function registerPickers(): void {
     title: 'View file at HEAD',
     placeholder: 'File name or path…',
     needsRepo: true,
-    emptyText: 'No matching file',
+    noun: 'file',
+    emptyText: 'No file in this repository',
     load: () => fileItems({ untracked: 'Untracked: not in HEAD yet', 'index-only': 'Staged but not committed: not in HEAD yet' }),
     pick: withRepo((id, item) => openFileAtHead(id, item.id)),
   });
@@ -220,7 +267,8 @@ export function registerPickers(): void {
     title: 'File history',
     placeholder: 'File name or path…',
     needsRepo: true,
-    emptyText: 'No matching file',
+    noun: 'file',
+    emptyText: 'No file in this repository',
     async load() {
       const res = await fileItems({ untracked: 'Untracked: no history yet', 'index-only': 'New file: no history yet' });
       if (fileViewers.has('history')) return res;
@@ -235,7 +283,8 @@ export function registerPickers(): void {
     title: 'Blame',
     placeholder: 'File name or path…',
     needsRepo: true,
-    emptyText: 'No matching file',
+    noun: 'file',
+    emptyText: 'No file in this repository',
     load: () => fileItems({}),
     pick: withRepo((id, item) => fileViewers.get('blame')?.(id, item.id)),
   });
@@ -245,7 +294,8 @@ export function registerPickers(): void {
     title: 'Go to commit',
     placeholder: 'Commit message, SHA or author…',
     needsRepo: true,
-    emptyText: 'No matching commit — the graph search (Ctrl/⌘+F) covers the whole history',
+    noun: 'commit',
+    emptyText: 'No commit in this view',
     async load() {
       const id = activeRepoId();
       if (!id) return [];
@@ -270,7 +320,8 @@ export function registerPickers(): void {
     id: 'workspace',
     title: 'Open workspace',
     placeholder: 'Workspace…',
-    emptyText: 'No workspace — use “New workspace…” to create one',
+    noun: 'workspace',
+    emptyText: 'No workspace: use “New workspace…” to create one',
     async load() {
       try { await loadWorkspaces(); } catch (e) { toastError(e, 'Could not load workspaces'); }
       return workspaces().map(ws => ({
@@ -292,10 +343,11 @@ export function registerPickers(): void {
     title: 'Untrack with Git LFS',
     placeholder: 'Tracked pattern…',
     needsRepo: true,
+    noun: 'pattern',
     emptyText: 'No pattern is tracked with Git LFS',
     async load() {
       const patterns = await lfsPatterns();
-      return patterns.map(p => ({ id: p.pattern, label: p.pattern, detail: p.source }));
+      return patterns.map(p => ({ id: p.pattern, label: p.pattern, detail: p.source, mono: true }));
     },
     pick: item => untrackLfsPattern(item.id),
   });
@@ -304,10 +356,13 @@ export function registerPickers(): void {
     id: 'theme',
     title: 'Switch theme',
     placeholder: 'Theme…',
-    load: () => THEMES.map(t => ({
-      id: t.id,
-      label: t.label,
-      hint: appSettings().theme === t.id ? 'current' : undefined,
+    noun: 'theme',
+    load: () => THEME_ORDER.map(({ id, section }) => ({
+      id,
+      label: THEMES.find(t => t.id === id)?.label ?? id,
+      hint: appSettings().theme === id ? 'current' : undefined,
+      swatch: THEME_SWATCHES[id],
+      section,
     })),
     pick: item => { void updateAppSettings({ theme: item.id as ThemeSetting }); },
   });

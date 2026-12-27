@@ -2,7 +2,7 @@
 // tree (`git apply --3way`) or as commits (`git am --3way`). Conflicts open the resolver; a
 // paused `git am` is continued, skipped or aborted from the banner.
 import { groupPatchFiles } from '../../utils/patchFiles';
-import { createResource, createSignal, For, Show } from 'solid-js';
+import { createEffect, createResource, createSignal, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
 import { activeModal, closeModal, openModal } from '../../stores/appStore';
@@ -61,7 +61,19 @@ export function ApplyPatchModal() {
   }
 
   const name = path.split(/[\\/]/).pop() ?? path;
-  const stat = (n: number | null, sign: string) => (n === null ? '' : `${sign}${n}`);
+  // A side with no line says nothing: "+6", not "+6 −0".
+  const stat = (n: number | null, sign: string) => (n ? `${sign}${n}` : '');
+
+  // Apply is disabled until the patch is read, so the frame's first focus landed on Cancel: hand it to Apply once
+  // it can act, unless the user already moved into the form.
+  let applyBtn: HTMLButtonElement | undefined;
+  createEffect(() => {
+    if (!preview()?.ok) return;
+    queueMicrotask(() => {
+      const a = document.activeElement;
+      if (applyBtn && !applyBtn.disabled && !(a instanceof HTMLInputElement)) applyBtn.focus();
+    });
+  });
 
   return (
     <ModalFrame
@@ -73,7 +85,7 @@ export function ApplyPatchModal() {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={busy() || !preview()?.ok} onClick={apply}>{busy() ? 'Applying…' : 'Apply'}</button>
+          <button class="btn-primary" ref={applyBtn} disabled={busy() || !preview()?.ok} aria-busy={busy() ? 'true' : undefined} onClick={apply}>{busy() ? 'Applying…' : 'Apply'}</button>
         </>
       }
     >
@@ -84,15 +96,15 @@ export function ApplyPatchModal() {
           {(p) => (
             <>
               <Show when={p().commits.length}>
-                <label class="form-label">{p().commits.length} commit{p().commits.length === 1 ? '' : 's'}</label>
-                <ul class="patch-commits"><For each={p().commits}>{(c) => <li>{c}</li>}</For></ul>
+                <div class="form-label" id="patch-commits-label">{p().commits.length} commit{p().commits.length === 1 ? '' : 's'}</div>
+                <ul class="patch-commits" aria-labelledby="patch-commits-label"><For each={p().commits}>{(c) => <li>{c}</li>}</For></ul>
               </Show>
-              <label class="form-label">{groupPatchFiles(p().files).length} file{groupPatchFiles(p().files).length === 1 ? '' : 's'} touched</label>
-              <div class="patch-files">
+              <div class="form-label" id="patch-files-label">{groupPatchFiles(p().files).length} file{groupPatchFiles(p().files).length === 1 ? '' : 's'} touched</div>
+              <div class="patch-files" role="group" aria-labelledby="patch-files-label">
                 <For each={groupPatchFiles(p().files)}>{(f) => (
                   <div class="patch-file">
                     <span class="patch-path mono" title={f.path}>{f.path}</span>
-                    <span class="patch-stat">{f.added === null ? 'binary' : <><span class="added">{stat(f.added, '+')}</span> <span class="removed">{stat(f.removed, '−')}</span></>}</span>
+                    <span class="patch-stat">{f.added === null ? 'binary' : <><Show when={stat(f.added, '+')}><span class="added">{stat(f.added, '+')}</span></Show>{f.added && f.removed ? ' ' : ''}<Show when={stat(f.removed, '−')}><span class="removed">{stat(f.removed, '−')}</span></Show></>}</span>
                   </div>
                 )}</For>
               </div>

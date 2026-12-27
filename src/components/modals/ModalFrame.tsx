@@ -2,6 +2,8 @@ import { onMount, onCleanup, createUniqueId, type JSX } from 'solid-js';
 import { closeModal } from '../../stores/appStore';
 import { isEditableTarget } from '../../shortcuts';
 import { setupDialogFocus } from '../../utils/a11y';
+import { Icon } from '../../icons';
+import { withShas } from '../ConfirmDialog';
 
 /** Standard dialog widths: callers pass a size name or a legacy pixel width, which snaps to the nearest standard. */
 const SIZES = { sm: 460, md: 560, lg: 720 } as const;
@@ -27,6 +29,8 @@ interface ModalFrameProps {
   busy?: boolean;
   /** Pins the frame near the top instead of centring it, for dialogs whose height changes with their content. */
   anchorTop?: boolean;
+  /** Asked before Escape / backdrop / × close the frame; false keeps it open (unsaved changes). */
+  beforeClose?: () => boolean | Promise<boolean>;
   children: JSX.Element;
 }
 
@@ -34,9 +38,11 @@ export function ModalFrame(props: ModalFrameProps) {
   let bodyRef: HTMLDivElement | undefined;
   let frameRef: HTMLDivElement | undefined;
   const titleId = createUniqueId();
+  const subId = createUniqueId();
 
-  function handleClose() {
+  async function handleClose() {
     if (props.busy) return;
+    if (props.beforeClose && !(await props.beforeClose())) return;
     props.onClose?.();
     closeModal();
   }
@@ -77,7 +83,9 @@ export function ModalFrame(props: ModalFrameProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        style={`width: ${w}; max-width: calc(100vw - 32px); max-height: 82vh`}
+        aria-describedby={props.subtitle ? subId : undefined}
+        // Height caps live in forms.css; an inline value would outrank them.
+        style={`width: ${w}; max-width: calc(100vw - 32px)`}
         onClick={e => e.stopPropagation()}
         onKeyDown={handleFrameKeyDown}
       >
@@ -85,11 +93,11 @@ export function ModalFrame(props: ModalFrameProps) {
           <div class="modal-header-left">
             {props.icon && <span class="modal-icon">{props.icon}</span>}
             <div>
-              <div class="modal-title" id={titleId}>{props.title}</div>
-              {props.subtitle && <div class="modal-subtitle">{props.subtitle}</div>}
+              <h2 class="modal-title" id={titleId}>{props.title}</h2>
+              {props.subtitle && <div class="modal-subtitle" id={subId}>{withShas(props.subtitle)}</div>}
             </div>
           </div>
-          <button class="modal-close-btn" onClick={handleClose} aria-label="Close" disabled={props.busy}>×</button>
+          <button class="modal-close-btn" onClick={handleClose} aria-label="Close" disabled={props.busy}>{Icon.cross(14)}</button>
         </div>
 
         <div class="modal-body" ref={bodyRef}>

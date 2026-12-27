@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  EMPTY_CLONE_OPTIONS, cloneOptionsError, cloneUsesCli, filterHostedRepos, formatBytes, formatCloneProgress, toClonePayload,
+  EMPTY_CLONE_OPTIONS, cloneOptionsError, cloneUsesCli, filterHostedRepos, formatBytes, formatCloneProgress, sinceDateError, toClonePayload,
   type CloneProgress, type HostedRepo,
 } from '../utils/cloneOptions';
 
@@ -20,6 +20,20 @@ describe('clone options', () => {
     expect(cloneOptionsError({ ...base, depth: 1, since: '2026-01-01' })).toMatch(/either/);
     expect(cloneOptionsError({ ...base, sparse: ['../x'] })).toMatch(/not a folder/);
     expect(cloneOptionsError({ ...base, sparse: ['src/*.rs'] })).toMatch(/not a folder/);
+  });
+
+  it('accepts only real calendar days as the history date', () => {
+    const base = toClonePayload(EMPTY_CLONE_OPTIONS);
+    expect(cloneOptionsError({ ...base, since: '2026-02-28' })).toBeNull();
+    expect(cloneOptionsError({ ...base, since: '2026-13-45' })).toBe('2026-13-45 is not a valid date');
+    expect(cloneOptionsError({ ...base, since: '2026-02-30' })).toBe('2026-02-30 is not a valid date');
+    expect(cloneOptionsError({ ...base, since: '01/02/2026' })).toBe('Enter the date as YYYY-MM-DD');
+    expect(sinceDateError(null)).toBeNull();
+  });
+
+  it('quotes a refused flag with typographic quotes', () => {
+    const base = toClonePayload(EMPTY_CLONE_OPTIONS);
+    expect(cloneOptionsError({ ...base, extra_flags: ['--upload-pack=evil'] })).toBe('“--upload-pack=evil” is not an allowed clone flag');
   });
 
   it('only allows listed extra flags', () => {

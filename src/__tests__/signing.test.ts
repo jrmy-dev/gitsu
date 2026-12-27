@@ -35,6 +35,8 @@ describe('signature helpers', () => {
     expect(keyIdentityError('-Jane', 'jane@example.com')).not.toBeNull();
     expect(keyIdentityError('Jane <x>', 'jane@example.com')).not.toBeNull();
     expect(keyIdentityError('Jane', 'nope')).not.toBeNull();
+    expect(keyIdentityError('Jane <x>', 'jane@example.com')).toBe('Enter a name without “<”, “>” or line breaks');
+    expect(keyIdentityError('Jane', 'nope')).toBe('Enter a valid email address');
   });
 
   it('recognizes keys already on an account', () => {

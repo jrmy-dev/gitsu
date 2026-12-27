@@ -100,7 +100,7 @@ pub struct PayloadSummary {
 }
 
 fn config() -> Result<AIConfigFile, String> {
-    load_config().ok_or_else(|| "AI not configured — open Settings · AI first".to_string())
+    load_config().ok_or_else(|| "AI not configured: open Settings › AI first".to_string())
 }
 
 fn branch_name(repo: &git2::Repository) -> Option<String> {
@@ -329,7 +329,7 @@ pub fn build(repo_path: &str, req: &AiRequest, st: &AIStyles) -> Result<Payload,
             let diff = take_patch(&mut p, &diff);
             if diff.trim().is_empty() {
                 return Err(if p.excluded.is_empty() {
-                    "No staged changes — stage some files first".to_string()
+                    "No staged changes: stage some files first".to_string()
                 } else {
                     format!("Only secret-looking files are staged ({}): they are never sent to an AI provider", p.excluded.join(", "))
                 });
@@ -392,7 +392,9 @@ pub fn build(repo_path: &str, req: &AiRequest, st: &AIStyles) -> Result<Payload,
             } else {
                 snap.commits.clone()
             };
-            let (system, user, cut) = compose_prompt(&snap.units, &context, budget);
+            let template = load_config().map(|c| c.template).unwrap_or_default();
+            let format = crate::ai::prompts::format_instruction(crate::ai::prompts::CommitTemplate::from_str(&template));
+            let (system, user, cut) = compose_prompt(&snap.units, &context, format, budget);
             p.system = system;
             p.user = user;
             p.truncated = cut;
@@ -532,7 +534,7 @@ pub async fn cmd_ai_list_models(
     let p = AIProvider::from_str(&provider)?;
     let saved = load_config();
     if p == AIProvider::Azure {
-        let reason = "Azure OpenAI deployments cannot be listed with an API key — type the deployment name".to_string();
+        let reason = "Azure OpenAI deployments cannot be listed with an API key: type the deployment name".to_string();
         return Ok(models::with_current(models::fallback_list(&p, reason), &p, current.as_deref()));
     }
     let list = match models::list_target(&p, base_url, api_key, saved.as_ref(), || resolve_key(&p)) {

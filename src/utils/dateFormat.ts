@@ -2,10 +2,14 @@ import { appSettings, type DateFormat } from '../stores/appStore';
 
 export type { DateFormat };
 
+// The instant of the ISO example, so every option shows the same moment. The locale formats are rendered
+// by the formatter the app uses (formatTimestamp, hoisted), in the system's locale.
+const EXAMPLE_SECS = new Date(2026, 9, 13, 14, 5).getTime() / 1000;
+
 export const DATE_FORMATS: { id: DateFormat; label: string }[] = [
   { id: 'relative', label: 'Relative (3h ago)' },
-  { id: 'date', label: 'Date' },
-  { id: 'datetime', label: 'Date and time' },
+  { id: 'date', label: `Date (${formatTimestamp(EXAMPLE_SECS, { format: 'date' })})` },
+  { id: 'datetime', label: `Date and time (${formatTimestamp(EXAMPLE_SECS, { format: 'datetime' })})` },
   { id: 'iso', label: 'ISO 8601 (2026-10-13 14:05)' },
   { id: 'custom', label: 'Custom pattern' },
 ];
@@ -97,6 +101,21 @@ export function formatTimestamp(secs: number, opts: DateFormatOptions): string {
 export function formatDate(secs: number, variant: DateVariant = 'full'): string {
   const s = appSettings();
   return formatTimestamp(secs, { format: s.date_format, custom: s.date_format_custom, variant });
+}
+
+/** A moment ahead (snooze end). The relative format only knows the past and gave a bare date, so a
+ *  one-hour snooze read as today's date: within 48 h the time of day shows. */
+export function formatUntilTimestamp(secs: number, opts: DateFormatOptions): string {
+  if (opts.format !== 'relative') return formatTimestamp(secs, opts);
+  const now = opts.nowSecs ?? Date.now() / 1000;
+  const d = new Date(secs * 1000);
+  if (secs - now >= 48 * 3600) return formatPattern(d, 'YYYY-MM-DD');
+  return d.toDateString() === new Date(now * 1000).toDateString() ? formatPattern(d, 'HH:mm') : formatPattern(d, 'ddd HH:mm');
+}
+
+export function formatUntil(secs: number): string {
+  const s = appSettings();
+  return formatUntilTimestamp(secs, { format: s.date_format, custom: s.date_format_custom });
 }
 
 /** Tooltip companion of `formatDate`: always the exact local date and time. */

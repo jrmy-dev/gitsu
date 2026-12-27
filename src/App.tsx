@@ -35,7 +35,6 @@ import { managementOpen, setManagementOpen } from './stores/repoLibrary';
 import { RepoPicker } from './components/modals/RepoPicker';
 import { InitRepoModal } from './components/modals/InitRepoModal';
 import { CommitDetails } from './components/modals/CommitDetails';
-import { AISettings } from './components/modals/AISettings';
 import { NewBranch } from './components/modals/NewBranch';
 import { Stash } from './components/modals/Stash';
 import { SemanticSearch } from './components/modals/SemanticSearch';
@@ -89,6 +88,7 @@ import {
   selectedCommitSha,
   selectedFilePath,
   activeRepoId,
+  getActiveRepo,
   openRepo,
   initRepos,
   commitCount,
@@ -133,10 +133,11 @@ async function takeLaunchRequests(): Promise<void> {
       // A link never opens a repository by itself: opening can run the repository's configuration.
       const name = r.open_path.split(/[\/]/).filter(Boolean).pop() ?? r.open_path;
       const ok = await confirm({
-        title: `Open repository ${name}?`,
+        title: `Open repository “${name}”?`,
         message: 'A gitsu:// link asks Gitsu to open this folder. Only continue if you trust where the link came from.',
         detail: r.open_path,
         confirmLabel: 'Open',
+        warn: true,
       });
       if (ok) {
         try { await openRepo(r.open_path); } catch (e) { showToast('Could not open the repository', 'error', errorMessage(e)); }
@@ -205,7 +206,7 @@ export default function App() {
           if (s.watching || reportedWatchFailures.has(s.repo_id)) continue;
           reportedWatchFailures.add(s.repo_id);
           const name = openRepos().find(r => r.id === s.repo_id)?.name ?? 'repository';
-          showToast('Live refresh unavailable', 'warn', `${name} · checked every 5 s instead`, s.reason ?? undefined);
+          showToast('Live refresh unavailable', 'warn', `${name} · checked every 5 s while it is the active tab`, s.reason ?? undefined);
         }
       })
       .catch(() => { if (seq === watchSeq) setWatchStates({}); });
@@ -402,7 +403,8 @@ export default function App() {
         <BisectBanner />
         <div
           class="app-main"
-          classList={{ 'sidebar-hidden': hiddenPanels().sidebar, 'right-hidden': hiddenPanels().right }}
+          // The welcome screen and a missing folder have nothing to show in the sidebar: its column and splitter collapse too.
+          classList={{ 'sidebar-hidden': hiddenPanels().sidebar || !getActiveRepo() || !!getActiveRepo()?.missing, 'right-hidden': hiddenPanels().right }}
           ref={mainEl}
           style={{ position: 'relative', overflow: 'hidden', '--sidebar-w': px(panelSizes().sidebar), '--right-w': px(panelSizes().right) }}
         >
@@ -423,7 +425,7 @@ export default function App() {
             fallback={<WelcomeScreen />}
           >
             <Show when={!activeRepo()?.missing} fallback={<MissingRepoPanel repo={activeRepo()!} />}>
-            <div class="app-center">
+            <main class="app-center" aria-label="Repository">
               <CommitFilter count={commitCount()} />
               <div
                 class="app-center-body"
@@ -462,8 +464,8 @@ export default function App() {
                   </Show>
                 </Show>
               </div>
-            </div>
-            <div class="app-right">
+            </main>
+            <aside class="app-right" aria-label="Changes">
               <Splitter
                 axis="x"
                 invert
@@ -477,7 +479,7 @@ export default function App() {
                 onReset={() => resetPanelSize('right')}
               />
               <Staging repoId={activeRepoId() ?? ''} />
-            </div>
+            </aside>
             </Show>
           </Show>
           <Show when={prPanelOpen()}>
@@ -544,9 +546,6 @@ export default function App() {
         </Show>
         <Show when={activeModal()?.name === 'compare' && activeRepoId()} keyed>
           {(id) => <CompareRefs repoId={id} refs={activeModal()?.props as CompareRefsProps} />}
-        </Show>
-        <Show when={activeModal()?.name === 'ai-settings'}>
-          <AISettings onClose={() => closeModal()} />
         </Show>
         <Show when={activeModal()?.name === 'new-branch'}>
           <NewBranch />

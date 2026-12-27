@@ -12,7 +12,7 @@ import type { BranchInfo, CommitDetailsInfo, CommitInfo, MergeResult, RebaseResu
 import { summarizeOutcomes, type RemoteInfo, type RemoteOutcome } from './remotes';
 import { parseRemoteUrl, splitRemoteBranch } from './shellUtils';
 import { predictionHint, type ConflictPrediction } from './conflictPrediction';
-import { deleteRemoteBranchPrompt, deleteRemoteTagPrompt, mergePrompt, rebasePrompt, removeRemotePrompt } from './dialogCopy';
+import { deleteRemoteBranchPrompt, deleteRemoteTagPrompt, mergePrompt, plural, rebasePrompt, refLabel, removeRemotePrompt } from './dialogCopy';
 import { withBackgroundNotice } from './notifications';
 import { REPLAY_LIMIT, replayCountLabel } from './rebaseOnto';
 import { moveTagRemotePrompt } from './tagMove';
@@ -72,16 +72,40 @@ async function replayCount(repoId: string, onto: string): Promise<number | null>
 }
 
 /**
+ * Whether some of the `replayed` commits are already on the checked-out branch's upstream, so the rebase needs a
+ * force push: false without an upstream, null when it cannot be told (detached HEAD, list or count unavailable).
+ */
+async function replayedArePushed(repoId: string, replayed: number | null): Promise<{ pushed: boolean | null; upstream?: string }> {
+  try {
+    const head = (await invoke<BranchInfo[]>('cmd_list_branches', { repoId }))?.find(b => b.is_local && b.is_head);
+    if (!head) return { pushed: null };
+    if (!head.upstream) return { pushed: false };
+    // The commits not on the upstream are the newest `ahead` ones: replaying more than those replays pushed commits.
+    const ahead = head.ahead ?? null;
+    if (replayed === null || ahead === null) return { pushed: null, upstream: head.upstream };
+    if (replayed > ahead) return { pushed: true, upstream: head.upstream };
+    // The count stops at REPLAY_LIMIT: a capped count cannot prove that no pushed commit is replayed.
+    return { pushed: replayed >= REPLAY_LIMIT ? null : false, upstream: head.upstream };
+  } catch {
+    return { pushed: null };
+  }
+}
+
+/**
  * Rebases the checked-out branch onto `onto` after a confirmation that includes the conflict
  * prediction when it is enabled. Conflicts open the resolver.
  */
 export async function rebaseCurrentOnto(repoId: string, onto: string, current: string, repoName?: string): Promise<boolean> {
   const ontoLabel = /^[0-9a-f]{40}$/i.test(onto) ? onto.slice(0, 7) : onto;
   const replayed = await replayCount(repoId, onto);
+  const { pushed, upstream } = await replayedArePushed(repoId, replayed);
   const prediction = appSettings().conflict_prediction
     ? await invoke<ConflictPrediction>('cmd_predict_conflicts', { repoId, target: onto }).catch(() => null)
     : null;
-  const ok = await confirm(rebasePrompt(current, ontoLabel, replayed === null ? 'The commits' : `The ${replayCountLabel(replayed)}`, predictionHint(prediction), replayed === 1));
+  const ok = await confirm(rebasePrompt(
+    current, ontoLabel, replayed === null ? 'The commits' : `The ${replayCountLabel(replayed)}`, predictionHint(prediction), replayed === 1,
+    pushed, upstream,
+  ));
   if (!ok) return false;
   let done = false;
   await exclusive(repoId, 'rebase', async () => {
@@ -91,7 +115,7 @@ export async function rebaseCurrentOnto(repoId: string, onto: string, current: s
         showToast(`Rebased ${current} onto ${ontoLabel}`, 'success');
         done = true;
       } else {
-        showToast('Rebase stopped on conflicts', 'warn', `${res.conflicts.length} conflicted file${res.conflicts.length === 1 ? '' : 's'} — resolve them to continue.`);
+        showToast('Rebase stopped on conflicts', 'warn', res.conflicts.length === 1 ? '1 conflicted file: resolve it to continue.' : `${res.conflicts.length} conflicted files: resolve them to continue.`);
         openModal('conflicts');
       }
     } catch (e) {
@@ -119,7 +143,7 @@ export async function mergeIntoCurrent(repoId: string, from: string, current: st
         showToast(`Merged ${from} into ${current}`, 'success', res.message || undefined);
         done = true;
       } else {
-        showToast('Merge stopped on conflicts', 'warn', `${res.conflicts.length} conflicted file${res.conflicts.length === 1 ? '' : 's'} — resolve them to continue.`);
+        showToast('Merge stopped on conflicts', 'warn', res.conflicts.length === 1 ? '1 conflicted file: resolve it to continue.' : `${res.conflicts.length} conflicted files: resolve them to continue.`);
         openModal('conflicts');
       }
     } catch (e) {
@@ -193,6 +217,14 @@ export function canFastForward(b: BranchInfo): boolean {
   return b.is_local && !!b.upstream && (b.behind ?? 0) > 0 && (b.ahead ?? 0) === 0;
 }
 
+/**
+ * Whether menus show the "Fast-forward to upstream" row: only behind it (enabled, or disabled when diverged).
+ * Ahead only or up to date is a lasting refusal, which is not a row.
+ */
+export function fastForwardShown(b: BranchInfo): boolean {
+  return b.is_local && !!b.upstream && (b.behind ?? 0) > 0;
+}
+
 /** Pushes `branch` (default: the checked-out one) to every remote, under the repository lock. */
 export async function pushToAllRemotes(repoId: string, branch: string | null = null): Promise<boolean> {
   let ok = false;
@@ -233,17 +265,25 @@ export async function deleteBranches(repoId: string, names: string[], withRemote
     return;
   }
   const n = plan.deletable.length;
+  const one = n === 1;
+  const r = plan.remote.length;
+  const remotes = plural(r, 'remote branch', 'remote branches');
   const ok = await confirm({
-    title: `Delete ${n} branch${n === 1 ? '' : 'es'}?`,
+    title: one
+      ? `Delete branch ${refLabel(plan.deletable[0].name)}${r ? ' and its remote branch' : ''}?`
+      : `Delete ${n} branches${r ? ` and ${remotes}` : ''}?`,
     message: [
-      plan.remote.length
-        ? `The local branches and ${plan.remote.length} branch${plan.remote.length === 1 ? '' : 'es'} on their remote are deleted.`
-        : 'The local branches are deleted; branches on remotes are kept.',
-      plan.remote.length ? 'Deleting on a remote affects everyone who uses it, and Gitsu cannot undo that.' : 'Undo can bring the last deleted branch back.',
+      r
+        ? (one ? `The local branch and ${refLabel(plan.remote[0])} are deleted.` : `The ${n} local branches and ${remotes} are deleted.`)
+        : (one ? (plan.deletable[0].remote_branch ? 'The local branch is deleted; its remote branch is kept.' : 'The local branch is deleted.')
+          // Several merged branches: what reassures is that no commit goes with them.
+          : plan.unmerged.length ? 'The local branches are deleted; branches on remotes are kept.' : 'Nothing is lost: their commits are already merged elsewhere.'),
+      r ? 'Deleting on a remote affects everyone who uses it, and Gitsu cannot undo that.' : 'Undo can bring the last deleted branch back.',
     ].join('\n'),
     detail: deletionSummary(plan),
-    confirmLabel: `Delete ${n} branch${n === 1 ? '' : 'es'}`,
-    dangerConfirm: true,
+    confirmLabel: one ? (r ? 'Delete both' : 'Delete branch') : `Delete ${n} branches`,
+    // Red only when a remote deletion is planned (Undo cannot reach it); unmerged commits get their own red confirm below.
+    dangerConfirm: r > 0,
   });
   if (!ok) return;
   let force = false;

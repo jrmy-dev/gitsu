@@ -108,13 +108,15 @@ test('merge with conflict, resolve with theirs and commit', async () => {
   await toolbar('Merge').click();
   await modal().locator('select').selectOption('conflict-branch');
   await modal().getByRole('button', { name: 'Merge', exact: true }).click();
-  await page.locator('.conflict-file-row', { hasText: 'conflict.txt' }).first().waitFor({ timeout: 15_000 });
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'conflict.txt' }).first().waitFor({ timeout: 15_000 });
   assert.ok(fs.existsSync(path.join(fx.demo, '.git', 'MERGE_HEAD')), 'repo should be merging');
 
   await page.locator('.conflict-chip', { hasText: 'Incoming' }).click();
   await page.getByRole('button', { name: 'Mark resolved', exact: true }).click();
-  const commitBtn = page.locator('[role=dialog] button.btn-primary', { hasText: /commit/i }).last();
-  await commitBtn.waitFor();
+  // Once nothing is conflicted the resolver closes and the commit is the composer's.
+  await page.locator('.conflict-resolver').waitFor({ state: 'detached', timeout: 15_000 });
+  const commitBtn = page.locator('.composer-commit-btn', { hasText: /^Commit merge/ });
+  await commitBtn.waitFor({ timeout: 15_000 });
   await commitBtn.click();
 
   await waitForGit(() => !fs.existsSync(path.join(fx.demo, '.git', 'MERGE_HEAD')), 'merge completed');
@@ -215,7 +217,7 @@ test('discard changes to a file', async () => {
   const row = page.locator('.file-row', { hasText: 'app.js' }).first();
   await row.waitFor();
   await row.hover();
-  await row.locator('button[title="Discard changes"]').click();
+  await row.locator('button:is([title="Discard changes"], [data-tip="Discard changes"])').click();
   await dialogButton('Discard').click();
   await waitForGit(() => git(fx.demo, ['status', '--porcelain', 'app.js']) === '', 'app.js restored');
 });
@@ -292,8 +294,8 @@ test('terminal runs git in the repository', async () => {
 
 // ── Added flows: palette, drag and drop, merge tool, rebase, stash, remotes, file history ──
 
-const sidebarBranch = (name) => page.locator(`.sidebar-branch-row[title^="${name} ·"]`).first();
-const sidebarRemote = (name) => page.locator(`.sidebar-remote-row[title^="${name} "]`).first();
+const sidebarBranch = (name) => page.locator(`.sidebar-branch-row:is([title^="${name} ·"], [data-tip^="${name} ·"])`).first();
+const sidebarRemote = (name) => page.locator(`.sidebar-remote-row:is([title^="${name}:"], [data-tip^="${name}:"])`).first();
 const refresh = () => page.evaluate(() => window.dispatchEvent(new Event('focus')));
 
 /** Commits a file on the current branch with the Git CLI. */
@@ -455,7 +457,11 @@ test('merge conflict resolved in the built-in merge tool', async () => {
   await page.getByRole('button', { name: 'Current + Incoming', exact: true }).click();
   await page.getByRole('button', { name: 'Save and mark resolved' }).click();
   await waitForGit(() => git(fx.demo, ['diff', '--cached', '--name-only']).includes('mt.txt') && !git(fx.demo, ['diff', '--name-only', '--diff-filter=U']), 'mt.txt resolved and staged');
-  await page.getByRole('button', { name: /Commit merge/ }).click();
+  // Once nothing is conflicted the resolver closes and the commit is the composer's.
+  await page.locator('.conflict-resolver').waitFor({ state: 'detached', timeout: 15_000 });
+  const commitBtn = page.locator('.composer-commit-btn', { hasText: /^Commit merge/ });
+  await commitBtn.waitFor({ timeout: 15_000 });
+  await commitBtn.click();
   await waitForGit(() => !fs.existsSync(path.join(fx.demo, '.git', 'MERGE_HEAD')), 'merge committed');
   assert.equal(fs.readFileSync(path.join(fx.demo, 'mt.txt'), 'utf8').replace(/\r\n/g, '\n'), 'shared\nours line\ntheirs line\n');
 });

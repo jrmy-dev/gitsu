@@ -1,10 +1,11 @@
 import { createResource, createSignal, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from './ModalFrame';
-import { closeModal } from '../../stores/appStore';
+import { appSettings, closeModal } from '../../stores/appStore';
 import { notifyRepoChanged, openRepos } from '../../stores/repoStore';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
+import { Icon } from '../../icons';
 
 interface TemplateFile { path: string; content: string; creates: boolean }
 
@@ -44,26 +45,37 @@ export function CommitTemplateModal(props: { repoId: string }) {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={busy() || file.loading || !!file.error} title={file.error ? 'The template could not be read' : undefined} onClick={() => void save()}>{busy() ? 'Saving…' : 'Save'}</button>
+          <button class="btn-primary" disabled={busy() || file.loading || !!file.error} aria-busy={busy() ? 'true' : undefined} title={file.error ? 'The template could not be read' : undefined} onClick={() => void save()}>{busy() ? 'Saving…' : 'Save'}</button>
         </>
       }
     >
       <div class="modal-form">
-        <Show when={!file.error} fallback={<div class="repo-picker-error" role="alert"><span>{errorMessage(file.error, 'Could not read the commit template')}</span></div>}>
+        <Show
+          when={!file.error}
+          fallback={
+            <div class="repo-picker-error" role="alert">
+              <span class="load-error-icon" aria-hidden="true">{Icon.warning(14)}</span>
+              <span class="repo-picker-error-text">{errorMessage(file.error, 'Could not read the commit template')}</span>
+            </div>
+          }
+        >
           <label class="form-label" for="commit-template-text">Template</label>
+          {/* Read-only, not disabled, while loading: a disabled field is skipped by the initial focus, which then stays on Cancel. */}
           <textarea
             id="commit-template-text"
-            class="form-input template-editor"
+            class="form-input mono resizable template-editor"
             spellcheck={false}
-            disabled={file.loading || busy()}
+            autofocus
+            readOnly={file.loading || busy()}
+            aria-describedby="commit-template-hint"
             value={text()}
             onInput={e => setText(e.currentTarget.value)}
           />
-          <p class="settings-hint">
+          <p class="settings-hint" id="commit-template-hint">
             <Show when={file()?.creates} fallback={<>Saved to <code>{file()?.path}</code>.</>}>
               Saving creates <code>{file()?.path}</code> and sets <code>commit.template</code> for this repository only.
             </Show>
-            {' '}Lines starting with the comment character are removed from the message.
+            {' '}{appSettings().strip_comment_lines ? 'Lines starting with the comment character are removed from the message (Settings › Git).' : 'Lines starting with the comment character stay in the message: stripping them is off in Settings › Git.'}
           </p>
         </Show>
       </div>

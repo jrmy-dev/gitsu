@@ -4,31 +4,44 @@
 .terminal-tab { position: relative; padding-right: 6px; white-space: nowrap; max-width: 220px; cursor: pointer; }
 .terminal-tab-title { overflow: hidden; text-overflow: ellipsis; }
 .terminal-tab.exited .terminal-tab-title { text-decoration: line-through; opacity: 0.7; }
-.terminal-tab-agent { color: var(--accent); font-size: 10px; }
+.terminal-tab-agent { color: var(--fg-3); font-size: var(--fs-2xs); }
+.terminal-tab.active .terminal-tab-agent { color: var(--fg-2); }
+/* 20 px with the tab's padding gives the 24 px target WCAG 2.5.8 asks for between neighbours. */
 .terminal-tab-close {
-  width: 16px; height: 16px; border: 0; background: transparent; color: inherit; opacity: 0;
-  border-radius: 3px; cursor: pointer; font-size: 13px; line-height: 1; padding: 0;
+  width: 20px; height: 20px; border: 0; background: transparent; color: inherit; opacity: 0;
+  border-radius: var(--radius-sm); cursor: pointer; line-height: 1; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
 }
 .terminal-tab:hover .terminal-tab-close, .terminal-tab.active .terminal-tab-close, .terminal-tab-close:focus-visible { opacity: 0.7; }
 .terminal-tab-close:hover { opacity: 1; background: var(--bg-3); }
 .terminal-tab.dragging { opacity: 0.55; }
 .terminal-tab.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
 .terminal-tab.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
-.terminal-tab-rename { width: 120px; font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--accent); border-radius: 3px; padding: 0 4px; }
+.terminal-tab-rename { width: 120px; font: inherit; background: var(--bg); color: var(--fg); border: 1px solid var(--accent); border-radius: var(--radius-sm); padding: 0 4px; }
 .terminal-icon-btn {
   width: 24px; height: 24px; flex-shrink: 0; border: 0; background: transparent; color: var(--fg-3);
-  border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
 }
 .terminal-icon-btn:hover:not(:disabled) { color: var(--fg); background: var(--bg-3); }
 .terminal-icon-btn:disabled { opacity: 0.4; cursor: default; }
-.terminal-icon-btn:focus-visible, .terminal-tab:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--focus-ring); }
+/* An outline, not a box-shadow: forced-colors mode drops box-shadows, which hid the focus there. */
+.terminal-icon-btn:focus-visible, .terminal-tab:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: -1px; box-shadow: none; }
+@media (forced-colors: active) {
+  .terminal-tab.active { outline: 2px solid Highlight; outline-offset: -2px; }
+  .terminal-icon-btn:focus-visible, .terminal-tab:focus-visible { outline: 2px solid Highlight; outline-offset: -2px; }
+  .terminal-complete-item.selected { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 .terminal-body { position: relative; min-height: 0; }
 .terminal-host { height: 100%; transition: opacity .15s; }
 .terminal-host .xterm { height: 100%; }
+/* The scrollbar thumb shows on hover only: a large thumb on an almost empty light terminal read as content. */
+.terminal-body .xterm-viewport::-webkit-scrollbar-thumb { background: transparent; }
+.terminal-body:hover .xterm-viewport::-webkit-scrollbar-thumb { background: oklch(0.72 0.005 60); background-clip: content-box; }
+:root:not([data-theme="light"]) .terminal-body:hover .xterm-viewport::-webkit-scrollbar-thumb { background: oklch(0.32 0.005 60); background-clip: content-box; }
 .terminal-panel.dim-unfocused .terminal-host:not(:focus-within) { opacity: 0.6; }
 .terminal-empty {
   position: absolute; inset: 32px 0 0 0; display: flex; align-items: center; justify-content: center;
-  color: var(--fg-3); font-size: 12px; pointer-events: none;
+  color: var(--fg-3); font-size: var(--fs-sm); pointer-events: none;
 }
 .terminal-empty > * { pointer-events: auto; }
 .terminal-body.gitsu-drop-target-hover { box-shadow: inset 0 0 0 2px var(--accent); }
@@ -45,47 +58,80 @@
 .terminal-complete {
   position: absolute; z-index: 20; min-width: 200px; max-width: 420px; max-height: 260px; overflow-y: auto;
   background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
-  box-shadow: var(--shadow-pop); padding: 4px; font-family: 'Geist Mono', ui-monospace, monospace; font-size: 12.5px; color: var(--fg);
+  box-shadow: var(--shadow-pop); padding: 4px; font-family: var(--font-mono); font-size: var(--fs-md); color: var(--fg);
 }
-.terminal-complete-item { display: flex; gap: 12px; justify-content: space-between; padding: 4px 8px; border-radius: 4px; cursor: pointer; color: var(--fg); }
-.terminal-complete-item.selected, .terminal-complete-item:hover { background: var(--bg-3); color: var(--fg); box-shadow: inset 2px 0 0 var(--accent); }
+.terminal-complete-item { display: flex; gap: 12px; justify-content: space-between; padding: 4px 8px; border-radius: var(--radius-sm); cursor: pointer; color: var(--fg); }
+.terminal-complete-item:hover { background: var(--bg-3); color: var(--fg); }
+.terminal-complete-item.selected { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); }
 .terminal-complete-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.terminal-complete-kind { color: var(--fg-3); font-size: 11px; flex-shrink: 0; }
-.terminal-complete-hint { color: var(--fg-3); font-size: 11px; padding: 4px 8px 2px; border-top: 1px solid var(--border); margin-top: 3px; font-family: inherit; }
-.terminal-complete-close { border: 0; background: none; color: inherit; font: inherit; cursor: pointer; padding: 0; text-decoration: underline; }
+.terminal-complete-kind { color: var(--fg-3); font-size: var(--fs-xs); flex-shrink: 0; }
+.terminal-complete-hint { color: var(--fg-3); font-size: var(--fs-xs); padding: 4px 8px 2px; border-top: 1px solid var(--border); margin-top: 3px; font-family: inherit; }
+/* The keys read as keys, drawn like the palette's; Esc is also the button that hides the list, so it gets a pointer and a hover fill. */
+.terminal-complete-hint kbd, .terminal-complete-close { font-family: var(--font-mono); font-size: 11px; line-height: 16px; color: var(--fg-2); background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1px 5px; }
+.terminal-complete-close { cursor: pointer; text-decoration: none; min-width: 28px; min-height: 20px; display: inline-flex; align-items: center; justify-content: center; vertical-align: middle; }
+.terminal-complete-close:hover { background: var(--bg-3); color: var(--fg); }
 
-/* Agents panel. */
-.agents-cards { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; }
-.agents-empty, .agents-hint { color: var(--fg-3); font-size: 11.5px; padding: 0 16px 16px; margin: 0; }
-.agent-card { border: 1px solid var(--border); border-radius: var(--radius-md); padding: 10px 12px; background: var(--bg-2); display: flex; flex-direction: column; gap: 5px; }
-.agent-card.prunable { opacity: 0.6; }
+/* Agents panel. Worktrees are flat rows split by a hairline, as the PR panel, Issues and Launchpad lists are. */
+.agents-cards { display: flex; flex-direction: column; gap: 0; padding: 4px 16px 12px; }
+.agents-empty, .agents-hint { color: var(--fg-3); font-size: var(--fs-sm); padding: 0 16px 16px; margin: 0; }
+.agent-card { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: 10px 0; background: none; display: flex; flex-direction: column; gap: 5px; }
+/* No opacity: the card still has actions, and fading it took its text under 4.5:1. The caption carries the state. */
+.agent-card.prunable :is(.agent-card-branch, .agent-card-commit) { color: var(--fg-3); }
+.agent-card-prunable { font-size: var(--fs-sm); color: var(--fg-3); white-space: nowrap; }
 .agent-card-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.agent-card-branch { font-weight: 600; font-size: 13px; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-badge { font-size: 10px; padding: 1px 6px; border-radius: 8px; background: var(--bg-3); color: var(--fg-3); flex-shrink: 0; }
-.agent-badge.warn { color: var(--fix); }
-.agent-card-path { font-family: 'Geist Mono', ui-monospace, monospace; font-size: 11px; color: var(--fg-4); }
-.agent-card-meta { display: flex; gap: 12px; font-size: 11.5px; color: var(--fg-3); }
-.agent-card-commit { font-size: 11.5px; color: var(--fg-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agent-card-commit code { color: var(--fg-4); }
+.agent-card-branch { font-weight: 600; font-size: var(--fs-md); color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-badge { font-size: var(--fs-2xs); padding: 1px 6px; border-radius: var(--radius-full, 999px); background: var(--bg-3); color: var(--fg-3); flex-shrink: 0; }
+.agent-card-path { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-3); }
+.agent-card-meta { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--fg-3); }
+.agent-card-commit { font-size: var(--fs-sm); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agent-card-commit code { color: var(--fg-3); }
+/* The path gives way to the counts on the shared meta line; its full value is in the tooltip. */
+.agent-card-meta > .agent-card-path { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agent-card-actions { display: flex; gap: 6px; margin-top: 4px; }
-.agent-status { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-3); flex-shrink: 0; }
+/* Row actions take the 24px tier of the Launchpad row buttons, below the panel's own 28px header buttons. */
+.agent-card-actions .btn-secondary { height: 24px; min-height: 24px; padding: 0 10px; font-size: var(--fs-sm); }
+.agent-card-spacer { flex: 1; }
+.agent-status { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-xs); color: var(--fg-3); flex-shrink: 0; }
 .agent-status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--fg-4); }
-.agent-status.tone-busy .agent-status-dot { background: var(--accent); animation: agent-pulse 1.2s ease-in-out infinite; }
+.agent-status.tone-busy .agent-status-dot { background: var(--fg-2); animation: agent-pulse 1.2s ease-in-out infinite; }
 .agent-status.tone-attention { color: var(--fix); }
 .agent-status.tone-attention .agent-status-dot { background: var(--fix); }
 .agent-status.tone-ok .agent-status-dot { background: var(--added); }
 .agent-status.tone-error { color: var(--removed); }
 .agent-status.tone-error .agent-status-dot { background: var(--removed); }
 @keyframes agent-pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .agent-status.tone-busy .agent-status-dot { animation: none; } }
-.agent-new { margin: 12px 16px 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-2); display: flex; flex-direction: column; gap: 4px; }
+:root[data-motion="reduce"] .agent-status.tone-busy .agent-status-dot { animation: none; }
+/* No card inside the panel: a hairline separates the form from the worktree list. */
+.agent-new { margin: 12px 16px 0; padding: 0 0 12px; border: 0; border-bottom: 1px solid var(--border); background: none; display: flex; flex-direction: column; gap: 4px; }
 .agent-row { display: flex; gap: 8px; align-items: flex-end; }
-.agent-row > * { flex: 1; min-width: 0; }
+.agent-row > * { flex: 1 1 0; min-width: 0; }
+.agent-row .form-input { width: 100%; box-sizing: border-box; }
+.agent-row.agent-row-center { align-items: center; }
+.agent-row > .agent-rescan { flex: none; width: auto; }
 
 .agents-panel .pr-body { min-height: 0; }
 .agents-hint { padding-top: 4px; line-height: 1.5; overflow-wrap: anywhere; }
 .agent-new { margin-bottom: 4px; }
-.agent-new ::placeholder { color: var(--fg-4); font-style: normal; opacity: 0.7; }
 .agent-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+/* One form rhythm: 12px before each field label, 4px from label to control; the panel's flex gap would add to both. */
+.agent-new { gap: 0; }
+.agent-new .form-label, .agent-new .agent-row > * > .form-label { margin: 12px 0 4px; }
+.agent-new > .form-label:first-child { margin-top: 0; }
+.agent-new > .settings-hint { margin-top: 4px; }
+/* The start button stays in view while the long form scrolls. */
+.agent-new > .agent-actions { position: sticky; bottom: 0; padding: 8px 16px; margin: 4px -16px 0; background: var(--bg); border-top: 1px solid var(--border); }
 .agent-card-path { overflow-wrap: anywhere; }
 .terminal-icon-btn { margin: 0 1px; }
+/* The heading sits in the panel's own inset, above the form. */
+.agents-form-heading { padding: 12px 16px 0; }
+.agents-form-heading + .agent-new { margin-top: 8px; }
+.agents-list-heading { padding: 12px 16px 0; margin: 0; }
+/* In the narrow issue dialog the new branch name gets the full width it usually needs. */
+.modal-body > .agent-new { container-type: inline-size; }
+/* In a dialog the form is the whole body: the panel's inset and closing hairline would double the modal's own. */
+.modal-body > .agent-new { margin: 0; padding-bottom: 0; border-bottom: 0; }
+@container (max-width: 600px) {
+  .agent-row.agent-row-branches { flex-direction: column; align-items: stretch; }
+}
+/* The footer reason stays on one line beside the buttons; the full text is its tooltip. */
+.modal-footer > .modal-why.agent-footer-why { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

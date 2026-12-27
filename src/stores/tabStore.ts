@@ -111,6 +111,7 @@ export async function renameTab(repoId: string): Promise<void> {
     label: 'Tab name',
     initial: tabLabel(repo),
     confirmLabel: 'Rename',
+    mono: false,
     validate: v => (v.length > 80 ? 'At most 80 characters' : null),
   });
   if (name === null) return;

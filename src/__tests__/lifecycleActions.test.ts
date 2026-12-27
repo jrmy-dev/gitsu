@@ -69,7 +69,7 @@ describe('repository lifecycle actions', () => {
       : undefined);
     const picker = getPicker('lfs-untrack')!;
     const items = await picker.load();
-    expect(items).toEqual([{ id: '*.psd', label: '*.psd', detail: '.gitattributes' }]);
+    expect(items).toEqual([{ id: '*.psd', label: '*.psd', detail: '.gitattributes', mono: true }]);
     await picker.pick((items as { id: string; label: string }[])[0]);
     expect(mockInvoke).toHaveBeenCalledWith('cmd_lfs_untrack', { repoId: 'r1', pattern: '*.psd' });
   });

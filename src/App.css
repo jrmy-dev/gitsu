@@ -109,19 +109,6 @@
   color: var(--fg-4);
   text-align: center;
 }
-.app-empty-btn {
-  margin-top: 8px;
-  padding: 7px 16px;
-  border-radius: var(--radius-md);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: 13px;
-  font-weight: 500;
-  border: none;
-  cursor: pointer;
-  transition: opacity 120ms;
-}
-.app-empty-btn:hover { opacity: 0.88; }
 
 .bisect-slot {
   height: 0;
@@ -216,7 +203,7 @@
 .sidebar-branch-row.selected,
 .sidebar-branch-row.multi-selected,
 .sidebar-remote-row.selected,
-.sidebar-tag-row.selected { box-shadow: inset 2px 0 0 var(--accent); background: var(--bg-3); }
+.sidebar-tag-row.selected { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); }
 .sidebar-branch-row.busy { opacity: 0.55; }
 .branch-lane-dot { background: var(--fg-4); }
 .branch-lane-dot.head { background: var(--accent); }
@@ -236,9 +223,10 @@
   color: var(--removed); background: color-mix(in oklch, var(--removed) 10%, transparent);
   border-radius: var(--radius-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.sidebar-ab { font-family: 'Geist Mono', monospace; font-size: 10.5px; flex-shrink: 0; }
-.sidebar-ab.ahead { color: var(--added); }
-.sidebar-ab.behind { color: var(--removed); }
+.sidebar-ab { font-family: 'Geist Mono', monospace; font-size: var(--fs-xs); flex-shrink: 0; }
+/* Neutral like the status bar's counts: being behind is a state, not an error. */
+.sidebar-ab.ahead { color: var(--fg-3); }
+.sidebar-ab.behind { color: var(--fg-3); }
 .sidebar-badge {
   font-size: 9.5px; padding: 0 5px; border-radius: 3px; flex-shrink: 0;
   background: var(--bg-3); color: var(--fg-3);
@@ -259,28 +247,29 @@
   background: transparent; color: var(--fg-2); font-size: 12.5px; font-family: 'Geist', sans-serif;
   cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.sb-ctx-item:hover:not(:disabled) { background: var(--accent-soft); color: var(--fg); }
+.sb-ctx-item:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
 .sb-ctx-item:disabled { color: var(--fg-3); opacity: 0.8; cursor: default; }
 .sb-ctx-item.danger { color: var(--danger); }
 .sb-ctx-item.danger:disabled { color: var(--fg-3); }
-.sb-ctx-item.danger:hover:not(:disabled) { background: var(--danger-soft); }
+/* Ink text on the tint: danger text on --danger-soft drops to 3.5-4.3:1 in some palettes. */
+.sb-ctx-item.danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--fg); }
 .sb-ctx-sep { height: 1px; margin: 4px 6px; background: var(--border-strong); }
-.sb-ctx-heading { padding: 8px 10px 3px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--fg-3); }
+.sb-ctx-heading { padding: 8px 10px 3px; font-size: var(--fs-xs); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--fg-3); }
 .sb-ctx-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.sb-ctx-reason { flex-shrink: 1; max-width: 50%; font-size: 11px; color: var(--fg-3); font-style: italic; overflow: hidden; text-overflow: ellipsis; }
+.sb-ctx-reason { flex-shrink: 1; max-width: 50%; font-size: var(--fs-xs); color: var(--fg-4); font-style: normal; overflow: hidden; text-overflow: ellipsis; }
 
 /* Status bar */
 .sb-branch { color: var(--fg-2); }
-.sb-ahead { color: var(--accent); }
-.sb-behind { color: var(--fix); }
+.sb-ahead { color: var(--fg-3); }
+.sb-behind { color: var(--fg-3); }
 .sb-changes { color: var(--fix); }
 .sb-state {
-  color: var(--accent-2); font-weight: 600; text-transform: uppercase; font-size: 10.5px; letter-spacing: 0.04em;
+  color: var(--fg-2); font-weight: 600; text-transform: none; font-size: var(--fs-xs); letter-spacing: 0;
 }
 .sb-sync { display: inline-flex; align-items: center; gap: 5px; }
 .sb-sync-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--fix); flex-shrink: 0; }
 .sb-sync-dot.synced { background: var(--feat); }
-.sb-terminal-toggle.active { color: var(--accent); background: var(--bg-3); }
+.sb-terminal-toggle.active { color: var(--fg); background: var(--bg-3); }
 
 /* Terminal follows the theme tokens (xterm colours are derived from them too) */
 :root[data-theme] .terminal-panel { background: var(--bg); }
@@ -291,77 +280,107 @@
 /* Repo picker */
 .repo-picker { display: flex; flex-direction: column; gap: 10px; }
 .repo-picker-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: var(--radius-md); background: var(--bg-3); align-self: flex-start; }
-.repo-picker-section-label { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--fg-4); margin-top: 4px; }
+.repo-picker-section-label { font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--fg-3); margin-top: 4px; }
 .repo-picker-list { display: flex; flex-direction: column; gap: 2px; max-height: 340px; overflow-y: auto; }
-.repo-picker-empty { font-size: 12px; color: var(--fg-4); padding: 10px 4px; }
-.repo-picker-hint { font-size: 11.5px; color: var(--fg-4); margin-top: 4px; }
-.repo-picker-hint code { font-family: 'Geist Mono', monospace; color: var(--fg-3); word-break: break-all; }
+.repo-picker-empty { font-size: var(--fs-sm); color: var(--fg-4); padding: 16px 4px; text-align: center; }
+.repo-picker-hint { font-size: var(--fs-xs); color: var(--fg-4); margin-top: 4px; }
+.repo-picker-hint code { font-family: var(--font-mono); color: var(--fg-3); word-break: normal; overflow-wrap: anywhere; }
 .repo-picker-error {
   display: flex; align-items: center; gap: 10px; justify-content: space-between;
-  padding: 8px 10px; border-radius: var(--radius-md); font-size: 12px; line-height: 1.45;
-  color: var(--removed); background: color-mix(in oklch, var(--removed) 10%, transparent);
-  border: 1px solid color-mix(in oklch, var(--removed) 30%, transparent);
+  padding: 8px 10px; border-radius: var(--radius-md); font-size: var(--fs-sm); line-height: 1.45;
+  color: var(--danger); background: color-mix(in oklch, var(--danger) 10%, transparent);
+  border: 1px solid color-mix(in oklch, var(--danger) 30%, transparent);
   word-break: break-word;
 }
-.repo-picker-error-btn { flex-shrink: 0; padding: 3px 10px; font-size: 11.5px; }
-.repo-picker-progress { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-3); }
-.recent-repo-row { position: relative; }
+.repo-picker-error-btn { flex-shrink: 0; padding: 3px 10px; font-size: var(--fs-sm); }
+.repo-picker-progress { display: flex; align-items: center; gap: 10px; font-size: var(--fs-sm); color: var(--fg-3); }
+.recent-repo-row { position: relative; padding: 0 10px 0 0; }
 .recent-repo-row.busy { opacity: 0.6; pointer-events: none; }
-.recent-repo-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.recent-repo-row:focus-visible, .recent-repo-row:has(> .recent-repo-main:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.recent-repo-main {
+  display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0;
+  padding: 8px 10px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.recent-repo-main:focus-visible { outline: none; }
+.recent-repo-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .recent-repo-tile {
   display: inline-flex; align-items: center; justify-content: center;
-  font-size: 13px; font-weight: 600; color: var(--accent-2);
+  font-size: var(--fs-md); font-weight: 600; color: var(--fg-2);
 }
 .recent-repo-open {
-  margin-left: 8px; font-size: 10px; font-weight: 500; padding: 1px 6px; border-radius: 999px;
-  background: var(--accent-soft); color: var(--accent-2);
+  margin-left: 8px; font-size: var(--fs-2xs); font-weight: 500; padding: 1px 6px; border-radius: 999px;
+  background: var(--bg-3); color: var(--fg-3);
 }
 .recent-repo-remove {
   border: none; background: transparent; color: var(--fg-4); cursor: pointer;
-  font-size: 15px; width: 22px; height: 22px; border-radius: var(--radius-sm); opacity: 0;
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 24px; height: 24px; padding: 0; border-radius: var(--radius-sm); opacity: 0;
 }
-.recent-repo-row:hover .recent-repo-remove { opacity: 1; }
+/* Shown on keyboard focus too: an invisible focused control hides its focus ring. */
+.recent-repo-row:hover .recent-repo-remove, .recent-repo-row:focus-within .recent-repo-remove { opacity: 1; }
 .recent-repo-remove:hover { background: var(--bg-3); color: var(--fg); }
 
 /* Text prompt dialog (ConfirmDialog.promptText) */
 .prompt-input { width: 100%; margin: 4px 0 10px; box-sizing: border-box; }
 .prompt-textarea { min-height: 140px; resize: vertical; white-space: pre-wrap; font-size: 12px; line-height: 1.45; }
-.prompt-error { font-size: 11.5px; color: var(--removed); margin: -6px 0 10px; }
+.prompt-error { font-size: var(--fs-sm); color: var(--danger); margin: -6px 0 10px; }
 
 /* PR panel */
-.pr-header-repo { margin-left: 8px; font-family: 'Geist Mono', monospace; font-size: 11.5px; font-weight: 400; color: var(--fg-4); }
-.pr-header-btn { padding: 3px 10px; font-size: 12px; }
 .pr-icon-btn {
   border: none; background: transparent; color: var(--fg-3); cursor: pointer;
-  width: 26px; height: 26px; border-radius: var(--radius-sm); font-size: 14px;
+  width: 26px; height: 26px; border-radius: var(--radius-sm); font-size: var(--fs-lg);
+  /* Centres the SVG icons that replaced the text glyphs. */
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
 }
 .pr-icon-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
-.pr-loading { display: flex; align-items: center; gap: 10px; padding: 14px 16px; font-size: 12px; color: var(--fg-3); }
+/* One state map shared with the .hx-state pills; each state also has its own shape, so colour is never the only cue.
+   The diamond stays reserved for failed checks: a closed pull request is not a failure. */
 .pr-state-dot { background: var(--fg-3); }
-.pr-state-open { background: var(--feat); }
-.pr-state-merged { background: var(--hx-merged); }
-.pr-state-closed { background: var(--removed); border-radius: 1px; transform: rotate(45deg) scale(0.85); }
+.pr-state-open { background: var(--added); }
+.pr-state-merged { background: radial-gradient(circle, var(--bg) 0 1.5px, var(--hx-merged) 2px); }
+.pr-state-closed { background: var(--fg-3); border-radius: 1px; transform: scale(0.85); }
 .pr-state-draft { background: transparent; border: 2px solid var(--fg-4); box-sizing: border-box; }
-.pr-row-author { color: var(--fg-4); font-family: 'Geist', sans-serif; }
-.pr-error { color: var(--removed); }
+/* One list-row spec with Issues and Launchpad: the number is text, the meta line --fs-sm in --fg-3; only the branch
+   names stay mono (they are refs). Same specificity as the tokens.css rules, later in the cascade. */
+.pr-num { font-family: var(--font-ui); font-size: inherit; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.pr-row-branches { font-family: var(--font-ui); font-size: var(--fs-sm); color: var(--fg-3); }
+.pr-row-branches code { font-family: var(--font-mono); font-size: var(--fs-xs); }
+.pr-row-author { color: var(--fg-3); font-family: var(--font-ui); font-size: var(--fs-sm); }
+/* 6px from a label to its field; hosting.css opens each field group 10px more (16px). */
 .pr-create { padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--border); }
 .pr-create-branches { display: flex; align-items: flex-end; gap: 8px; }
 .pr-create-arrow { color: var(--fg-4); padding-bottom: 8px; }
-.pr-create-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.pr-create-actions { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 6px; }
 
 /* Settings */
-.settings-hint { font-size: 11.5px; color: var(--fg-4); margin: 2px 0 0; line-height: 1.5; }
-.settings-hint.error { color: var(--removed); }
-.settings-hint code { font-family: 'Geist Mono', monospace; color: var(--fg-3); }
-.settings-accounts { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; }
-.settings-divider { height: 1px; background: var(--border); margin: 4px 0; }
-.provider-btn { padding: 4px 10px; font-size: 12px; }
+.settings-hint { font-size: var(--fs-sm); color: var(--fg-4); margin: 2px 0 0; line-height: 1.5; text-wrap: pretty; }
+.settings-hint.error { color: var(--danger); }
+.settings-hint code { font-family: var(--font-mono); color: var(--fg-3); }
+/* PathCode: a path breaks only at its separators (the <wbr> after each), never inside a folder name. */
+.path-seg { white-space: nowrap; }
+.settings-accounts { display: flex; flex-direction: column; gap: 8px; }
+.provider-btn { padding: 4px 10px; font-size: var(--fs-sm); }
+/* A flat bordered list like every other list in Settings, on the type scale of the other hints. */
+.provider-account { display: flex; flex-direction: column; gap: 10px; padding: 12px; background: transparent; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.provider-head { display: flex; align-items: center; gap: 10px; }
+.provider-name { font-size: var(--fs-md); font-weight: 600; color: var(--fg); }
+.provider-desc { font-size: var(--fs-sm); color: var(--fg-3); }
+.provider-user { gap: 8px; }
+.provider-avatar { width: 22px; height: 22px; border-radius: 50%; }
+.provider-login { font-size: var(--fs-sm); color: var(--fg-2); }
+.provider-form { display: flex; flex-direction: column; gap: 8px; }
+.provider-hint { font-size: var(--fs-sm); color: var(--fg-3); line-height: 1.5; }
+.provider-scopes { margin-top: 0; }
+.provider-scopes > summary { min-height: 24px; font-size: var(--fs-sm); color: var(--fg-3); }
+.provider-scopes ul { margin: 0; padding-left: 18px; font-size: var(--fs-sm); color: var(--fg-3); line-height: 1.6; }
+.provider-scopes code { font-family: var(--font-mono); }
 .ai-test-msg {
-  flex: 1; min-width: 0; font-size: 12px; color: var(--fg-3);
+  flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--fg-3);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.ai-test-msg.ok { color: var(--feat); }
-.ai-test-msg.fail { color: var(--removed); }
+.ai-test-msg.ok { color: var(--fg-2); }
+.ai-test-msg.ok .ai-status-icon { color: var(--added); }
+.ai-test-msg.fail { color: var(--danger); }
 
 /* === UX polish === */
 .app-right { min-width: 0; }
@@ -378,8 +397,8 @@
   width: 14px; height: 14px; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center; color: var(--fg-3);
 }
-.sb-row.head .sb-row-icon { color: var(--accent-2); }
-.sidebar-tag-row .sb-row-icon { color: var(--fix); }
+.sb-row.head .sb-row-icon { color: var(--fg-2); }
+.sidebar-tag-row .sb-row-icon { color: var(--fg-3); }
 .sb-row-name {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: var(--fs-sm); color: var(--fg-2);
@@ -392,17 +411,16 @@
 .sb-row.sidebar-remote-group { cursor: default; height: 26px; padding-top: 0; padding-bottom: 0; font-size: inherit; }
 .sb-row.sidebar-remote-group:hover { background: transparent; }
 .sb-row.sidebar-remote-group .sb-row-name { color: var(--fg-3); }
-.sidebar-ab { font-size: var(--fs-xs); }
 .sidebar-badge { font-size: var(--fs-xs); }
 .head-pill { font-size: var(--fs-xs); font-weight: 600; }
 
 /* === UX polish 2: repo tabs shrink with ellipsis, overflow menu === */
 .titlebar-tabs { flex: 0 1 auto; min-width: 0; }
 .titlebar-right { margin-left: auto; }
-.repo-tab { flex: 0 1 200px; min-width: 88px; max-width: 220px; }
+.repo-tab { flex: 0 1 auto; width: auto; min-width: 96px; max-width: 220px; }
 .repo-tab-name { flex: 0 1 auto; min-width: 24px; white-space: nowrap; }
 .repo-tab-hint { flex: 0 1 auto; min-width: 0; }
-.repo-tab-branch { flex: 0 1 auto; min-width: 0; margin-left: auto; }
+.repo-tab-branch { flex: 0 1 auto; min-width: 0; margin-left: 2px; }
 .repo-tab-close { margin-left: 2px; }
 .repo-tab:hover .repo-tab-close,
 .repo-tab:focus-within .repo-tab-close,
@@ -416,7 +434,8 @@
 .sb-conflicted { color: var(--removed); font-weight: 600; }
 .sb-predict {
   display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 2px 8px; border: 0; border-radius: var(--radius-sm);
-  background: color-mix(in oklch, var(--fix) 14%, transparent); color: var(--fix); font: inherit; cursor: pointer;
+  /* The tint carries the hue; --fix text on it measured 3.4-4.4:1. */
+  background: color-mix(in oklch, var(--fix) 14%, transparent); color: var(--fg-2); font: inherit; cursor: pointer;
 }
 .sb-predict:hover, .sb-predict[aria-expanded="true"] { background: color-mix(in oklch, var(--fix) 24%, transparent); }
 .cp-popover {
@@ -452,24 +471,28 @@
 .welcome-inner { width: 100%; max-width: 640px; display: flex; flex-direction: column; gap: 24px; }
 .welcome-title { margin: 0; font-size: 22px; font-weight: 600; color: var(--fg); letter-spacing: -0.01em; }
 .welcome-sub { margin: 6px 0 0; font-size: var(--fs-md); color: var(--fg-3); line-height: 1.5; }
-.welcome-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.welcome-primary { display: flex; }
+.welcome-actions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .welcome-action {
-  display: flex; align-items: center; gap: 12px; padding: 14px 16px; text-align: left;
-  border: 1px solid var(--border-strong); border-radius: var(--radius-lg); background: var(--bg-2);
-  color: var(--fg); cursor: pointer; font-family: var(--font-ui); transition: background 120ms, border-color 120ms;
+  width: 100%; display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; text-align: left;
+  border: 0; border-radius: var(--radius-md); background: transparent;
+  color: var(--fg); cursor: pointer; font-family: var(--font-ui); transition: background 120ms;
 }
-.welcome-action:hover { background: var(--bg-3); border-color: color-mix(in oklch, var(--accent) 45%, var(--border-strong)); }
+.welcome-action:hover { background: var(--bg-2); }
 .welcome-action-icon {
-  width: 36px; height: 36px; flex-shrink: 0; border-radius: var(--radius-md);
+  width: 16px; height: 16px; flex-shrink: 0;
   display: inline-flex; align-items: center; justify-content: center;
-  background: var(--accent-soft); color: var(--accent-2);
+  background: none; color: var(--fg-3);
 }
-.welcome-action-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.welcome-action-title { font-size: var(--fs-md); font-weight: 600; }
-.welcome-action-sub { font-size: var(--fs-xs); color: var(--fg-3); }
+.welcome-action-title { flex: 1; min-width: 0; font-size: var(--fs-md); font-weight: 500; }
+.welcome-action-kbd {
+  font-family: var(--font-mono); font-size: var(--fs-2xs); color: var(--fg-3);
+  padding: 1px 6px; border-radius: var(--radius-sm); background: var(--bg-2); border: 1px solid var(--border-strong);
+}
+.welcome-drop-hint { margin: -16px 0 0; padding: 0 10px; font-size: var(--fs-sm); color: var(--fg-3); }
 .welcome-section-title {
-  margin: 0 0 6px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0.06em;
-  text-transform: uppercase; color: var(--fg-3);
+  margin: 0 0 6px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0;
+  text-transform: none; color: var(--fg-3);
 }
 .welcome-recent { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .welcome-recent-row {
@@ -489,11 +512,6 @@
   flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-4);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.welcome-drop {
-  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 18px;
-  border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg);
-  color: var(--fg-3); font-size: var(--fs-sm);
-}
 .welcome-tips summary { cursor: pointer; font-size: var(--fs-sm); color: var(--fg-3); width: fit-content; border-radius: var(--radius-sm); }
 .welcome-tips summary:hover { color: var(--fg); }
 .welcome-tips-list { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 10px 0 0; font-size: var(--fs-sm); }
@@ -505,13 +523,7 @@
 }
 
 /* === UX polish 2: pull request panel === */
-.pr-header-icon { display: inline-flex; color: var(--accent-2); }
-.pr-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 20px 16px; }
-.pr-empty-icon { color: var(--fg-3); }
-.pr-empty-title { margin: 0; font-size: var(--fs-md); font-weight: 600; color: var(--fg); }
-.pr-empty-text { margin: 0; font-size: var(--fs-sm); line-height: 1.55; color: var(--fg-3); }
-.pr-empty-text code { font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-2); }
-.pr-empty-actions { display: flex; gap: 8px; margin-top: 4px; }
+.pr-header-icon { display: inline-flex; color: var(--fg-3); }
 
 /* === UX polish 2: resizable panels === */
 /* Effective widths: the user's size (or the responsive default), capped so the center
@@ -539,21 +551,24 @@
 .split-graph, .split-terminal { position: relative; flex-shrink: 0; margin: -2px 0; }
 .app-center-body.has-diff > .gr { flex: 0 0 calc(var(--graph-split, 0.58) * 100%); min-height: 120px; }
 .app-center-body.has-diff > .diff-viewer { flex: 1 1 0; min-height: 120px; }
-.terminal-panel { height: var(--terminal-h, 280px); max-height: 70vh; }
+/* The default leaves 520px to the rest of the window: about 8 rows of 30px at 1024x640 beside ~270px of chrome;
+   a height the user dragged is kept as set. */
+.terminal-panel { height: var(--terminal-h, min(280px, max(120px, 100vh - 520px))); max-height: 70vh; }
 
 /* === UX polish 2: filter bar fits narrow centers; tab names keep priority === */
-.filter-search { min-width: 0; }
+.filter-search { min-width: 0; max-width: 560px; }
 .filter-input { min-width: 0; }
-.filter-ai-pill { flex-shrink: 0; white-space: nowrap; }
-@media (max-width: 1279px) { .filter-ai-pill-text { display: none; } }
+.filter-kbd {
+  flex-shrink: 0; margin-right: 6px; padding: 0 5px; border-radius: var(--radius-sm);
+  font-family: var(--font-mono); font-size: var(--fs-2xs); line-height: 16px; color: var(--fg-4);
+  border: 1px solid var(--border); pointer-events: none;
+}
 .repo-tab { overflow: hidden; }
 .repo-tab-name { flex: 0 0 auto; max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
 .repo-tab-hint, .repo-tab-branch { flex-shrink: 40; }
-/* Narrow tabs drop the branch, then the disambiguation hint, rather than showing one letter of each */
-.repo-tab { container: rtab / inline-size; width: 200px; }
-@container rtab (max-width: 160px) { .repo-tab-branch { display: none; } }
-@container rtab (max-width: 70px) { .repo-tab-hint { display: none; } }
+/* Tabs size to their content (no inline-size container: it would collapse them to min-width); the branch shrinks first */
 .repo-tab-hint { min-width: 26px; }
+.repo-tab-branch { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* === Collapsible side panels (Ctrl/⌘+J, Ctrl/⌘+K) === */
 .app-main.sidebar-hidden { --sb-eff: 0px; }
@@ -578,6 +593,8 @@
   border-radius: var(--radius-xl); box-shadow: var(--shadow-pop);
 }
 .palette-input-row { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
+/* The standard 2px ring, drawn on the row because the input itself has no border (it is always focused). */
+.palette-input-row:focus-within { outline: 2px solid var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-xl) var(--radius-xl) 0 0; }
 .palette-crumb {
   flex-shrink: 0; border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-2);
   border-radius: var(--radius-sm); padding: 2px 8px; font-size: 12px; cursor: pointer; white-space: nowrap;
@@ -590,16 +607,17 @@
 .palette-list { overflow-y: auto; padding: 4px; min-height: 40px; }
 .palette-option {
   display: flex; align-items: center; gap: 10px;
-  padding: 6px 10px; border-radius: var(--radius-md); cursor: pointer; color: var(--fg);
+  padding: 6px 10px; border-radius: var(--radius-md); cursor: pointer; font-size: var(--fs-md); color: var(--fg-2);
 }
-.palette-option.active { background: var(--accent-soft, var(--bg-3)); }
-.palette-option.disabled { color: var(--fg-3); }
+/* The active row reads in full ink on its tint; the others stay a step quieter. */
+.palette-option.active { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); }
+.palette-option.disabled { color: var(--fg-4); }
 .palette-main { display: flex; align-items: baseline; gap: 8px; flex: 1; min-width: 0; overflow: hidden; }
 .palette-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 70%; }
 .palette-detail { color: var(--fg-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.palette-reason { color: var(--fg-3); font-size: 11.5px; font-style: italic; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.palette-hit { background: transparent; color: var(--accent-2, var(--accent)); font-weight: 600; }
-.palette-tag { flex-shrink: 0; font-size: 11px; color: var(--fg-3); border: 1px solid var(--border); border-radius: 999px; padding: 0 6px; }
+.palette-reason { color: var(--fg-3); font-size: var(--fs-sm); font-style: normal; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.palette-hit { background: none; color: var(--fg); font-weight: 600; }
+.palette-tag { flex-shrink: 0; font-size: var(--fs-xs); color: var(--fg-3); border: 1px solid var(--border); border-radius: 4px; padding: 0 6px; }
 .palette-kbd, .palette-footer kbd {
   flex-shrink: 0; font-family: 'Geist Mono', monospace; font-size: 11px; color: var(--fg-3);
   background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 1px 5px;
@@ -623,76 +641,262 @@
 .repo-tab.grouped.group-start { border-top-left-radius: var(--radius-md); border-bottom-left-radius: var(--radius-md); }
 .repo-tab.grouped.group-end { border-top-right-radius: var(--radius-md); border-bottom-right-radius: var(--radius-md); }
 .repo-tab.grouped:not(.active) { background: color-mix(in oklch, var(--tab-group-color) 8%, transparent); }
-.repo-tab.grouped.group-start::before {
-  content: attr(data-group);
-  position: absolute; left: 8px; top: 0;
-  font-size: 9px; line-height: 1; letter-spacing: 0.02em;
-  color: var(--tab-group-color); opacity: 0; transition: opacity 120ms linear;
-  pointer-events: none;
-}
-.repo-tab.grouped.group-start:hover::before { opacity: 0.9; }
-.gmenu-section { padding: 8px 8px 3px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--fg-3); }
+.gmenu-section { padding: 8px 8px 3px; font-size: var(--fs-xs); font-weight: 600; text-transform: none; letter-spacing: 0; color: var(--fg-3); }
 
 /* === Settings › Shortcuts (custom key bindings) === */
 .keybind-toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+/* The search stays in reach down a long list: pinned to the top of the scrolling tab (whose 14px top padding it covers). */
+.keybind-toolbar { position: sticky; top: -14px; z-index: 1; background: var(--bg); padding: 14px 0 8px; margin-top: -14px; }
 .keybind-toolbar .form-input { flex: 1; }
-.keybind-row { gap: 10px; }
+/* A hairline, not a border: the pinned search stays apart from the rows scrolling under it without shifting them. */
+.keybind-toolbar { box-shadow: 0 1px 0 var(--border); }
+.keybind-row { gap: 10px; position: relative; }
 .keybind-settings .shortcut-group { margin-top: 14px; }
 .keybind-settings .shortcut-group > .settings-section-title { padding: 0 8px 4px; color: var(--fg-2); border-bottom: 1px solid var(--border); margin-bottom: 4px; }
 .keybind-row .shortcut-action { flex: 1; min-width: 0; }
-.keybind-row.recording { outline: 1px solid var(--focus-ring); }
 .keybind-keys { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
-.keybind-recording { color: var(--fg-2); border-color: var(--accent); font-style: italic; }
-.keybind-none { font-size: 11.5px; color: var(--fg-4); font-style: italic; }
-.keybind-custom { margin-left: 6px; font-size: 10.5px; color: var(--accent-2, var(--accent)); border: 1px solid currentColor; border-radius: 999px; padding: 0 5px; }
+.keybind-recording { color: var(--fg-2); border-color: var(--focus-ring); font-style: normal; }
+.keybind-custom { margin-left: 6px; font-size: var(--fs-xs); color: var(--fg-3); border: 1px solid var(--border-strong); border-radius: 999px; padding: 0 5px; }
 .keybind-actions { display: flex; gap: 4px; flex-shrink: 0; }
 .keybind-btn {
   border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-2);
-  border-radius: var(--radius-sm); font-size: 11.5px; padding: 2px 8px; cursor: pointer; font-family: inherit;
+  border-radius: var(--radius-sm); font-size: var(--fs-sm); padding: 2px 8px; cursor: pointer; font-family: inherit;
+  min-height: 24px;
 }
 .keybind-btn:hover { background: var(--bg-3); color: var(--fg); }
-.keybind-problem { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 8px 8px; font-size: 12px; color: var(--removed); }
+/* A column of identical bordered buttons is noise: the row's own buttons surface on hover or focus, and the conflict
+   notice's buttons follow the same grammar (filled chips under borderless Change / Remove read as another control). */
+.keybind-row .keybind-btn, .keybind-row:hover .keybind-btn, .keybind-row:focus-within .keybind-btn { border-color: transparent; background: transparent; }
+.keybind-row .keybind-btn:hover { background: var(--bg-3); }
+/* Transparent, not hidden: the buttons keep their place in the tab order and appear on the row being used. */
+.keybind-row:not(:hover, :focus-within, .recording) .keybind-btn { opacity: 0; }
+/* A built-in key's context reads under the action's name; (0,2,0) beats shell.css's inline margin. */
+.shortcut-action > .keybind-note { display: block; margin: 2px 0 0; }
+.keybind-problem .keybind-btn { border-color: transparent; background: transparent; }
+.keybind-problem .keybind-btn:hover { border-color: var(--border-strong); color: var(--fg); }
 
 /* === Settings modal layout: fixed-height shell, nav and content scroll independently === */
-.modal-body:has(> .settings-layout) { overflow: hidden; padding: 0; display: flex; flex-direction: column; }
-.settings-layout { flex: 1; min-height: 0; height: min(600px, calc(82vh - 124px)); }
-.settings-nav { overflow-y: auto; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
-.settings-nav-item { flex-shrink: 0; }
-.settings-content { padding: 14px 18px 18px; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
-.settings-tab-title { font-size: 15px; font-weight: 600; color: var(--fg); margin: 0 0 10px; }
+.modal-body:has(> .settings-layout) { overflow: hidden; padding: 0; display: flex; flex-direction: column; min-height: 0; }
+/* Basis auto, not flex: 1: with a 0% basis inside a frame of no definite height the body took its content size and the dialog changed height on every tab. */
+.settings-layout { flex: 0 1 auto; min-height: 0; height: min(600px, calc(100vh - 156px)); }
+/* The scroll padding and margin keep the last item and its focus ring clear of the nav's bottom edge on a window
+   shorter than the minimum; (0,2,0) so the compact padding of forms.css does not drop the bottom inset. */
+.settings-nav { overflow-y: auto; min-height: 0; scroll-padding-block: 8px; }
+.settings-layout > .settings-nav { padding-bottom: 8px; }
+.settings-nav-item { flex-shrink: 0; scroll-margin-block: 4px; }
+/* Group labels, not controls: quieter than the items, the group gap carried by their top margin. */
+.settings-nav-heading { font-size: var(--fs-xs); font-weight: 500; color: var(--fg-3); line-height: 16px; padding: 0 10px; margin-top: 8px; margin-bottom: 4px; letter-spacing: .01em; }
+.settings-nav-heading:first-child { margin-top: 0; }
+/* About is not part of any group: it closes the column. */
+.settings-nav-item.settings-nav-end { margin-top: auto; }
+/* A stable gutter: short and long tabs keep one right edge instead of shifting 10px when the scrollbar appears. */
+.settings-content { padding: 14px 18px 18px; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
+.settings-tab-title { font-size: var(--fs-lg); font-weight: 600; color: var(--fg); margin: 0 0 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
 .settings-content .settings-section { padding-top: 0 !important; }
 
+/* One rhythm: 4px label to control and control to hint, 8px between stacked items, 16px before a new field, 24px before a group title.
+   The section's flex gap is dropped because margins would add to it. Order matters: each line beats the previous one where they overlap. */
+.settings-content .settings-section { gap: 0; }
+.settings-content .settings-section > * + * { margin-top: 8px; }
+.settings-content .settings-section > * + :is(label.form-label, span.form-label, .form-checkbox, .lc-row) { margin-top: 16px; }
+.settings-content .settings-section > .form-checkbox + .form-checkbox { margin-top: 8px; }
+.settings-content .settings-section > :is(label, span).form-label + * { margin-top: 0; }
+.settings-content .settings-section > * + .settings-hint { margin-top: 4px; }
+
+/* One heading style and one field-label style; hierarchy from size, colour and space. Placed after the rhythm block so the title margin wins. */
+.settings-content .settings-section-title,
+.settings-content .sg-section h3 { font-size: var(--fs-md); font-weight: 600; color: var(--fg); letter-spacing: 0; text-transform: none; margin: 24px 0 0; }
+/* The first group of a tab sits right under the tab title. */
+.settings-content > .settings-tab-title + .settings-section > .settings-section-title:first-child,
+.settings-content > .settings-tab-title + * > .sg-section:first-child h3 { margin-top: 0; }
+/* The Accounts blocks are spaced by their 8px flex gap: 8 + 16 keeps the 24px before a group title. */
+.settings-content .settings-accounts .settings-section-title { margin-top: 16px; }
+.settings-content .settings-accounts > .settings-section:first-child > .settings-section-title:first-child { margin-top: 0; }
+/* Heading rows: the row carries the group gap, so its button centres on the heading text instead of on the heading's margin. */
+/* 20px, not 24px: the 28px row already centres the 13px title with about 4px above it, so the glyphs keep the rhythm of plain titles. */
+.settings-content :is(.settings-section, .sg-section, .gp-profiles) > .lc-row:has(> :is(h3, .settings-section-title)) { margin-top: 20px; align-items: center; min-height: 28px; }
+.settings-content .settings-accounts :is(.settings-section, .gp-profiles) > .lc-row:has(> :is(h3, .settings-section-title)) { margin-top: 12px; }
+.settings-content .lc-row > :is(h3, .settings-section-title) { margin: 0; }
+/* A sub-section's first control sits a field gap under its heading, as in the plain sections (it touched the h3). */
+.settings-content .sg-section > h3 + :is(.gc-scope, span.form-label, label.form-label, .lc-row) { margin-top: 16px; }
+/* The active card already has a 1px ink ring: the preview's own inset ring inside it doubled the frame. */
+.theme-card.active .theme-card-preview { box-shadow: none; }
+.gp-profiles { display: flex; flex-direction: column; gap: 10px; }
+/* Flat like the other Accounts rows: a hairline frame, no fill. */
+.gp-editor { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: transparent; }
+.gp-editor-actions { display: flex; gap: 6px; justify-content: flex-end; }
+/* 4px from the field to its error, as everywhere in Settings: the 8px gap plus the error's own margin made 12px. */
+.gp-editor > .form-input + .form-error { margin-top: -4px; }
+/* A field after the signing switch starts a new field: 8px on top of the editor's 8px gap makes the 16px field gap. */
+.gp-editor .form-checkbox + label.form-label { margin-top: 8px; }
+/* A repository setting's first control sits a stacked-item gap under its group title. */
+.repo-settings .settings-section-title + * { margin-top: 8px; }
+/* An email is prose, not a fingerprint. */
+.gp-profile .sg-key-meta { font-family: inherit; }
+.gp-profile .keybind-btn { border-color: transparent; background: transparent; }
+.gp-profile .keybind-btn:hover { background: var(--bg-3); color: var(--fg); }
+/* One height for section and list-row actions; 32px stays for buttons beside a 32px field. */
+.settings-content .lc-row:has(> :is(h3, .settings-section-title)) > :is(.btn-secondary, .btn-primary),
+.settings-content :is(.rm-btn, .sg-key .btn-secondary) { height: 28px; min-height: 28px; padding: 0 10px; font-size: var(--fs-sm); }
+/* A button beside a field takes the field's height; the 28px tier above is for list rows and heading rows. */
+.settings-content .gc-field > .gc-actions > .rm-btn { height: var(--btn-h, 32px); min-height: var(--btn-h, 32px); padding: 0 12px; }
+.settings-content :is(.self-hosted-row, .lc-row, .provider-token-row) > .provider-btn { min-height: var(--btn-h, 32px); padding: 0 12px; font-size: var(--fs-md); }
+.settings-content label.form-label, .settings-content span.form-label { font-size: var(--fs-sm); font-weight: 500; color: var(--fg-2); }
+
+/* Hints: readable size and measure, scoped so other panels that reuse the class keep theirs. */
+.settings-content .settings-hint, .repo-settings .settings-hint { font-size: var(--fs-sm); color: var(--fg-3); line-height: 1.5; max-width: 72ch; }
+/* Restated at this specificity: the rule above would otherwise turn error hints grey. */
+:is(.settings-content, .repo-settings) .settings-hint.error { color: var(--danger); }
+/* A warning, not a failure: ink text with an amber warning icon; a whole amber sentence read as an alert. */
+.settings-content .settings-hint.warn { color: var(--fg-2); display: flex; gap: 6px; align-items: baseline; }
+.settings-content .settings-hint.warn > svg { flex: none; transform: translateY(1px); color: var(--warn); }
+.settings-content .sg-section .settings-hint + .lc-grid2, .repo-settings .settings-hint + .form-label { margin-top: 16px; }
+.settings-content .form-checkbox { font-size: var(--fs-md); }
+/* A switch sits on the first line of its label, not between the lines of a label that wraps: 2px = (20 - 16) / 2. */
+.settings-content .form-checkbox, .repo-settings .form-checkbox { align-items: flex-start; line-height: 20px; }
+.settings-content .form-checkbox > input[type="checkbox"], .repo-settings .form-checkbox > input[type="checkbox"] { margin-top: 2px; }
+/* One source for the group gap (the heading's 24px): wrapper margins added 4-10px more on some tabs. */
+.settings-content .sg-section, .settings-content .self-hosted { margin-top: 0; }
+/* Two-column forms end where the config rows end (440px field + 8px + 132px action slot). */
+.settings-content .sg-section .lc-grid2, .settings-content .sg-form > .form-input { max-width: 580px; }
+/* Rows of short fields (font size, line height, cursor, scrollback). */
+.settings-fields-row { display: flex; gap: 24px; flex-wrap: wrap; }
+/* After the settings hint rule, at its specificity: the preview line shows the code font, not the hint size. */
+.settings-content .settings-code-preview { font-family: var(--code-font, var(--font-mono)); font-size: var(--code-size, 12px); }
+/* The preview belongs to the font above it: the size fields after it start a new field. */
+.settings-content .settings-section > .settings-code-preview + .settings-fields-row { margin-top: 16px; }
+
+/* Field widths on a four-step scale. */
+:is(.settings-content, .repo-settings) .w-num { width: 96px; }
+:is(.settings-content, .repo-settings) .w-sm { width: 160px; }
+:is(.settings-content, .repo-settings) .w-md { width: 260px; }
+:is(.settings-content, .repo-settings) .w-lg { width: 100%; max-width: 440px; }
+/* Every select in a tab shares one width, so the tab keeps one right edge (short values fit either width). */
+:is(.settings-content, .repo-settings) select.w-sm { width: 260px; }
+.settings-content .lc-row > span.form-label { margin: 0; }
+.settings-content .lc-grid2 .form-input { width: 100%; box-sizing: border-box; }
+.repo-settings-reset { margin-right: auto; }
+/* Path rows end where Target branches ends (440px), so text fields share one right edge; selects keep the shared select width. */
+.repo-settings .lc-row { max-width: 440px; }
+.repo-settings .lc-row > .form-input { flex: 1; min-width: 0; }
+/* Host rows stack as one list, closer than separate fields. */
+.settings-content .settings-section > .lc-row.hh-row { margin-top: 6px; }
+.lc-row > .lc-push { margin-left: auto; }
+/* A link on its own in a row (Revert to …) is not inside a sentence: it gets the 24px target. */
+.lc-row > .link-btn { min-height: 24px; display: inline-flex; align-items: center; }
+/* Git config rows: field capped like other text fields, then a fixed action slot. */
+.gc-field { display: grid; grid-template-columns: minmax(0, 440px) 132px; gap: 8px; align-items: center; }
+.gc-field > .form-input { width: 100%; min-width: 0; box-sizing: border-box; }
+.gc-field > .gc-actions { justify-content: flex-start; min-width: 0; }
+/* A headed group (maintenance) takes its gap from its title alone, and its button sits a stacked-item gap under the
+   description; lifecycle.css's 10px applies to neither. Plain config rows keep the 8px rhythm. */
+.settings-section .gc-row:has(> .settings-section-title:first-child) { margin-top: 0; }
+.gc-row > .settings-hint + .lc-row { margin-top: 8px; }
+/* Each config row is its own field: a field gap between rows, not lifecycle.css's 10px. */
+.gc-row + .gc-row { margin-top: 16px; }
+.gc-scope { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+/* Workspace card: Open all on the left, the card's menu at the right edge. */
+.rm-ws-actions { min-height: 28px; }
+.rm-ws-actions > .rm-ws-more { margin-left: auto; width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; }
+
+/* Mono made the spaces of the date example read as double spaces. */
+.settings-example { color: var(--fg-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
 /* === Settings › Shortcuts refinements === */
-.shortcut-row.keybind-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, auto) 170px; align-items: center; }
-.keybind-actions { justify-content: flex-end; }
-.keybind-keys { justify-content: flex-end; }
-.keybind-none { color: var(--fg-3); }
-.keybind-row.recording { background: var(--accent-soft); outline: 1px solid var(--accent); }
-.keybind-row.conflict { background: var(--bg-3); outline: 1px solid var(--accent-soft-2); }
-.keybind-problem { color: var(--fg-2); background: var(--accent-soft); border-radius: var(--radius-sm); margin: 0 0 4px; padding: 6px 8px; }
+.shortcut-row.keybind-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, auto) 48px; align-items: center; }
+/* A fixed slot, end-aligned: the keys column keeps one right edge whether Remove, Reset, both or neither are shown. */
+.keybind-actions { width: 48px; justify-content: flex-end; }
+.keybind-keys { justify-content: flex-end; justify-self: end; border: 0; background: transparent; padding: 2px; border-radius: var(--radius-sm); cursor: pointer; font: inherit; color: inherit; min-height: 24px; align-items: center; }
+.keybind-keys:hover { background: var(--bg-3); }
+/* An unbound action's affordance appears on the row being used only. */
+.keybind-row:not(:hover, :focus-within) .keybind-add { visibility: hidden; }
+.keybind-add { color: var(--fg-3); }
+.keybind-icon-btn { width: 24px; height: 24px; min-height: 24px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+/* Two 24px targets are wider than the 48px slot: the actions overlay the row's right edge instead of widening the column,
+   and hidden ones never catch a click meant for the keys under them. */
+.keybind-actions { position: absolute; right: 0; width: auto; gap: 4px; background: var(--bg); padding-left: 4px; }
+.keybind-row.recording .keybind-actions { background: var(--bg-3); }
+.keybind-row:not(:hover, :focus-within, .recording) .keybind-actions { pointer-events: none; }
+/* A link on its own after a provider hint is a target, not a word in a sentence. */
+.provider-hint > .link-btn { min-height: 24px; display: inline-flex; align-items: center; }
+.keybind-row.recording { background: var(--bg-3); outline: 1px solid var(--focus-ring); }
+.keybind-row.conflict { background: none; outline: none; }
+/* Grid, not wrapping flex: the sentence wraps inside its own column and the two actions stay together on the right. */
+.keybind-problem { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; column-gap: 8px; font-size: var(--fs-sm); color: var(--fg-2); background: none; border-radius: var(--radius-sm); margin: 0 0 4px; padding: 6px 8px; }
+.keybind-problem-icon { display: inline-flex; color: var(--warn); }
+.keybind-problem-actions { display: inline-flex; gap: 4px; }
 .settings-hint.notice { color: var(--fg-2); }
+/* The update result stays rendered as an empty live region: collapse it, never display: none, which would drop it from the accessibility tree. */
+.settings-content .settings-section > .settings-hint.notice:empty { margin: 0; padding: 0; }
 .settings-hint-gap { margin-top: 6px; }
+/* A hint that starts a new group, not a line of the field above it. */
+.settings-content .settings-section > .settings-hint.settings-hint-group { margin-top: 16px; }
 .about-head { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }
 .about-head img { width: 56px; height: 56px; border-radius: 12px; }
-.about-name { font-size: 18px; font-weight: 600; color: var(--fg); }
-.about-version { font-size: 12px; color: var(--fg-3); font-family: 'Geist Mono', monospace; }
-.about-links { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12.5px; }
-.form-input.invalid { border-color: var(--removed); }
-.gc-key { margin-left: 6px; font-family: 'Geist Mono', monospace; font-size: 10.5px; font-weight: 400; color: var(--fg-4); }
+.about-name { font-size: var(--fs-xl); font-weight: 600; color: var(--fg); }
+.about-version { font-size: var(--fs-sm); color: var(--fg-3); font-family: var(--font-mono); }
+.about-links { display: flex; gap: 12px; flex-wrap: wrap; font-size: var(--fs-md); }
+.gc-key { margin-left: 6px; font-family: var(--font-mono); font-size: var(--fs-xs); font-weight: 400; color: var(--fg-3); }
 
-/* === AI provider modal === */
+/* === Settings › AI provider form === */
+/* The tab's one action row stays pinned to the bottom of the scrolling tab, so Save and its state are in view from any field.
+   The negative margins and bottom offset cancel .settings-content's 18px padding; the test result may wrap, it is read after a click. */
+.settings-content .settings-section > .ai-settings-actions { position: sticky; bottom: -18px; z-index: 1; margin: 24px -18px -18px; padding: 8px 18px; background: var(--bg); border-top: 1px solid transparent; }
+/* The hairline marks pending changes: at rest the row is part of the page, not a toolbar. */
+.settings-content .settings-section > .ai-settings-actions.is-dirty { border-top-color: var(--border); }
+.ai-settings-actions > .ai-test-msg:empty { flex: 0 0 0; }
+.ai-settings-actions > .modal-why { margin-left: auto; text-align: right; }
+/* Save keeps one place whether or not a reason is shown before it. */
+.ai-settings-actions > .btn-primary { margin-left: auto; }
+.ai-settings-actions > .modal-why + .btn-primary { margin-left: 0; }
+/* A field focused by Tab is never left under the pinned action row. */
+.settings-content:has(.ai-settings-actions) { scroll-padding-bottom: 64px; }
+/* Each field is its own .modal-form: one that opens on a label starts a new field, 16px after the note or link above it as everywhere in Settings. */
+.settings-content .ai-settings-body > .modal-form + .modal-form:has(> label.form-label:first-child),
+.ai-settings-body :is(.ai-note, .settings-link) + label.form-label { margin-top: 16px; }
+.ai-settings-body h3.settings-section-title + * { margin-top: 8px; }
+/* The template cards share one row: a long example is cut, not wrapped onto a second line in one card only. */
+.ai-template-grid > .ai-provider-card { min-width: 0; }
+.ai-template-grid .provider-card-count { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ai-provider-card { position: relative; }
-.ai-provider-card.active { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+/* The selection grammar of the nav and segments: a 10% ink fill plus the check, no ring (a ring weighed like focus). */
+.ai-provider-card.active { background: color-mix(in oklch, var(--fg) 10%, transparent); border-color: var(--border-strong); box-shadow: none; }
 .ai-provider-card:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.provider-card-check { position: absolute; top: 6px; right: 8px; font-size: 12px; color: var(--accent-2, var(--accent)); }
-.ai-key-status { font-size: 12px; color: var(--fg-3); margin-top: 4px; }
-.ai-key-status.ok { color: var(--feat); }
-.modal-footer:has(> .ai-test-msg) { flex-wrap: wrap; }
-.modal-footer > .ai-test-msg { order: -1; flex: 1 0 100%; white-space: normal; overflow: visible; }
-.modal-footer > .ai-test-msg:empty { display: none; }
-.model-combobox::after { content: ''; position: absolute; right: 12px; top: 50%; width: 6px; height: 6px; margin-top: -5px; border-right: 1.5px solid var(--fg-3); border-bottom: 1.5px solid var(--fg-3); transform: rotate(45deg); pointer-events: none; }
-.model-combobox > .form-input { padding-right: 30px; }
-.model-list-status { font-size: 12px; color: var(--fg-3); }
+/* The check keeps selection from being signalled by colour alone; neutral so the card carries one accent mark. */
+.provider-card-check { position: absolute; top: 6px; right: 8px; display: inline-flex; color: var(--fg-2); }
+.ai-template-grid { display: flex; gap: 8px; }
+.ai-template-grid > .ai-provider-card { flex: 1; }
+.ai-status-icon { display: inline-flex; flex: none; margin-right: 6px; vertical-align: -1px; }
+.ai-key-status { font-size: var(--fs-sm); color: var(--fg-3); margin-top: 4px; }
+.ai-key-status.ok { color: var(--fg-2); }
+.ai-key-status.ok .ai-status-icon { color: var(--added); }
+/* The select chevron (forms.css): the same two 5px stroked bands, 10-20px from the right edge. */
+.model-combobox::after {
+  content: ''; position: absolute; right: 10px; top: 50%; width: 10px; height: 5px; margin-top: -2.5px; pointer-events: none;
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - .75px), var(--fg-3) calc(50% - .75px), var(--fg-3) calc(50% + .75px), transparent calc(50% + .75px)),
+    linear-gradient(135deg, transparent calc(50% - .75px), var(--fg-3) calc(50% - .75px), var(--fg-3) calc(50% + .75px), transparent calc(50% + .75px));
+  background-position: 0 0, 5px 0; background-size: 5px 5px; background-repeat: no-repeat;
+}
+.model-combobox > .form-input { padding-right: 28px; width: 100%; box-sizing: border-box; }
+.model-list-status { font-size: var(--fs-sm); color: var(--fg-3); }
 
 /* The centre column already draws the border: a second one beside the missing-repo card reads as a stray line. */
 .app-empty-state.missing-repo { border-left: none; }
+
+/* Text for screen readers only (live regions that must exist before their text changes). */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+/* Update banner: one primary action; the rest are quiet text buttons, the error reason sits on its own line. */
+.update-banner .update-banner-text.with-detail { display: flex; flex-direction: column; justify-content: center; white-space: normal; }
+.update-banner-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-xs); color: var(--fg-3); }
+.update-banner-link, .update-banner-quiet {
+  height: 24px; padding: 0 8px; border: 0; border-radius: var(--radius-sm); background: transparent;
+  color: var(--fg-2); font: inherit; font-size: var(--fs-sm); white-space: nowrap; cursor: pointer;
+}
+.update-banner-link { text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--fg-4); }
+.update-banner-link:hover { color: var(--fg); }
+.update-banner-quiet:hover { background: var(--bg-3); color: var(--fg); }
+
+/* The tint and the frame carry the error; the text stays readable in every palette. */
+.repo-picker-error, .conflict-details-error, .ai-load-error { color: var(--fg); }

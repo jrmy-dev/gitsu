@@ -8,7 +8,9 @@ import { errorMessage, toastError } from '../../utils/errorHandler';
 import { parseRemoteUrl } from '../../utils/shellUtils';
 import { suggestRemoteName, urlProtocol, validateRemoteName } from '../../utils/remotes';
 import type { HostedRepo } from '../../utils/cloneOptions';
+import { LoadError } from '../LoadError';
 import { sortWorkspaces, workspaceBlocker, workspaceLabel, type BitbucketWorkspace } from '../../utils/bitbucketWorkspaces';
+import { lastInputModality, quietFocus } from '../../utils/a11y';
 
 export interface ForkDialogProps {
   /** The remote whose repository is forked. */
@@ -31,7 +33,7 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
   const [user] = createResource(() => provider, (p) => invoke<{ login: string } | null>('cmd_get_provider_user', { provider: p }).catch(() => null));
   // Bitbucket forks go to a workspace of the account.
   // The failure is a value: reading a failed resource would throw inside the dialog.
-  const [workspaceResult] = createResource(
+  const [workspaceResult, { refetch: refetchWorkspaces }] = createResource(
     () => (provider === 'bitbucket' && user() ? user()!.login : undefined),
     async (login): Promise<{ list: BitbucketWorkspace[]; error: string | null }> => {
       try {
@@ -59,6 +61,26 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
     return urlProtocol(props.remoteUrl) === 'ssh' && f.ssh_url ? f.ssh_url : f.https_url;
   };
   const nameError = () => validateRemoteName(remoteName(), props.existing);
+
+  // Neutral dialogs open on their primary, but "Create fork" is still disabled while the account loads, so the frame's
+  // opening focus falls back to Cancel: hand it over once it can act. A Bitbucket workspace choice takes it first.
+  let cancelBtn: HTMLButtonElement | undefined;
+  let createBtn: HTMLButtonElement | undefined;
+  let workspaceSelect: HTMLSelectElement | undefined;
+  createEffect(() => {
+    if (!user() || phase() !== 'idle') return;
+    const list = workspaces();
+    if (provider === 'bitbucket' && !list?.length) return;
+    queueMicrotask(() => {
+      const target = provider === 'bitbucket' && list!.length > 1 ? workspaceSelect : createBtn;
+      const frame = target?.closest('.modal-frame');
+      const active = document.activeElement;
+      // Only the opening fallbacks (Cancel, the frame, or focus still outside) are replaced, never a user's choice.
+      if (!target || target.disabled || !frame || (frame.contains(active) && active !== cancelBtn && active !== frame)) return;
+      target.focus();
+      if (lastInputModality() === 'pointer') quietFocus(target);
+    });
+  });
 
   async function start() {
     if (!provider || !user() || phase() !== 'idle' || workspaceProblem()) return;
@@ -122,9 +144,9 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
       onSubmit={() => (phase() === 'ready' ? addRemote() : start())}
       footer={
         <>
-          <button class="btn-secondary" disabled={busy()} onClick={closeModal}>{phase() === 'ready' ? 'Done' : 'Cancel'}</button>
+          <button ref={cancelBtn} class="btn-secondary" disabled={busy()} onClick={closeModal}>{phase() === 'ready' ? 'Done' : 'Cancel'}</button>
           <Show when={phase() === 'ready'} fallback={
-            <button class="btn-primary" disabled={!provider || !user() || phase() !== 'idle' || !!workspaceProblem()} title={workspaceProblem() ?? undefined} onClick={start}>
+            <button ref={createBtn} class="btn-primary" disabled={!provider || !user() || phase() !== 'idle' || !!workspaceProblem()} aria-busy={phase() === 'forking' || phase() === 'waiting' ? 'true' : undefined} title={workspaceProblem() ?? undefined} onClick={start}>
               {phase() === 'forking' ? 'Forking…' : phase() === 'waiting' ? 'Waiting for the fork…' : 'Create fork'}
             </button>
           }>
@@ -142,19 +164,39 @@ export function ForkDialog(props: { repoId: string } & ForkDialogProps) {
             </p>
           </Show>
           <Show when={user()}>
-            {(u) => <p class="modal-hint">Creates a copy of <span class="mono">{fullName}</span> in the {LABELS[provider!]} account <strong>{u().login}</strong>, then offers to add it as a remote of this repository.</p>}
+            {(u) => (
+              <p class="modal-hint">
+                {/* Bitbucket forks go to the workspace picked below, not necessarily the signed-in account. The
+                    repository is already the subtitle, so the sentence does not name it again. */}
+                <Show when={provider !== 'bitbucket'} fallback={<>Creates a copy in the workspace chosen below, then offers to add it as a remote.</>}>
+                  Creates a copy in the {LABELS[provider!]} account {u().login}, then offers to add it as a remote.
+                </Show>
+              </p>
+            )}
           </Show>
           <Show when={provider === 'bitbucket' && user()}>
-            <label class="form-label" for="fork-workspace" style="margin-top:12px">Fork into workspace</label>
-            <select id="fork-workspace" class="form-input" value={workspace()} disabled={phase() !== 'idle' || !workspaces()?.length} onChange={e => setWorkspace(e.currentTarget.value)}>
-              <For each={workspaces() ?? []}>{(w) => <option value={w.slug}>{workspaceLabel(w)}</option>}</For>
-            </select>
-            <Show when={workspaceProblem() && !workspaceResult.loading}><span class="form-error" role="alert">{workspaceProblem()}</span></Show>
+            {/* Nothing to choose (failed request or no workspace): one load-error line instead of an empty select, as in New repository. */}
+            <Show when={workspaceResult.loading || workspaces()?.length} fallback={<>
+              <span class="form-label">Fork into workspace</span>
+              <LoadError error={workspaceProblem()} fallback="Could not list your Bitbucket workspaces" onRetry={workspaceResult()?.error ? () => void refetchWorkspaces() : undefined} />
+            </>}>
+              {/* One workspace is a fact, not a choice: a select that opens onto nothing else reads as broken. */}
+              <Show when={workspaces()?.length !== 1} fallback={<>
+                <span class="form-label">Fork into workspace</span>
+                <p class="modal-hint">{workspaceLabel(workspaces()![0])}</p>
+              </>}>
+                <label class="form-label" for="fork-workspace">Fork into workspace</label>
+                <select ref={workspaceSelect} id="fork-workspace" class="form-input" value={workspace()} disabled={phase() !== 'idle' || !workspaces()?.length} onChange={e => setWorkspace(e.currentTarget.value)}>
+                  <For each={workspaces() ?? []}>{(w) => <option value={w.slug}>{workspaceLabel(w)}</option>}</For>
+                </select>
+              </Show>
+              <Show when={workspaceProblem() && !workspaceResult.loading}><span class="form-error" role="alert">{workspaceProblem()}</span></Show>
+            </Show>
           </Show>
           <Show when={phase() === 'waiting'}><p class="merge-preview" role="status">{LABELS[provider!]} is creating the fork…</p></Show>
           <Show when={fork() && (phase() === 'ready' || phase() === 'adding')}>
             <p class="merge-preview" role="status">Fork ready: <span class="mono">{fork()!.full_name}</span></p>
-            <label class="form-label" for="fork-remote-name" style="margin-top:12px">Remote name</label>
+            <label class="form-label" for="fork-remote-name">Remote name</label>
             <input id="fork-remote-name" class="form-input mono" classList={{ invalid: !!nameError() }} value={remoteName()} onInput={e => setRemoteName(e.currentTarget.value)} />
             <Show when={nameError()}><span class="form-error">{nameError()}</span></Show>
             <p class="modal-hint mono">{forkUrl()}</p>

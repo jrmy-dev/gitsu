@@ -10,12 +10,13 @@ import { diff3Merge } from '../../utils/diff3';
 import {
   buildEditorOutput, changedConflicts, conflictForSides, conflictRegions, conflictStatus, countMarkerBlocks, editorChunkText,
   eolOf, handEditedConflicts, initialState, mergeToolReducer, outputForSave, reconcileResolutions, resolutionChoice, suggestionChunk,
-  sideDetail, sideRoles, type MergeLabels, type MergeToolAction, type MergeToolState, type SideRoles, type TakeChoice, type TextRange,
+  sideDetail, sideNote, sideRoles, splitSideSha, type MergeLabels, type MergeToolAction, type MergeToolState, type SideRoles, type TakeChoice, type TextRange,
 } from '../../utils/mergeTool';
 import { formatShortcut } from '../../keys';
 import { hasMixedEol } from '../../utils/textFile';
 import { OverflowMenu, type OverflowItem } from '../OverflowMenu';
 import { MergePane } from './MergePane';
+import { Icon } from '../../icons';
 import MergeOutputEditor, { type OutputApi } from './MergeOutputEditor';
 
 export interface MergeSources { base: string; ours: string; theirs: string }
@@ -72,6 +73,14 @@ export default function MergeTool(props: {
   const markerLabels = () => ({ a: props.labels.a || 'current', b: props.labels.b || 'incoming' });
   const roles = () => props.roles ?? sideRoles('merge');
   const detail = (label: string) => (sideDetail(label) ? ` · ${sideDetail(label)}` : '');
+  // The header shows the commit id as code and leaves the backend's note to the tooltip, so the subject stays in view.
+  const note = (label: string) => (sideNote(label) ? ` (${sideNote(label)})` : '');
+  const shownDetail = (label: string) => {
+    const d = sideDetail(label);
+    if (!d) return null;
+    const { sha, rest } = splitSideSha(d);
+    return <> · {sha ? <><code>{sha}</code>{rest}</> : rest}</>;
+  };
   // Short windows trade the secondary toolbar controls for an overflow menu, to give the panes their height.
   const media = typeof window !== 'undefined' ? window.matchMedia('(max-height: 760px)') : null;
   const [compact, setCompact] = createSignal(media?.matches ?? false);
@@ -169,7 +178,7 @@ export default function MergeTool(props: {
 
   async function confirmDiscard(title: string): Promise<boolean> {
     if (!dirty()) return true;
-    return confirm({ title, message: 'Your choices and edits in the output of this file will be lost.', confirmLabel: 'Continue', dangerConfirm: true });
+    return confirm({ title, message: 'Your choices and edits in the output of this file are lost.', confirmLabel: 'Continue', dangerConfirm: true });
   }
 
   async function toggleWhitespace() {
@@ -189,9 +198,10 @@ export default function MergeTool(props: {
     const left = countMarkerBlocks(out);
     if (left > 0) {
       const ok = await confirm({
-        title: 'Conflict markers remain',
-        message: `The output still has ${left} conflict${left === 1 ? '' : 's'} with <<<<<<< / ======= / >>>>>>> markers. Save and mark ${props.path} resolved anyway?`,
+        title: `Mark ${props.path} resolved with markers left?`,
+        message: `The output still has ${left} conflict${left === 1 ? '' : 's'} with <<<<<<< / ======= / >>>>>>> markers.`,
         confirmLabel: 'Save anyway',
+        warn: true,
       });
       if (!ok) return;
     }
@@ -262,13 +272,13 @@ export default function MergeTool(props: {
 
   const overflowItems = (): OverflowItem[] => [
     ...(noConflicts() ? [] : [
-      { label: 'Take Current for every conflict', onClick: () => void takeAll('a') },
-      { label: 'Take Incoming for every conflict', onClick: () => void takeAll('b') },
+      { label: 'Take current for every conflict', onClick: () => void takeAll('a') },
+      { label: 'Take incoming for every conflict', onClick: () => void takeAll('b') },
     ]),
     { label: 'Show Base', checked: showBase(), onClick: () => setShowBase(v => !v), title: 'Show the common ancestor', sepBefore: !noConflicts() },
     { label: 'Ignore whitespace', checked: ignoreWs(), onClick: () => void toggleWhitespace(), title: 'Lines differing only in whitespace or line endings count as unchanged (recomputes the merge)' },
     { label: 'Reset file', onClick: () => void reset(), title: 'Start this file over from the three versions' },
-    { label: 'Open in external tool', onClick: () => void openMergeTool(props.repoId, props.path), title: 'Resolve in the merge tool chosen in Settings › Tools' },
+    { label: 'External merge tool…', onClick: () => void openMergeTool(props.repoId, props.path), title: 'Resolve in the merge tool chosen in Settings › Tools' },
   ];
 
   return (
@@ -279,9 +289,9 @@ export default function MergeTool(props: {
           fallback={<span class="mt-nav-label">No conflicting changes{autoMerged() ? ` · ${autoMerged()} merged automatically` : ''}</span>}
         >
           <div class="mt-nav" role="group" aria-label="Conflict navigation">
-            <button class="diff-tool-btn icon" title={`Previous conflict (Shift+F7 or Alt+↑)`} aria-label="Previous conflict" onClick={() => navigate(-1)}>↑</button>
+            <button class="diff-tool-btn icon" title={`Previous conflict (${formatShortcut('Shift+F7')} or ${formatShortcut('Alt+ArrowUp')})`} aria-label="Previous conflict" onClick={() => navigate(-1)}>{Icon.chev(12, 'up')}</button>
             <span class="mt-nav-label" aria-live="polite">Conflict {current() + 1} of {regions().length}</span>
-            <button class="diff-tool-btn icon" title={`Next conflict (F7 or Alt+↓)`} aria-label="Next conflict" onClick={() => navigate(1)}>↓</button>
+            <button class="diff-tool-btn icon" title={`Next conflict (F7 or ${formatShortcut('Alt+ArrowDown')})`} aria-label="Next conflict" onClick={() => navigate(1)}>{Icon.chev(12, 'down')}</button>
           </div>
           <div class="mt-group">
           <Show when={!compact()}>
@@ -310,8 +320,8 @@ export default function MergeTool(props: {
           </div>
           <Show when={choice() === 'lines'}><span class="mt-hint">picked lines</span></Show>
           <Show when={!compact()}>
-            <button class="diff-tool-btn" title="Take Current for every conflict" onClick={() => void takeAll('a')}>All current</button>
-            <button class="diff-tool-btn" title="Take Incoming for every conflict" onClick={() => void takeAll('b')}>All incoming</button>
+            <button class="diff-tool-btn" data-tip="Take current for every conflict" onClick={() => void takeAll('a')}>All current</button>
+            <button class="diff-tool-btn" data-tip="Take incoming for every conflict" onClick={() => void takeAll('b')}>All incoming</button>
           </Show>
           </div>
         </Show>
@@ -322,7 +332,7 @@ export default function MergeTool(props: {
           <button class="diff-tool-btn" classList={{ active: ignoreWs() }} aria-pressed={ignoreWs()}
             title="Lines differing only in whitespace or line endings count as unchanged (recomputes the merge)" onClick={() => void toggleWhitespace()}>Ignore whitespace</button>
           <button class="diff-tool-btn" title="Start this file over from the three versions" onClick={() => void reset()}>Reset</button>
-          <button class="diff-tool-btn" title="Resolve in the merge tool chosen in Settings › Tools" onClick={() => void openMergeTool(props.repoId, props.path)}>External tool</button>
+          <button class="diff-tool-btn" title="Resolve in the merge tool chosen in Settings › Tools" onClick={() => void openMergeTool(props.repoId, props.path)}>External merge tool…</button>
           </div>
         </Show>
       </div>
@@ -331,14 +341,15 @@ export default function MergeTool(props: {
         <div class="dv-notice">This file mixes CRLF and LF line endings: saving writes {eolOf(result()) === '\r\n' ? 'CRLF' : 'LF'} everywhere.</div>
       </Show>
       <div class="mt-panes" classList={{ 'with-base': showBase() }}>
-        <MergePane side="a" title={<><span class="mt-side-a">{roles().current}</span>{detail(props.labels.a)}</>} lines={result().a} otherLines={result().b} segs={segsA()}
+        {/* The header cuts long labels with an ellipsis: the wrapper's title carries the whole text. */}
+        <MergePane side="a" title={<span class="mt-pane-title" title={`${roles().current}${detail(props.labels.a)}${note(props.labels.a)}`}><span class="mt-side-a">{roles().current}</span>{shownDetail(props.labels.a)}</span>} lines={result().a} otherLines={result().b} segs={segsA()}
           regions={result().regions} resolutions={state().resolutions} current={current()}
           onToggleLine={(c, l) => dispatch({ type: 'toggleLine', index: c, side: 'a', line: l })} onScroll={syncScroll} ref={paneRef} />
         <Show when={showBase()}>
           <MergePane side="base" title={<>Base · common ancestor</>} lines={result().base} segs={segsBase()}
             regions={result().regions} resolutions={state().resolutions} current={current()} onScroll={syncScroll} ref={paneRef} />
         </Show>
-        <MergePane side="b" title={<><span class="mt-side-b">{roles().incoming}</span>{detail(props.labels.b)}</>} lines={result().b} otherLines={result().a} segs={segsB()}
+        <MergePane side="b" title={<span class="mt-pane-title" title={`${roles().incoming}${detail(props.labels.b)}${note(props.labels.b)}`}><span class="mt-side-b">{roles().incoming}</span>{shownDetail(props.labels.b)}</span>} lines={result().b} otherLines={result().a} segs={segsB()}
           regions={result().regions} resolutions={state().resolutions} current={current()}
           onToggleLine={(c, l) => dispatch({ type: 'toggleLine', index: c, side: 'b', line: l })} onScroll={syncScroll} ref={paneRef} />
       </div>
@@ -347,6 +358,7 @@ export default function MergeTool(props: {
         <div class="mt-pane-header mt-output-header">
           <span>Output</span>
           <span class="mt-counter" classList={{ bad: markers() > 0 }} role="status">
+            <Show when={markers() > 0}><span class="mt-counter-icon" aria-hidden="true">{Icon.warning(12)}</span></Show>
             {markers() > 0 ? `${markers()} unresolved marker block${markers() === 1 ? '' : 's'}` : openCount() === 0 ? 'No markers left' : ''}
             {dirty() ? ' · modified' : ''}
           </span>

@@ -1,8 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+const setZoomSpy = vi.hoisted(() => vi.fn(() => Promise.resolve()));
+vi.mock('@tauri-apps/api/webview', () => ({ getCurrentWebview: () => ({ setZoom: setZoomSpy }) }));
 
-import { clampZoom, stepZoom, ZOOM_STEPS } from '../stores/zoomStore';
+import { clampZoom, effectiveScale, setUiScale, setZoom, stepZoom, zoomFactor, ZOOM_STEPS } from '../stores/zoomStore';
 import {
   cycleTab, groupLabel, orderTabs, parseClosedTabs, pushClosedTab, tabAtNumber, tabsToClose, MAX_CLOSED_TABS,
 } from '../utils/tabs';
@@ -28,6 +30,22 @@ describe('zoom steps', () => {
     expect(clampZoom('124')).toBe(125);
     expect(clampZoom(1000)).toBe(300);
     expect(clampZoom('nope')).toBe(100);
+  });
+
+  it('multiplies the interface scale and the Ctrl zoom in one webview factor', () => {
+    expect(zoomFactor(125, 110)).toBeCloseTo(1.375);
+    expect(zoomFactor(50, 50)).toBe(0.5);
+    expect(zoomFactor(200, 300)).toBe(3);
+    setUiScale(125);
+    setZoom(110);
+    expect(setZoomSpy).toHaveBeenLastCalledWith(1.375);
+    // The status bar chip shows this rounded product.
+    expect(effectiveScale()).toBe(138);
+    setZoom(100);
+    expect(setZoomSpy).toHaveBeenLastCalledWith(1.25);
+    expect(effectiveScale()).toBe(125);
+    setUiScale(100);
+    expect(effectiveScale()).toBe(100);
   });
 });
 

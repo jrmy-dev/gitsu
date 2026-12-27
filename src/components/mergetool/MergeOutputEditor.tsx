@@ -34,7 +34,11 @@ function conflictDecorations(state: EditorState): DecorationSet {
     }
     const first = state.doc.lineAt(r.from).number;
     const last = state.doc.lineAt(Math.max(r.from, r.to - 1)).number;
-    for (let n = first; n <= last; n++) lines.push({ pos: state.doc.line(n).from, cls });
+    for (let n = first; n <= last; n++) {
+      const line = state.doc.line(n);
+      // Marker lines recede so the two sides read as the content of the pending block.
+      lines.push({ pos: line.from, cls: open && /^(<{7}|={7}|>{7}|\|{7})/.test(line.text) ? `${cls} marker` : cls });
+    }
   });
   lines.sort((x, y) => x.pos - y.pos);
   const builder = new RangeSetBuilder<Decoration>();

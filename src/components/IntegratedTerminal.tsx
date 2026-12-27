@@ -7,20 +7,22 @@ import { invoke } from '@tauri-apps/api/core';
 import { appSettings, setTerminalOpen } from '../stores/appStore';
 import { registerDropTarget } from '../dnd';
 import { fitMenu } from '../utils/menuPlacement';
-import { focusFirstMenuItem, handleMenuKey } from '../utils/a11y';
+import { focusFirstMenuItem, handleMenuKey, isContextMenuKey, menuPointFor, nextIndex } from '../utils/a11y';
 import { toastError } from '../utils/errorHandler';
 import { confirm } from './ConfirmDialog';
 import {
   activeSessionOf, attachSession, clearSession, closeSession, copySelection, createSession,
   ensureSession, fitSession, focusSession, insertPaths, killSession, pasteClipboard, renameSession,
-  canMoveSession, moveSession, reorderSession, selectAll, sessionsOf, setActiveSession, setTerminalPanelMode, terminalPanelMode,
+  canMoveSession, moveSession, reorderSession, runtimeOf, selectAll, sessionsOf, setActiveSession, setTerminalPanelMode, terminalPanelMode,
   type TermSessionInfo,
 } from '../stores/terminalStore';
 import { closeAllTerminals } from '../actions/terminalActions';
-import { acceptCompletion, completionPopup, dismissCompletion } from '../stores/terminalComplete';
+import { Icon } from '../icons';
+import { acceptCompletion, completionPopup, dismissCompletion, type CompletionPopup } from '../stores/terminalComplete';
 
 interface MenuState { x: number; y: number; id: string }
-interface TabMenuState { x: number; y: number; id: string; repoId: string }
+/** `above`: the tab's top edge, where the menu flips to when there is no room under the tab. */
+interface TabMenuState { x: number; y: number; above?: number; id: string; repoId: string }
 interface DragState { id: string; overId: string | null; after: boolean }
 
 const Svg = (p: { d: string; size?: number }) => (
@@ -31,6 +33,17 @@ const Svg = (p: { d: string; size?: number }) => (
 
 export function IntegratedTerminal(props: { repoId: string | null }) {
   let bodyRef!: HTMLDivElement;
+
+  // Near the panel bottom the list opens above the prompt line, as an editor's completion does.
+  const completionTop = (p: CompletionPopup): number => {
+    const rt = runtimeOf(p.sessionId);
+    const screen = rt?.host.querySelector<HTMLElement>('.xterm-screen');
+    const lineHeight = rt && screen ? screen.clientHeight / rt.term.rows : 0;
+    // The list's height: 26px rows plus the hint line, capped by its max-height (terminal.css).
+    const h = Math.min(260, p.items.length * 26 + 34);
+    const below = bodyRef.offsetTop + 4 + p.y;
+    return below + h > bodyRef.offsetTop + bodyRef.clientHeight ? bodyRef.offsetTop + p.y - lineHeight - h - 4 : below;
+  };
   const [menu, setMenu] = createSignal<MenuState | null>(null);
   const [tabMenu, setTabMenu] = createSignal<TabMenuState | null>(null);
   const [renaming, setRenaming] = createSignal<string | null>(null);
@@ -141,20 +154,45 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
                 'drop-after': drag()?.overId === s.id && !!drag()?.after,
               }}
               role="tab"
-              tabIndex={0}
+              id={`terminal-tab-${s.id}`}
+              aria-controls="terminal-panel"
+              tabIndex={active()?.id === s.id ? 0 : -1}
               aria-selected={active()?.id === s.id}
-              title={s.cwd ? `${s.title} — ${s.cwd}` : s.title}
+              title={s.cwd ? `${s.title} · ${s.cwd}` : s.title}
               onPointerDown={(e) => startTabDrag(e, s)}
               onClick={() => { if (!suppressClick) select(s); }}
-              onContextMenu={(e) => { e.preventDefault(); setMenu(null); setTabMenu({ x: e.clientX, y: e.clientY, id: s.id, repoId: s.repoId }); }}
+              // Anchored under the tab it acts on, not at the pointer, where it covered the tab strip.
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu(null);
+                const r = e.currentTarget.getBoundingClientRect();
+                setTabMenu({ x: e.clientX, y: r.bottom + 4, above: r.top, id: s.id, repoId: s.repoId });
+              }}
               onDblClick={() => setRenaming(s.id)}
               onAuxClick={(e) => { if (e.button === 1) void closeSession(s.id); }}
               onKeyDown={(e) => {
+                if (renaming() === s.id) return;
                 if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(s); }
                 else if (e.key === 'F2') { e.preventDefault(); setRenaming(s.id); }
+                // The close button is out of the tab order (no control nested in a tab): Delete closes instead.
+                else if (e.key === 'Delete') { e.preventDefault(); void closeSession(s.id); }
+                else if (isContextMenuKey(e)) {
+                  e.preventDefault();
+                  setMenu(null);
+                  setTabMenu({ x: menuPointFor(e.currentTarget).x, y: e.currentTarget.getBoundingClientRect().bottom + 4, above: e.currentTarget.getBoundingClientRect().top, id: s.id, repoId: s.repoId });
+                }
                 else if (e.altKey && e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
                   e.preventDefault();
                   moveSession(s.id, e.key === 'ArrowLeft' ? -1 : 1);
+                }
+                else if (!e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+                  const tabs = list();
+                  const key = e.key === 'ArrowLeft' ? 'ArrowUp' : e.key === 'ArrowRight' ? 'ArrowDown' : e.key;
+                  const i = nextIndex(tabs.findIndex(t => t.id === s.id), tabs.length, key);
+                  if (i < 0) return;
+                  e.preventDefault();
+                  select(tabs[i]!);
+                  document.getElementById(`terminal-tab-${tabs[i]!.id}`)?.focus();
                 }
               }}
             >
@@ -178,10 +216,11 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
               </Show>
               <button
                 class="terminal-tab-close"
-                title="Close session"
-                aria-label={`Close ${s.title}`}
+                title="Close session (Delete)"
+                tabIndex={-1}
+                aria-hidden="true"
                 onClick={(e) => { e.stopPropagation(); void closeSession(s.id); }}
-              >×</button>
+              >{Icon.cross(10)}</button>
             </span>
           )}
         </For>
@@ -189,7 +228,7 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
           <Svg d="M8 3v10M3 8h10" />
         </button>
         <span style="flex:1" />
-        <button class="terminal-icon-btn" title={list().length ? 'Close all terminals' : 'No terminal to close'} aria-label="Close all terminals" disabled={!props.repoId || list().length === 0} onClick={() => props.repoId && void closeAllTerminals(props.repoId)}>
+        <button class="terminal-icon-btn" title={list().length ? 'Close all terminals…' : 'No terminal to close'} aria-label="Close all terminals…" disabled={!props.repoId || list().length === 0} onClick={() => props.repoId && void closeAllTerminals(props.repoId)}>
           <Svg d="M3 3.5h7.5v7.5H3zM5.5 3.5V1.5H13v7.5h-2.5M5 6l3 3M8 6 5 9" />
         </button>
         <button class="terminal-icon-btn" title="Clear the screen" aria-label="Clear terminal" disabled={!active()} onClick={withActive(clearSession)}>
@@ -215,6 +254,9 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
       </div>
       <div
         class="terminal-body"
+        id="terminal-panel"
+        role="tabpanel"
+        aria-labelledby={active() ? `terminal-tab-${active()!.id}` : undefined}
         ref={el => bodyRef = el}
         onContextMenu={(e) => {
           const s = active();
@@ -237,7 +279,7 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
             class="terminal-complete"
             role="listbox"
             aria-label="Git completions"
-            style={{ left: `${4 + p().x}px`, top: `${bodyRef.offsetTop + 4 + p().y}px` }}
+            style={{ left: `${4 + p().x}px`, top: `${completionTop(p())}px` }}
             onMouseDown={e => e.preventDefault()}
           >
             <For each={p().items}>
@@ -254,7 +296,7 @@ export function IntegratedTerminal(props: { repoId: string | null }) {
                 </div>
               )}
             </For>
-            <div class="terminal-complete-hint">Tab accepts · ↑↓ · <button class="terminal-complete-close" onClick={dismissCompletion}>Esc</button></div>
+            <div class="terminal-complete-hint"><kbd>Tab</kbd> accepts · <kbd>↑↓</kbd> choose · <button class="terminal-complete-close" onClick={dismissCompletion}>Esc</button> hides</div>
           </div>
         )}
       </Show>
@@ -272,7 +314,12 @@ function TerminalTabMenu(props: { state: TabMenuState; onClose: () => void; onRe
   let menuEl!: HTMLDivElement;
   const id = props.state.id;
   const pick = (fn: () => void) => () => { props.onClose(); fn(); };
-  onMount(() => { fitMenu(menuEl, props.state.x, props.state.y); focusFirstMenuItem(menuEl); });
+  onMount(() => {
+    const h = menuEl.getBoundingClientRect().height;
+    const { x, y, above } = props.state;
+    fitMenu(menuEl, x, above !== undefined && y + h > window.innerHeight - 8 ? above - 4 - h : y);
+    focusFirstMenuItem(menuEl);
+  });
   return (
     <div
       ref={menuEl}
@@ -285,11 +332,12 @@ function TerminalTabMenu(props: { state: TabMenuState; onClose: () => void; onRe
       onContextMenu={ev => ev.preventDefault()}
     >
       <button role="menuitem" class="wt-menu-item" onClick={pick(props.onRename)}>Rename</button>
-      <button role="menuitem" class="wt-menu-item" disabled={!canMoveSession(id, -1)} title={canMoveSession(id, -1) ? undefined : 'The tab is already first'} onClick={pick(() => moveSession(id, -1))}>Move left</button>
-      <button role="menuitem" class="wt-menu-item" disabled={!canMoveSession(id, 1)} title={canMoveSession(id, 1) ? undefined : 'The tab is already last'} onClick={pick(() => moveSession(id, 1))}>Move right</button>
+      {/* A move that cannot happen is left out, not shown disabled: its position already says why. */}
+      <Show when={canMoveSession(id, -1)}><button role="menuitem" class="wt-menu-item" onClick={pick(() => moveSession(id, -1))}>Move left</button></Show>
+      <Show when={canMoveSession(id, 1)}><button role="menuitem" class="wt-menu-item" onClick={pick(() => moveSession(id, 1))}>Move right</button></Show>
       <div class="wt-menu-sep" />
       <button role="menuitem" class="wt-menu-item" onClick={pick(() => void closeSession(id))}>Close</button>
-      <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(() => void closeAllTerminals(props.state.repoId))}>Close all terminals</button>
+      <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(() => void closeAllTerminals(props.state.repoId))}>Close all terminals…</button>
     </div>
   );
 }
@@ -314,7 +362,7 @@ function TerminalMenu(props: { state: MenuState; onClose: () => void }) {
       <button role="menuitem" class="wt-menu-item" onClick={pick(() => selectAll(id))}>Select all</button>
       <div class="wt-menu-sep" />
       <button role="menuitem" class="wt-menu-item" onClick={pick(() => clearSession(id))}>Clear</button>
-      <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(() => void confirm({ title: 'Kill process', message: 'Stop the running process of this terminal? Unsaved work in it is lost.', confirmLabel: 'Kill process', dangerConfirm: true }).then(ok => { if (ok) void killSession(id); }))}>Kill process…</button>
+      <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(() => void confirm({ title: 'Kill the process in this terminal?', message: 'Unsaved work in it is lost.', confirmLabel: 'Kill process', dangerConfirm: true }).then(ok => { if (ok) void killSession(id); }))}>Kill process…</button>
     </div>
   );
 }

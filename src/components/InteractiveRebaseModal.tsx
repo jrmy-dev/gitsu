@@ -1,4 +1,4 @@
-import { createSignal, createEffect, For, Index, Show, onMount, onCleanup } from 'solid-js';
+import { createSignal, createEffect, For, Index, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../gitActions';
 import { activeModal, openModal } from '../stores/appStore';
@@ -9,6 +9,8 @@ import { withBackgroundNotice } from '../utils/notifications';
 import { selectedCommitSha } from '../stores/repoStore';
 import { asCommitSha } from './graph/graphStore';
 import { isEditableTarget } from '../shortcuts';
+import { Icon } from '../icons';
+import { formatShortcut } from '../keys';
 import type { BranchInfo, RebaseAction, RebaseCommitPlan, RebasePlan, RebasePreview, RebaseResult, RebaseRunOptions, StatusInfo } from '../types';
 
 type Step = 'select-onto' | 'plan' | 'preview' | 'applying';
@@ -25,14 +27,21 @@ const ACTION_LABEL: Record<RebaseAction, string> = {
   drop:   'Drop',
 };
 
-const ACTION_COLOR: Record<RebaseAction, string> = {
-  pick:   'var(--fg-3)',
-  reword: 'var(--lane-2)',
-  edit:   'var(--lane-3)',
-  squash: 'var(--chore)',
-  fixup:  'var(--lane-1)',
-  drop:   'var(--removed)',
-};
+/** One sentence from the real plan, e.g. "Rewrites 4 commits into 3: 1 dropped, 2 reworded"; zero counts are left out. */
+export function rebaseSummary(p: RebasePreview): string {
+  const n = p.plan.commits.length;
+  const squashed = Object.values(p.squashed_into).reduce((sum, shas) => sum + shas.length, 0);
+  const reworded = p.plan.commits.filter(c => c.action === 'reword').length;
+  const edited = p.plan.commits.filter(c => c.action === 'edit').length;
+  const parts = [
+    p.removed_commits.length ? `${p.removed_commits.length} dropped` : '',
+    squashed ? `${squashed} squashed` : '',
+    reworded ? `${reworded} reworded` : '',
+    edited ? `${edited} to edit` : '',
+  ].filter(Boolean);
+  const head = `Rewrites ${n} commit${n === 1 ? '' : 's'} into ${p.estimated_result_commits}`;
+  return parts.length ? `${head}: ${parts.join(', ')}` : `${head}.`;
+}
 
 export function InteractiveRebaseModal(props: { repoId: string; onClose: () => void }) {
   const [step, setStep] = createSignal<Step>('select-onto');
@@ -92,7 +101,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
         ontoRef: ontoRef(),
       });
       if (p.commits.length === 0) {
-        setError('No commits to rebase — the branches may already be in sync.');
+        setError('No commits to rebase: the branches may already be in sync.');
         return;
       }
       setPlan(p);
@@ -111,13 +120,23 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     setPlan({ ...p, commits: fn([...p.commits]) });
   };
 
+  // Plan changes are visual only (a select, a moved row): one live region says what happened.
+  const [planStatus, setPlanStatus] = createSignal('');
+  const announce = (text: string) => {
+    // Cleared first, so the same sentence twice in a row is announced again.
+    setPlanStatus('');
+    queueMicrotask(() => setPlanStatus(text));
+  };
+
   const handleSetAction = (idx: number, action: RebaseAction) => {
+    const sha7 = plan()?.commits[idx]?.sha.slice(0, 7);
     updatePlan(commits => {
       commits[idx] = { ...commits[idx], action };
       return commits;
     });
     if (action === 'reword') setRewordingIdx(idx);
     else if (rewordingIdx() === idx) setRewordingIdx(null);
+    if (sha7) announce(`${sha7} set to ${ACTION_LABEL[action]}`);
   };
 
   const handleRewordMessage = (idx: number, msg: string) => {
@@ -129,6 +148,9 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
 
   const handleReorder = (from: number, to: number) => {
     if (from === to) return;
+    const p = plan();
+    const sha7 = p?.commits[from]?.sha.slice(0, 7);
+    if (p && sha7) announce(`${sha7} moved to position ${to + 1} of ${p.commits.length}`);
     updatePlan(commits => {
       const [moved] = commits.splice(from, 1);
       commits.splice(to, 0, moved);
@@ -227,9 +249,11 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     }
   };
 
+  // On the list, not the window: the letters and arrows belong to the rows, never to the footer or another control.
   const onKey = (e: KeyboardEvent) => {
     const p = plan();
     if (step() !== 'plan' || !p || isEditableTarget(e.target) || e.ctrlKey || e.metaKey) return;
+    if (e.target instanceof HTMLElement && e.target.closest('select, button, input')) return;
     const idx = focusedIdx();
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
@@ -237,6 +261,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
       const next = Math.max(0, Math.min(p.commits.length - 1, idx + delta));
       if (e.altKey) handleReorder(idx, next);
       setFocusedIdx(next);
+      rowEls[next]?.focus();
       return;
     }
     const action = !e.altKey && !e.shiftKey ? ACTION_KEYS[e.key.toLowerCase()] : undefined;
@@ -245,8 +270,6 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
     e.preventDefault();
     handleSetAction(idx, action);
   };
-  onMount(() => window.addEventListener('keydown', onKey));
-  onCleanup(() => window.removeEventListener('keydown', onKey));
 
   const subtitle = () => {
     if (step() === 'select-onto') return 'Select the base branch';
@@ -258,8 +281,9 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
   const footerButtons = () => (
         <>
           <Show when={step() !== 'select-onto' && step() !== 'applying'}>
+            {/* Back steps out of the flow: it stands apart on the left, Cancel and the primary on the right. */}
             <button
-              class="btn-secondary"
+              class="btn-secondary rebase-back"
               onClick={() => setStep(step() === 'preview' ? 'plan' : 'select-onto')}
               disabled={loading()}
             >Back</button>
@@ -272,7 +296,7 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
           </Show>
           <Show when={step() === 'plan'}>
             <button class="btn-primary" disabled={loading() || !plan()} onClick={handlePreview}>
-              {loading() ? '…' : 'Preview →'}
+              {loading() ? '…' : 'Preview'}
             </button>
           </Show>
           <Show when={step() === 'preview'}>
@@ -293,10 +317,11 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
       footer={footerButtons()}
     >
       <div class="rebase-body">
+        <div class="sr-only" role="status">{planStatus()}</div>
 
         <Show when={blockedByChanges() && step() !== 'applying'}>
           <div class="rebase-dirty-banner">
-            You have uncommitted changes. Commit or stash them, or turn on "Autostash", before rebasing — the rebase rewrites the working tree.
+            You have uncommitted changes. Commit or stash them, or turn on “Autostash”, before rebasing: the rebase rewrites the working tree.
             <button class="btn-secondary rebase-recheck" onClick={() => void checkDirty()}>Re-check</button>
           </div>
         </Show>
@@ -312,11 +337,12 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
         <Show when={step() === 'select-onto'}>
           <div style={{ display: 'flex', 'flex-direction': 'column', gap: '16px' }}>
             <p style={{ 'font-size': '12.5px', color: 'var(--fg-3)', margin: 0 }}>
-              Commits between the selected branch and HEAD will be included in the rebase.
+              Commits between the selected branch and HEAD are included in the rebase.
             </p>
             <div style={{ display: 'flex', 'flex-direction': 'column', gap: '6px' }}>
-              <label class="form-label">Rebase onto</label>
+              <label class="form-label" for="rebase-onto-select">Rebase onto</label>
               <select
+                id="rebase-onto-select"
                 class="form-input"
                 value={ontoRef()}
                 onChange={e => setOntoRef(e.currentTarget.value)}
@@ -343,11 +369,18 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
         <Show when={step() === 'plan' && plan()}>
           {(p) => (
             <div style={{ display: 'flex', 'flex-direction': 'column', flex: 1, 'min-height': 0 }}>
-              <div style={{ flex: 1, 'overflow-y': 'auto', display: 'flex', 'flex-direction': 'column', gap: '2px' }}>
+              <div style={{ flex: 1, 'overflow-y': 'auto', display: 'flex', 'flex-direction': 'column', gap: '2px' }} onKeyDown={onKey}>
                 <Index each={p().commits}>{(commitAcc, i) => {
                   const idx = () => i;
                   return (
                   <div
+                    class="rebase-row"
+                    classList={{ dropped: commitAcc().action === 'drop', focused: focusedIdx() === idx() }}
+                    // Roving focus: Tab enters the list once, on the current row; the arrows move between rows.
+                    tabIndex={focusedIdx() === idx() ? 0 : -1}
+                    role="group"
+                    aria-label={`${commitAcc().sha.slice(0, 7)} ${commitAcc().message}, ${ACTION_LABEL[commitAcc().action]}`}
+                    onFocus={() => setFocusedIdx(idx())}
                     style={{
                       display: 'grid',
                       'grid-template-columns': '20px 60px 1fr 90px 120px 48px',
@@ -355,12 +388,12 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                       gap: '4px',
                       padding: '4px 6px',
                       'border-radius': '4px',
-                      background: focusedIdx() === idx()
-                        ? 'var(--bg-2)'
-                        : dragOverIdx() === idx() ? 'var(--accent-soft)' : 'transparent',
+                      // The current row's cue is a class (mergetool.css); only the drop target is tinted here.
+                      background: focusedIdx() !== idx() && dragOverIdx() === idx() ? 'var(--accent-soft)' : 'transparent',
+                      // Every action reads in ink; a dropped commit strikes its subject only (mergetool.css), so its
+                      // controls keep full contrast. Fading is for the row being dragged.
                       opacity: draggingIdx() === idx() ? 0.4 : 1,
                       cursor: 'default',
-                      'border-left': `2px solid ${ACTION_COLOR[commitAcc().action]}`,
                       transition: 'opacity 0.1s',
                     }}
                     ref={(el) => { rowEls[i] = el; }}
@@ -390,13 +423,14 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                       <Show
                         when={rewordingIdx() === idx()}
                         fallback={
-                          <div style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', 'font-size': '12px', color: commitAcc().action === 'drop' ? 'var(--fg-4)' : 'var(--fg)', 'text-decoration': commitAcc().action === 'drop' ? 'line-through' : 'none' }}>
+                          <div class="rebase-subject" style={{ overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', 'font-size': 'var(--fs-sm)' }}>
                             {commitAcc().message}
                           </div>
                         }
                       >
                         <input
                           class="form-input"
+                          aria-label={`New message for ${commitAcc().sha.slice(0, 7)}`}
                           style={{ padding: '2px 6px', 'font-size': '11.5px', width: '100%', height: '26px' }}
                           value={commitAcc().message}
                           onInput={e => handleRewordMessage(idx(), e.currentTarget.value)}
@@ -411,8 +445,9 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                     </div>
                     {/* Action select */}
                     <select
-                      class="form-input"
-                      style={{ padding: '2px 4px', 'font-size': '11px', color: ACTION_COLOR[commitAcc().action], height: '26px' }}
+                      class="form-input rebase-action-select"
+                      aria-label={`Action for ${commitAcc().sha.slice(0, 7)} ${commitAcc().message}`}
+                      style={{ padding: '2px 4px', 'font-size': 'var(--fs-xs)', height: '26px' }}
                       value={commitAcc().action}
                       onChange={e => handleSetAction(idx(), e.currentTarget.value as RebaseAction)}
                       onClick={e => e.stopPropagation()}
@@ -422,28 +457,24 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                       )}</For>
                     </select>
                     {/* Move up/down */}
-                    <div style={{ display: 'flex', gap: '2px' }}>
+                    <div class="rebase-move row-move" style={{ display: 'flex', gap: '2px' }}>
                       <button
                         class="icon-btn-sm"
-                        title="Move up (Alt+↑)"
-                        aria-label="Move up"
+                        title={`Move up (${formatShortcut('Alt+ArrowUp')})`}
+                        aria-label={`Move ${commitAcc().sha.slice(0, 7)} up`}
                         disabled={idx() === 0}
                         onClick={(e) => { e.stopPropagation(); handleMoveUp(idx()); }}
                       >
-                        <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M2 7l3-4 3 4"/>
-                        </svg>
+                        {Icon.arrowUp(12)}
                       </button>
                       <button
                         class="icon-btn-sm"
-                        title="Move down (Alt+↓)"
-                        aria-label="Move down"
+                        title={`Move down (${formatShortcut('Alt+ArrowDown')})`}
+                        aria-label={`Move ${commitAcc().sha.slice(0, 7)} down`}
                         disabled={idx() === p().commits.length - 1}
                         onClick={(e) => { e.stopPropagation(); handleMoveDown(idx()); }}
                       >
-                        <svg width="9" height="9" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M2 3l3 4 3-4"/>
-                        </svg>
+                        {Icon.arrowDown(12)}
                       </button>
                     </div>
                   </div>
@@ -451,13 +482,13 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                 }}</Index>
               </div>
               <div class="rebase-legend">
-                <span class="rebase-legend-title">Keys, with a row selected:</span>
+                <span class="rebase-legend-title">Keys, in the list:</span>
                 <For each={UI_ACTIONS}>{(action) => (
-                  <span class="rebase-legend-item" style={{ color: ACTION_COLOR[action] }}>
+                  <span class="rebase-legend-item" style={{ color: 'var(--fg-2)' }}>
                     <kbd>{action[0].toUpperCase()}</kbd>{ACTION_LABEL[action]}
                   </span>
                 )}</For>
-                <span class="rebase-legend-item"><kbd>Alt+↑/↓</kbd>Move</span>
+                <span class="rebase-legend-item"><kbd>{formatShortcut('Alt+ArrowUp')}/{formatShortcut('ArrowDown')}</kbd>Move</span>
               </div>
             </div>
           )}
@@ -466,52 +497,32 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
         {/* Step 3 — Preview */}
         <Show when={step() === 'preview' && preview()}>
           {(prev) => (
-            <div style={{ display: 'flex', 'flex-direction': 'column', gap: '12px', 'overflow-y': 'auto', flex: 1 }}>
-              <div style={{ padding: '12px', background: 'var(--bg-3)', 'border-radius': '6px', display: 'flex', gap: '24px' }}>
-                <div>
-                  <div style={{ 'font-size': '10px', color: 'var(--fg-4)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em', 'margin-bottom': '2px' }}>Result commits</div>
-                  <div style={{ 'font-size': '20px', 'font-weight': 700, color: 'var(--fg)', 'font-family': 'var(--font-mono)' }}>{prev().estimated_result_commits}</div>
-                </div>
-                <div>
-                  <div style={{ 'font-size': '10px', color: 'var(--fg-4)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em', 'margin-bottom': '2px' }}>Dropped</div>
-                  <div style={{ 'font-size': '20px', 'font-weight': 700, color: prev().removed_commits.length > 0 ? 'var(--removed)' : 'var(--fg-3)', 'font-family': 'var(--font-mono)' }}>{prev().removed_commits.length}</div>
-                </div>
-                <div>
-                  <div style={{ 'font-size': '10px', color: 'var(--fg-4)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em', 'margin-bottom': '2px' }}>Squashed</div>
-                  <div style={{ 'font-size': '20px', 'font-weight': 700, color: Object.keys(prev().squashed_into).length > 0 ? 'var(--lane-4)' : 'var(--fg-3)', 'font-family': 'var(--font-mono)' }}>{Object.values(prev().squashed_into).reduce((n, arr) => n + arr.length, 0)}</div>
-                </div>
-              </div>
+            <div class="rebase-preview">
+              <p class="rebase-summary">{rebaseSummary(prev())}</p>
               <Show when={prev().removed_commits.length > 0}>
-                <div class="rebase-group is-drop">
-                  <div style={{ 'font-size': '10px', 'font-weight': 700, color: 'var(--removed)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em', 'margin-bottom': '6px' }}>
-                    Will be dropped
-                  </div>
+                <div class="rebase-group">
+                  <div class="rebase-group-title">Dropped</div>
                   <For each={prev().removed_commits}>{(sha) => {
                     const commit = prev().plan.commits.find(c => c.sha === sha);
                     return (
-                      <div style={{ 'font-size': '11.5px', color: 'var(--fg-3)', display: 'flex', gap: '8px' }}>
-                        <span style={{ 'font-family': 'var(--font-mono)', color: 'var(--fg-4)' }}>{sha.slice(0, 7)}</span>
-                        <span>{commit?.message ?? ''}</span>
+                      <div class="rebase-group-row">
+                        <span class="rebase-group-sha">{sha.slice(0, 7)}</span>
+                        <span class="rebase-group-msg">{commit?.message ?? ''}</span>
                       </div>
                     );
                   }}</For>
                 </div>
               </Show>
               <Show when={Object.keys(prev().squashed_into).length > 0}>
-                <div class="rebase-group is-squash">
-                  <div style={{ 'font-size': '10px', 'font-weight': 700, color: 'var(--lane-4)', 'text-transform': 'uppercase', 'letter-spacing': '0.06em', 'margin-bottom': '6px' }}>
-                    Squash groups
-                  </div>
+                <div class="rebase-group">
+                  <div class="rebase-group-title">Squash groups</div>
                   <For each={Object.entries(prev().squashed_into)}>{([into, shas]) => {
                     const target = prev().plan.commits.find(c => c.sha === into);
                     return (
-                      <div style={{ 'font-size': '11.5px', color: 'var(--fg-3)' }}>
-                        <div style={{ color: 'var(--fg)', 'font-weight': 500 }}>
-                          <span style={{ 'font-family': 'var(--font-mono)', color: 'var(--fg-4)' }}>{into.slice(0, 7)}</span> {target?.message}
-                        </div>
-                        <div style={{ 'padding-left': '12px', color: 'var(--fg-4)' }}>
-                          ↳ absorbs {shas.length} commit{shas.length !== 1 ? 's' : ''}
-                        </div>
+                      <div class="rebase-group-row">
+                        <span class="rebase-group-sha">{into.slice(0, 7)}</span>
+                        <span class="rebase-group-msg">{target?.message}</span>
+                        <span class="rebase-group-note">absorbs {shas.length} commit{shas.length !== 1 ? 's' : ''}</span>
                       </div>
                     );
                   }}</For>
@@ -526,11 +537,10 @@ export function InteractiveRebaseModal(props: { repoId: string; onClose: () => v
                 </label>
               </div>
               <Show when={prev().plan.commits.some(c => c.action === 'edit')}>
-                <div class="rebase-note">The rebase stops after each "Edit" commit: amend or split it, then press Continue in the banner.</div>
+                <div class="rebase-note">The rebase stops after each “Edit” commit: amend or split it, then press Continue in the banner.</div>
               </Show>
-              <div class="rebase-warning" role="note">
-                Rebase rewrites history. Do not rebase commits that have already been pushed to a shared branch.
-              </div>
+              {/* A quiet note, not a warning: the preview does not know whether these commits were pushed. */}
+              <div class="rebase-note" role="note">Rebase rewrites history: do not rebase commits that are already pushed to a shared branch.</div>
             </div>
           )}
         </Show>

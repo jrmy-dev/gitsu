@@ -3,9 +3,13 @@ import type { JSX } from 'solid-js';
 import { requestSignature, signatureOf } from '../stores/signatures';
 import { fitMenu } from '../utils/menuPlacement';
 import { SIGNATURE_LABELS, signatureDetails, signatureTone } from '../utils/signing';
+import { Icon } from '../icons';
 import '../styles/signing.css';
 
-const signatureIcon = (tone: string) => (tone === 'good' ? '✓' : tone === 'bad' ? '✕' : tone === 'none' ? '–' : '!');
+const FINGERPRINT = 'Fingerprint: ';
+
+// Drawn icons, like the rest of the app; an unsigned commit gets none: the words say it.
+const signatureIcon = (tone: string) => (tone === 'good' ? Icon.check(11) : tone === 'bad' ? Icon.cross(11) : tone === 'none' ? null : Icon.warning(11));
 
 /**
  * Signature status of a commit: a small pill with the details on hover, and a panel on click.
@@ -45,12 +49,21 @@ export function SignatureBadge(props: { repoId: string; sha: string; compact?: b
             onClick={(e) => { e.stopPropagation(); setOpen(v => !v); }}
             onKeyDown={(e) => { if (e.key === 'Escape') setOpen(false); }}
           >
-            <span aria-hidden="true">{signatureIcon(signatureTone(i().status))}</span>
-            <Show when={!props.compact}>{SIGNATURE_LABELS[i().status]}</Show>
+            <Show when={signatureIcon(signatureTone(i().status))}>{(icon) => <span class="sig-icon" aria-hidden="true">{icon()}</span>}</Show>
+            <Show when={!props.compact || signatureTone(i().status) === 'none'}>{SIGNATURE_LABELS[i().status]}</Show>
           </button>
           <Show when={open()}>
             <div class="sig-panel" role="dialog" aria-label="Signature details" ref={(el) => { const r = wrap!.getBoundingClientRect(); queueMicrotask(() => fitMenu(el, r.left, r.bottom + 4)); }} onClick={(e) => e.stopPropagation()}>
-              <For each={signatureDetails(i(), raw())}>{(line, n) => <div class={n() === 0 ? 'sig-panel-title' : 'sig-panel-line'}>{line}</div>}</For>
+              <For each={signatureDetails(i(), raw())}>
+                {(line, n) => {
+                  // A fingerprint broken mid-hash reads as two values: one line, cut with an ellipsis, the whole value on hover.
+                  const fpr = line.startsWith(FINGERPRINT) ? line.slice(FINGERPRINT.length) : null;
+                  if (n() === 0) return <div class="sig-panel-title">{line}</div>;
+                  return fpr
+                    ? <div class="sig-panel-line sig-fpr-line">{FINGERPRINT}<code class="sig-fpr" title={fpr}>{fpr}</code></div>
+                    : <div class="sig-panel-line">{line}</div>;
+                }}
+              </For>
               <Show when={i().status === 'verified' && i().detail}>
                 <button type="button" class="sig-raw-toggle" aria-pressed={raw()} onClick={() => setRaw(v => !v)}>
                   {raw() ? 'Hide raw output' : 'Show raw output'}

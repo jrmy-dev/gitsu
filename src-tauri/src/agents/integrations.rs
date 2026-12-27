@@ -67,11 +67,11 @@ pub fn path_of(agent: &str) -> Result<PathBuf, String> {
 
 fn note_of(agent: &str) -> &'static str {
     match agent {
-        "codex" => "Codex asks you to review new hooks: run /hooks in Codex once and trust them. Restart running Codex sessions. Hooks are on by default; they do nothing if [features] hooks = false in config.toml.",
+        "codex" => "Codex asks you to review new hooks: run `/hooks` in Codex once and trust them. Restart running Codex sessions. Hooks are on by default; they do nothing if `[features] hooks = false` is set in `config.toml`.",
         "copilot" => "Status comes from Copilot's hook events: working, tools and the end of a turn are reported. Waiting and permission prompts show only when Copilot sends a notification for them. Restart running Copilot CLI sessions to load the hooks.",
         "opencode" => "Restart running OpenCode sessions to load the plugin.",
-        "gemini" => "Gemini CLI has no integration yet: Gitsu only shows whether the session is running.",
-        "cursor" => "Cursor Agent has no hook or notification mechanism Gitsu can use: Gitsu only shows whether the session is running.",
+        "gemini" => "No hook or plugin API.",
+        "cursor" => "No hook or notification API.",
         _ => "Gitsu only shows whether the session is running.",
     }
 }
@@ -250,7 +250,7 @@ mod tests {
         let all = states();
         for id in ["gemini", "cursor"] {
             let s = all.iter().find(|s| s.agent == id).unwrap();
-            assert!(!s.supported && s.path.is_none() && s.note.contains("running"), "{id}");
+            assert!(!s.supported && s.path.is_none() && s.note.starts_with("No hook"), "{id}");
         }
         assert!(all.iter().filter(|s| s.supported).count() == SUPPORTED.len());
         assert!(install("gemini").is_err());

@@ -12,7 +12,7 @@ describe('Bitbucket workspaces', () => {
   });
 
   it('labels with the name when it differs from the slug', () => {
-    expect(workspaceLabel(ws('acme', 'Acme Inc'))).toBe('Acme Inc (acme)');
+    expect(workspaceLabel(ws('acme', 'Acme Inc'))).toBe('Acme Inc · acme');
     expect(workspaceLabel(ws('acme', 'acme'))).toBe('acme');
   });
 

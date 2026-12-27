@@ -46,22 +46,35 @@
 .gr-actions { min-width: 0; box-shadow: -10px 0 8px -2px var(--graph-hover); }
 .gr-narrow .gr-action-label { display: none; }
 .gr-narrow .gr-action { padding: 0 6px; }
+/* An empty repository or a failed load has nothing to arrange or filter: its state stands alone (Graph.tsx sets gr-blank). */
+.gr.gr-blank > .gr-header { display: none; }
+.app-center:has(> .app-center-body > .gr.gr-blank) > .filter-row { display: none; }
+/* Search terms inside a matching subject: the FindBar's highlight (fileviews.css), one search colour; the accent tint read as an error. */
+.gr-hit { background: color-mix(in oklch, oklch(0.85 0.16 95) 45%, transparent); color: inherit; border-radius: 2px; }
+/* The reason the hidden selection actions cannot run, said once after the count. */
+.gr-multi-count:has(+ .gr-multi-reason) { margin-right: 0; }
+.gr-multi-reason { margin-right: auto; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* A quiet action beside secondary ones: no fill or border until pointed at. */
+.btn-secondary.btn-ghost { background: transparent; border-color: transparent; box-shadow: none; }
+.btn-secondary.btn-ghost:hover:not(:disabled) { background: var(--bg-3); border-color: var(--border); }
 
 /* ── Commit filter row: query and match counter both stay visible ─────────── */
 .filter-row { container: filter-row / inline-size; gap: 8px; }
-.filter-search { flex: 1 1 140px; min-width: 120px; overflow: hidden; }
+.filter-search { flex: 1 1 140px; min-width: 120px; max-width: 560px; overflow: hidden; }
 .filter-input { flex: 1 1 60px; min-width: 40px; text-overflow: ellipsis; }
 .filter-matches, .filter-nav, .filter-search-icon { flex-shrink: 0; }
 .author-filter, .filter-scope, .filter-count { flex-shrink: 0; white-space: nowrap; }
-.filter-ai-pill { flex-shrink: 0; white-space: nowrap; }
-.filter-ai-pill-text { white-space: nowrap; }
 @container filter-row (max-width: 700px) {
   .filter-count { display: none; }
-  .filter-ai-pill-text { display: none; }
+  /* Filtered, the count is the answer to the filter: it stays, in its short "7/27" form (CommitFilter.tsx). */
+  .filter-count.filtered { display: inline; }
+  .filter-count.filtered .filter-count-long { display: none; }
+  .filter-count.filtered .filter-count-short { display: inline; }
 }
+.filter-count-short { display: none; }
 @container filter-row (max-width: 520px) {
   .filter-row { padding-left: 8px; padding-right: 8px; gap: 6px; }
-  .scope-btn { padding: 3px 7px; }
+  .scope-btn { padding: 0 7px; }
   .filter-nav[title^="Previous"] { display: none; }
 }
 
@@ -76,25 +89,56 @@
 }
 
 .staging-section-header { flex-wrap: wrap; row-gap: 4px; }
-.staging-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; }
+/* Section titles in sentence case, not eyebrows (decision D1). */
+.staging-label { flex: 1 1 auto; min-width: 0; white-space: nowrap; text-transform: none; letter-spacing: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--fg-3); }
 .staging-count, .staging-action-btn { white-space: nowrap; flex-shrink: 0; }
 .wt-conflicts .staging-section-header { column-gap: 8px; }
 
-/* The unstaged list takes what it needs; the composer absorbs the remaining height. */
-.staging-changes { flex: 0 1 auto; min-height: 64px; }
-/* The file lists give way (and scroll) before the composer: its subject field must stay visible when the panel is short, e.g. with the Activity panel open. */
-.staging-section.wt-staged { min-height: 44px; overflow: hidden; }
+/* The unstaged list takes the remaining height and always keeps three whole rows (plus its header); the composer scrolls inside itself first.
+   32px is the real header (28px) plus the row gap: with 30px a single staged row showed a scrollbar. */
+.staging-panel { --staging-header-h: 32px; }
+.staging-changes { flex: 1 1 0; min-height: calc(3 * var(--row-h) + var(--staging-header-h)); }
+/* The staged list gives way before the composer, but never below its header plus one whole row. */
+.staging-section.wt-staged { min-height: calc(var(--row-h) + var(--staging-header-h)); overflow: hidden; }
+/* Floors are for rows: an empty list keeps only its header and gives the rest to the composer (its hint is clipped first). */
+.staging-section.wt-staged:not(:has(.file-row)), .staging-changes:not(:has(.file-row)) { min-height: var(--staging-header-h); }
 /* Below the sum of the minimum heights the panel scrolls instead of clipping the commit buttons. */
 .staging-panel { overflow-y: auto; }
 .staging-section.wt-staged .staging-body, .staging-changes .staging-body { min-height: 0; }
-.composer { container: composer / inline-size; flex: 1 1 auto; min-height: 168px; overflow-y: auto; }
-.composer-body { flex: 1 1 auto; min-height: 48px; }
+/* The scroll padding is the sticky footer's height (6 + hint 18 + row 32, plus 8), so a focused control is never scrolled under it. */
+.composer { container: composer / inline-size; flex: 0 1 auto; min-height: 168px; overflow-y: auto; scroll-padding-bottom: 64px; }
+.composer-body { flex: 0 0 auto; min-height: 64px; max-height: 200px; field-sizing: content; resize: none; }
+/* An unused description is one line: it grows when focused or filled. */
+.composer-body:placeholder-shown:not(:focus) { min-height: 30px; max-height: 30px; }
+/* Wraps only in a narrow panel; a short, squeezed window folds the two options into the footer's "Commit options" menu. */
 .composer-ai-row { flex-wrap: wrap; row-gap: 4px; }
 .composer-ai-btn, .composer-stop-btn, .composer-regen-btn, .composer-push-toggle { white-space: nowrap; flex-shrink: 0; }
+/* Push after / Skip hooks follow the AI controls from the left edge at every width, and wrap as a pair. */
+.composer-options { display: flex; align-items: center; gap: 12px; margin-left: 0; flex-shrink: 0; }
 /* Footer always reachable: the commit row sticks to the bottom of the scrolling composer. */
 .composer-commit-row { position: sticky; bottom: 0; z-index: 3; background: var(--bg-2); padding-top: 8px; }
 .composer-commit-btn { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Working, not refused: the primary fill stays, with a spinner before the label. */
+.composer-commit-btn.is-busy {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: var(--btn-primary-bg, var(--fg)); color: var(--btn-primary-fg, var(--bg)); opacity: .85; cursor: progress;
+}
+/* A pressed Amend is a toggle, not a second primary beside the ink Commit: a raised neutral fill, a doubled border and a check. */
+.composer .composer-amend-btn[aria-pressed="true"],
+.composer .composer-amend-btn[aria-pressed="true"]:hover {
+  background: var(--bg-3); color: var(--fg); border-color: var(--border-strong); box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.composer .composer-amend-btn { gap: 4px; }
+/* Refused (operation in progress, no commit yet): it must not read as offered; the reason is in its tooltip. */
+.composer .composer-amend-btn:disabled,
+.composer .composer-amend-btn:disabled:hover { cursor: not-allowed; color: var(--fg-disabled); background: transparent; border-color: var(--border); }
+.composer-push-toggle.is-disabled { cursor: not-allowed; color: var(--fg-disabled); }
+.composer-push-toggle.is-disabled input { cursor: not-allowed; }
 .composer-hint { white-space: normal; }
+/* In a short window each footer hint is one line: a second line pushed the option row under the sticky footer. */
+@media (max-height: 760px) {
+  .composer-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
 
 /* ── Details pane toolbars: one tidy row of controls, secondary actions in "…" ─ */
 .dv-toolbar { flex-wrap: wrap; row-gap: 4px; }
@@ -139,7 +183,6 @@
 .dv-toolbar.has-overflow .tb-overflow { display: inline-flex; align-items: center; justify-content: center; }
 @container dv (max-width: 760px) {
   .dv-head .dv-meta { row-gap: 2px; }
-  .dv-parents-label { display: none; }
   .dv-lines.with-blame .dv-row { grid-template-columns: 92px 46px 46px 18px 1fr; }
   .fv-blame-run { grid-template-columns: 150px 1fr; }
   .fv-blame-row { grid-template-columns: 46px 1fr; }
@@ -159,7 +202,10 @@
 @container dvfiles (max-width: 280px) {
   .dv-file-name > .wt-dir { display: none; }
   .dv-folder .dv-file-name > .wt-dir { display: inline; }
+  /* Unless several rows share the name: then the folder (its end survives the cut) is what tells them apart. */
+  .dv-file.is-dup .dv-file-name > .wt-dir { display: inline; }
 }
+.dv-file.is-dup .dv-file-name > .wt-dir { color: var(--fg-3); }
 
 /* File view header: tabs never wrap into extra rows. */
 .fv-tabs { flex-wrap: nowrap; overflow: hidden; }
@@ -174,23 +220,50 @@
 .mt-panes { min-height: 140px; }
 .mt-pane-header { min-width: 0; }
 .conflict-resolver { grid-template-columns: minmax(150px, 22%) minmax(0, 1fr); }
+/* One file or all resolved: no file rail, the hunks take the whole width. */
+.conflict-resolver:not(:has(> .conflict-file-list)) { grid-template-columns: minmax(0, 1fr); }
+/* The rebase wizard's Back leaves the flow: it stands apart on the left of the footer. */
+.rebase-back { margin-right: auto; }
 .conflict-hunk-header { flex-wrap: wrap; row-gap: 4px; }
 .conflict-chip { white-space: nowrap; }
+.conflict-hunk-header > .conflict-resolve-btn { white-space: nowrap; flex-shrink: 0; }
+/* Narrow window: the five view chips become one "Resolution" select, so the header keeps one row with its actions. */
+.conflict-hunk-header > select.conflict-view-select { display: none; width: auto; flex: 0 0 auto; }
+@media (max-width: 1100px) {
+  .conflict-hunk-header > .conflict-chips { display: none; }
+  .conflict-hunk-header > select.conflict-view-select { display: inline-flex; }
+}
 
 /* ── Banners: one line, same height, nothing wraps ────────────────────────── */
 .repo-state-banner, .bisect-banner { min-height: 42px; flex-wrap: nowrap; white-space: nowrap; box-sizing: border-box; }
 .repo-state-banner > svg, .bisect-banner > svg { flex-shrink: 0; }
+.repo-state-icon { width: 14px; height: 14px; flex: 0 0 14px; display: inline-flex; color: var(--fg-3); }
+.repo-state-banner.is-conflicted .repo-state-icon { color: var(--warn); }
 .repo-state-title, .bisect-title { flex-shrink: 0; }
 .repo-state-meta { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .bisect-meta { min-width: 0; flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
 .bisect-progress { flex: 1 1 40px; min-width: 40px; }
 .repo-state-banner button, .bisect-banner button { flex-shrink: 0; white-space: nowrap; }
-.repo-state-abort, .bisect-small-btn { padding: 4px 10px; height: 26px; }
+/* One size for every banner action (the SHA link inside the text is not one). */
+.repo-state-banner > button, .bisect-banner > button { height: 26px; padding: 4px 10px; }
+.bisect-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; margin-right: 6px; flex-shrink: 0; }
+.bisect-dot.good { background: var(--added); }
+.bisect-dot.bad { background: var(--danger); }
+/* The run log opens below the one-line banner instead of growing it. */
+.bisect-log { position: relative; flex-shrink: 0; font-size: var(--fs-sm); }
+.bisect-log > summary { min-height: 24px; display: flex; align-items: center; cursor: pointer; color: var(--fg-2); }
+.bisect-log > pre {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: min(560px, 70vw); max-height: 240px; overflow: auto; margin: 0;
+  padding: 8px 10px; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--radius-sm); box-shadow: var(--shadow-md, none);
+  font: var(--fs-xs)/1.5 var(--font-mono); white-space: pre; color: var(--fg-2);
+}
 @media (max-width: 1100px) {
   .bisect-progress { display: none; }
+  /* Without the progress track to fill the row, the actions keep the right edge like the other banners. */
+  .bisect-progress + * { margin-left: auto; }
 }
 @media (max-width: 900px) {
-  .repo-state-banner > svg, .bisect-banner > svg { display: none; }
+  .repo-state-banner > svg, .repo-state-banner > .repo-state-icon, .bisect-banner > svg, .bisect-banner > .bisect-icon { display: none; }
 }
 .missing-repo .app-empty-sub { overflow-wrap: anywhere; text-align: center; max-width: 520px; }
 
@@ -205,25 +278,30 @@
 .sidebar-filter { margin-bottom: 6px; position: relative; z-index: 3; }
 .sidebar-scroll { padding-bottom: 28px; -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent); }
 .sidebar-section-header { position: sticky; top: 0; z-index: 2; background: var(--bg-2); }
+/* Focus scrolling keeps rows clear of the sticky section header (top) and of the fade (bottom). */
+.sidebar-scroll { scroll-padding-block: 32px 28px; }
 .sidebar-section-header:hover { background: var(--bg-3); }
 .sb-row-name, .branch-row-name { min-width: 32px; }
-.sb-row-meta { max-width: 50%; overflow: hidden; }
+/* clip, not hidden: overflow-clip-margin lets the eye's 24px hit area (3px past its 18px box) take clicks. */
+.sb-row-meta { max-width: 50%; overflow: clip; overflow-clip-margin: 3px; }
 .sidebar-lfs-row { flex-wrap: wrap; row-gap: 4px; }
 .sidebar-lfs-actions { flex-wrap: wrap; gap: 3px; padding-left: 12px; padding-right: 8px; }
 .sidebar-lfs-btn { white-space: nowrap; padding-inline: 6px; }
-/* A worktree row keeps its name readable: the lock marker and the SHA are clipped first (the tooltip has it all). */
-.sidebar-worktree-row .sb-row-name { flex: 1 0 auto; max-width: 62%; overflow: hidden; text-overflow: ellipsis; }
-.sidebar-worktree-row .sb-row-meta { max-width: 38%; min-width: 0; white-space: nowrap; text-overflow: clip; }
+/* A worktree row: the name ellipsizes, the 7-char SHA stays whole like the tags (the tooltip has it all). */
+.sidebar-worktree-row .sb-row-name { flex: 1 1 auto; min-width: 0; max-width: none; overflow: hidden; text-overflow: ellipsis; }
+.sidebar-worktree-row .sb-row-meta { flex: 0 0 auto; max-width: none; white-space: nowrap; text-overflow: clip; }
 
 /* ── Status bar ───────────────────────────────────────────────────────────── */
 .statusbar { gap: 10px; min-width: 0; overflow: hidden; white-space: nowrap; }
 .statusbar > * { flex-shrink: 0; }
-.statusbar > .sb-branch { flex-shrink: 1; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+/* No minimum width: a short branch name left a wider gap before the first separator than between the others. */
+.statusbar > .sb-branch { flex-shrink: 1; min-width: 0; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
 .statusbar > .sb-spacer { flex: 1 1 0; min-width: 0; }
-.sb-terminal-toggle { border: 1px solid var(--border); color: var(--fg-3); }
-.sb-terminal-toggle:hover { border-color: var(--border-strong); }
-.sb-terminal-toggle.active { border-color: var(--accent-soft-2); }
-.sb-terminal-toggle[aria-pressed="true"] { font-weight: 600; }
+/* Text controls like the rest of the bar: no outline at rest; state reads by fill, not by border. */
+.sb-terminal-toggle { border: 1px solid transparent; color: var(--fg-3); }
+.sb-terminal-toggle:hover { background: var(--bg-3); color: var(--fg-2); }
+/* A pressed toggle is neutral (decision D3): the accent is kept for primary actions. */
+.sb-terminal-toggle.active, .sb-terminal-toggle[aria-pressed="true"] { background: var(--bg-3); color: var(--fg); border-color: transparent; }
 @media (max-width: 1100px) {
   .statusbar .sb-sync, .statusbar .sb-muted[title="Last fetch from remote"], .statusbar .sb-muted[title="Last fetch from remote"] + .sb-sep { display: none; }
 }
@@ -234,22 +312,38 @@
 .conflict-hunk-card:has(.mt-root) { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .conflict-hunk-card:has(.mt-root) > .mt-root { flex: 1 1 0; min-height: 0; }
 .conflict-hunk-card > .conflict-hunk-header, .conflict-hunk-card > .ai-conflict { flex-shrink: 0; }
-.conflict-hunk-card .ai-conflict { max-height: max(96px, 16vh); overflow-y: auto; scrollbar-width: thin; }
+/* Tall enough for one whole suggestion card: the old max(96px, 16vh) cut the first card mid-line at 1400x900. */
+.conflict-hunk-card .ai-conflict { max-height: min(40vh, 320px); overflow-y: auto; scrollbar-width: thin; }
 .conflict-hunk-card .ai-conflict-bar { min-width: 0; }
 .conflict-hunk-card .ai-conflict-bar .btn-secondary { white-space: nowrap; flex-shrink: 0; }
-.conflict-hunk-card .ai-conflict-hint { min-width: 0; flex: 1 1 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-height: 760px) {
+  .modal-frame:has(.conflict-resolver) .modal-body { padding: 8px 12px; }
   .conflict-hunks { padding: 8px; gap: 8px; }
   .conflict-hunk-header { padding: 6px 10px; }
   /* The A and B panes keep room for the conflict itself (header plus four lines); the output gives way first. */
   .mt-panes { flex-basis: 40%; min-height: 108px; }
-  .mt-output { flex-basis: 60%; min-height: 110px; }
-  .conflict-hunk-card .ai-conflict-hint { display: none; }
+  /* Header plus four lines of output, whatever the AI suggestions above take: the merge tool keeps its toolbar (up to two
+     rows), the panes' floor and the output's floor, so the suggestion list is what shrinks (it scrolls) in a short window. */
+  .mt-output { flex-basis: 60%; min-height: calc(4 * 20px + 30px); }
+  /* One toolbar row, the panes' floor and three output lines: the two-row floor overflowed the 1024x640 dialog. */
+  .conflict-hunk-card:has(.mt-root) > .mt-root { min-height: calc(32px + 108px + 3 * 20px + 30px); }
+  .conflict-hunk-card:has(.mt-root) > .ai-conflict { flex-shrink: 1; min-height: 48px; }
+  /* While suggestions are listed they scroll inside a short cap and the output gives up two lines, so the first view keeps
+     two code lines per pane and the Output bar with its save button. At 1024x640 the hunk header keeps one row (the chips are
+     a select there), the suggestions take up to 112 and the merge tool the rest (toolbar, panes 108, output 80). The hunk list
+     does not scroll (a scrolling list showed no code line in the first view): the merge tool takes the height left. */
+  .conflict-hunk-card:has(.ai-conflict-hunk) .mt-output { min-height: 80px; }
+  .conflict-hunk-card:has(.mt-root):has(.ai-conflict-hunk) > .ai-conflict { min-height: 0; max-height: 112px; overflow-y: auto; flex: 0 0 auto; }
+  .conflict-hunk-card:has(.mt-root):has(.ai-conflict-hunk) > .mt-root { flex: 1 1 auto; min-height: calc(2 * 32px + 108px + 80px); }
+  .conflict-hunks:has(.mt-root):has(.ai-conflict-hunk) { overflow-y: hidden; }
 }
 
 /* ── Staging headers and composer at the minimum window size ───────────────── */
 .staging-section-header { flex-wrap: nowrap; gap: 4px 6px; padding-inline: 12px; }
-.staging-label { flex: 1 0 auto; }
+.staging-label { flex: 0 0 auto; margin-right: auto; }
+/* D9: the count is plain text right after its label; the actions keep the right edge. */
+.staging-label:has(+ .staging-count) { margin-right: 0; }
+.staging-count { margin-left: 6px; margin-right: auto; background: none; padding: 0; font: 500 var(--fs-xs)/1 var(--font-ui); color: var(--fg-3); font-variant-numeric: tabular-nums; }
 /* In a narrow panel the action labels shorten so the section title is never the part that gives way. */
 .staging-section-header { container: staging-sec / inline-size; }
 .staging-action-btn .lbl-short { display: none; }
@@ -259,41 +353,183 @@
 }
 .wt-conflicts .staging-section-header { flex-wrap: wrap; }
 .composer { overflow-x: hidden; }
-.composer-prefix .composer-scope-input { min-width: 56px; }
+.composer-ai-btn .lbl-short { display: none; }
 @container composer (max-width: 330px) {
-  .composer-breaking-note { display: none; }
+  .composer-ai-btn .lbl-full { display: none; }
+  .composer-ai-btn .lbl-short { display: inline; }
 }
-.composer-subject-row.is-generating { border-color: var(--focus-ring); }
+/* Only a very narrow composer drops the "Co-author" label (its name stays "Add a co-author"): at 1024 a bare "+" next to
+   "Suggest" read as "add a suggestion". */
+@container composer (max-width: 250px) {
+  .coauthor-add .lbl-full { display: none; }
+  .composer .coauthor-add { padding-inline: 6px; }
+}
+/* Generating is not focus: the field keeps its border and its text dims while the suggestion streams in. */
+.composer-subject-row.is-generating .composer-subject-input { color: var(--fg-3); }
+/* `type(scope)!:` reads as one token, not six spaced pieces (`.composer` scope outranks dialogContent.css). */
+.composer .composer-prefix { gap: 0; }
+.composer .composer-prefix .composer-punct { padding: 0 1px; }
+/* The select is as wide as its value (not as "refactor"), in ink: the type's hue meant nothing and made "fix" red at rest. */
+.composer .composer-type-select { field-sizing: content; padding-right: 14px; color: var(--fg); font: 500 var(--fs-sm)/1 var(--font-mono); }
+/* The scope keeps its text up to its 18ch cap: the count gives way first. */
+.composer .composer-prefix .composer-scope-input { padding: 0; min-width: 5ch; flex-shrink: 0; }
+.composer .composer-breaking-btn { margin-left: 1px; }
+/* The count sits at the right edge of the prefix (or subject) row, next to the description toggle. */
+.ruler-count { margin-left: auto; font-size: var(--fs-xs); }
+.composer-subject-row > .ruler-count { margin-left: 4px; }
+.composer-prefix > .ruler-count { padding-left: 8px; }
+/* Freeform and Gitmoji have no prefix row: the count stays on the subject line, the input gives way instead of wrapping it. */
+.composer-subject-row:not(:has(.composer-prefix)) { flex-wrap: nowrap; }
+.composer-subject-row .composer-subject-input { min-width: 0; }
+.composer-prefix > .ruler-body-toggle, .composer-subject-row > .ruler-body-toggle { flex-shrink: 0; margin-left: 2px; }
+/* Co-author sits on the AI row; once someone is added, the chips take a row of their own under it. */
+.composer-ai-row > .composer-coauthors { padding: 0; flex: 0 0 auto; }
+/* The chips row goes after the options, so Push after / Skip hooks stay on the AI row instead of under the chips. */
+.composer-ai-row > .composer-coauthors:has(.coauthor-chip) { order: 3; flex: 1 0 100%; display: flex; flex-wrap: wrap; gap: 4px; }
+.composer-options { order: 2; }
+/* An AI error already explains the state in the footer: a second hint line under it only pushed Commit down. */
+.composer-footer:has(.composer-ai-error) .composer-hint { display: none; }
+/* A collapsed composer is one status line, not a reserved form area. */
+.composer.is-collapsed { min-height: 0; flex: 0 0 auto; padding-block: 8px; }
+.composer.is-collapsed .composer-commit-row { padding-block: 0; }
+.composer.is-collapsed .composer-hint { flex: 1 1 auto; min-width: 0; padding-bottom: 0; }
+/* Inside the row the hint takes the row's inset, not a second one of its own. */
+.composer.is-collapsed .composer-commit-row > .composer-hint { padding: 0; }
+/* The "Commit options" menu button only exists in the squeezed short-window layout (see the max-height rule below). */
+.composer-options-btn {
+  display: none; position: relative; align-items: center; justify-content: center; width: 28px; height: 28px; flex: 0 0 28px;
+  padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--fg-3);
+}
+.composer-options-btn:hover { background: var(--bg-3); color: var(--fg); }
+.composer-options-btn .composer-options-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; background: var(--fg); }
+/* Co-author is a quiet text button: a border only on hover, never a dashed pill. */
+.coauthor-add { display: inline-flex; align-items: center; gap: 4px; border: 1px solid transparent; border-radius: var(--radius-sm); }
+.coauthor-add:hover:not(:disabled) { border-color: var(--border); }
+.coauthor-chip button { display: inline-flex; align-items: center; padding: 2px; }
 @media (max-height: 760px) {
-  .staging-changes { min-height: 44px; }
-  .composer-provider-chip { display: none; }
+  /* Short window: the composer gives way to the file lists first and scrolls inside itself. */
+  .composer { min-height: 92px; }
+  /* A bottom panel or a banner open: the composer stops scrolling on its own, so its sticky footer (Commit, Amend) sticks to the
+     staging panel's visible bottom and the panel scrolls as a whole. clip, not hidden: hidden would make the composer a scroll
+     container again (which is also why overflow-x: hidden above is overridden here). */
+  .app-shell:has(.activity-panel, .terminal-panel:not(.minimized), .update-banner, .repo-state-banner) .composer { min-height: 0; overflow: clip visible; }
+  .app-shell:has(.activity-panel, .terminal-panel:not(.minimized), .update-banner, .repo-state-banner) .staging-panel { scroll-padding-bottom: 64px; }
+  /* Same squeeze: the two option checkboxes fold into the footer's "Commit options" menu instead of taking a row. */
+  .app-shell:has(.update-banner, .repo-state-banner, .activity-panel, .terminal-panel:not(.minimized)) .composer-options { display: none; }
+  .app-shell:has(.update-banner, .repo-state-banner, .activity-panel, .terminal-panel:not(.minimized)) .composer-options-btn { display: inline-flex; }
+  .composer.is-collapsed { min-height: 0; }
+  /* A filled description scrolls after three lines instead of eating the file list. */
+  .composer-body { max-height: calc(3 * 1.45em + 14px); }
   .composer-ai-row { padding-block: 4px; }
   .composer-subject-row { padding-block: 4px; }
 }
 
+/* "Uncommitted changes" and its counts share one line: the second line cost a line of code at the minimum size. */
+.dv[data-mode="workdir"] .dv-head-main { flex-direction: row; align-items: baseline; column-gap: 10px; }
+.dv[data-mode="workdir"] .dv-head-main > .dv-subject { flex-shrink: 0; }
+.dv[data-mode="workdir"] .dv-head-main > .dv-meta { flex-wrap: nowrap; min-width: 0; overflow: hidden; white-space: nowrap; }
+/* In a short window the line-selection tip leaves the code its row; the gutter's tooltip says the same. */
+@media (max-height: 760px) {
+  .dv-hint { display: none; }
+}
 /* Even with every optional tier hidden the controls (line staging, view mode) wrap instead of clipping. */
 .dv-toolbar:is([data-hide="7"], [data-hide="8"]) .diff-toolbar-right { flex-wrap: wrap; overflow: visible; justify-content: flex-end; row-gap: 4px; }
+/* "…" keeps a fixed slot at the end of the first row: as the last item it wrapped alone onto a row of its own. */
+.dv-toolbar:is([data-hide="7"], [data-hide="8"]).has-overflow .diff-toolbar-right { position: relative; padding-right: 32px; }
+.dv-toolbar:is([data-hide="7"], [data-hide="8"]).has-overflow .diff-toolbar-right > .tb-overflow { position: absolute; top: 0; right: 0; }
+/* The change navigation leads the wrapped bar, so a wrap moves the view segments to the second row, never the pair.
+   flex-end packs the row instead of the first child's auto margin, which would open a gap after the pair. */
+.dv-toolbar:is([data-hide="7"], [data-hide="8"]) .diff-toolbar-right > .diff-nav-pair { order: -1; }
+.dv-toolbar:is([data-hide="7"], [data-hide="8"]) .diff-toolbar-right > :first-child { margin-left: 0; }
+/* The combined diff has no "…" menu: its controls wrap rather than scroll out of sight behind a hidden scrollbar. */
+.dv[data-mode="range"] .diff-toolbar-right { flex-wrap: wrap; overflow: visible; justify-content: flex-end; row-gap: 4px; }
 
-/* Conflict actions read as buttons: "Resolve…" is the accent one, the bulk actions sit on their own row so the header never wraps. */
+/* Conflict actions read as buttons; the bulk actions sit on their own row so the header never wraps. */
 .wt-conflicts .staging-section-header { row-gap: 6px; }
 .wt-conflicts .staging-action-btn {
   padding: 1px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-3); color: var(--fg-2);
 }
-.wt-conflicts .staging-action-btn:hover:not(:disabled) { color: var(--fg); border-color: var(--border-strong); }
-.wt-conflicts .staging-action-btn.accent { margin-left: auto; color: var(--accent-2); border-color: var(--accent); }
-.wt-conflicts .staging-action-btn.accent:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent); }
+.wt-conflicts .staging-action-btn:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--fg); border-color: var(--border-strong); }
 .wt-bulk-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; padding: 2px 12px 6px; }
-.wt-bulk-row .wt-bulk-label { margin-right: auto; }
-/* Take current / incoming overwrite the files: danger outline, unlike the neutral Mark resolved / Clear. */
-.wt-conflicts .staging-action-btn.wt-bulk-danger { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 45%, transparent); }
-.wt-conflicts .staging-action-btn.wt-bulk-danger:hover:not(:disabled) { color: var(--danger); background: var(--danger-soft); border-color: var(--danger); }
+/* The selection count and its clear button end the header row; the bulk row holds the actions only. */
+.wt-conflicts .wt-sel-count { margin-left: auto; font-size: var(--fs-xs); color: var(--fg-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.wt-conflicts .staging-action-btn.wt-sel-clear { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 20px; padding: 0; border-color: transparent; background: none; }
+.wt-conflicts .staging-action-btn.wt-sel-clear:hover:not(:disabled):not([aria-disabled="true"]) { border-color: var(--border); }
+/* "Take" heads a pair: Current | Incoming read as one choice, so the row fits the minimum panel. */
+.wt-take { display: inline-flex; align-items: center; gap: 2px; }
+.wt-take-label { margin-right: 4px; font-size: var(--fs-xs); color: var(--fg-3); }
+/* Take current / incoming overwrite the files, but their confirm carries the danger: neutral at rest, red only on hover. */
+.wt-conflicts .staging-action-btn.wt-bulk-danger { color: var(--fg-2); border-color: var(--border); }
+/* Ink on the tint: danger text on danger-soft fell under 4.5:1 in Nord, Dracula, Gruvbox and Latte; the border keeps the hue. */
+.wt-conflicts .staging-action-btn.wt-bulk-danger:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--fg); border-color: color-mix(in oklch, var(--danger) 45%, transparent); background: var(--danger-soft); }
+/* Empty and loading lines: one quiet, upright line (no italics for UI hints). */
+.staging-empty-hint { font-style: normal; font-size: var(--fs-sm); color: var(--fg-3); padding: 10px 12px; }
 .staging-empty-hint .staging-action-btn { font-style: normal; }
-.sidebar-section.maximized > .sidebar-section-header .sidebar-section-label { color: var(--accent-2); }
-.sidebar-section.maximized > .sidebar-section-header { box-shadow: inset 2px 0 0 var(--accent); background: var(--bg-3); }
+.staging-section-header .staging-action-btn { display: inline-flex; align-items: center; gap: 4px; }
+.staging-panel > .load-error { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+/* Status never read: empty Staged / Unstaged lists would claim a clean tree, so only the error and the composer show. */
+.staging-panel.status-failed > .staging-section { display: none; }
+/* The composer is docked to the panel bottom whichever list above it is hidden. */
+.staging-panel > .composer { margin-top: auto; }
+/* Clean tree: no orphan "Staged" / "Unstaged" headers; one centred state fills the list area. */
+.staging-panel.is-clean .wt-staged { display: none; }
+.staging-panel.is-clean .staging-changes > .staging-section-header { display: none; }
+.staging-panel.is-clean .staging-changes > .staging-body { display: flex; flex-direction: column; flex: 1 1 auto; }
+.staging-panel.is-clean .staging-changes { min-height: 56px; }
+.wt-clean { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; flex: 1; min-height: 56px; color: var(--fg-2); font-size: var(--fs-sm); font-weight: 500; }
+.wt-clean-sub { color: var(--fg-3); font-weight: 400; }
+.wt-clean .wt-clean-new { margin-top: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--fg-2); font-weight: 400; }
+.wt-clean .wt-clean-new:hover:not(:disabled) { border-color: var(--border); color: var(--fg); }
+.wt-no-match { border-bottom: 1px solid var(--border); }
+/* At the minimum width the filter gives way before List / Tree and the sort, which keep their labels. */
+.staging-panel .file-list-filter { min-width: 0; flex: 1 1 80px; }
+/* One left edge for the whole column: bars, headers, rows and composer parts share one inset. */
+.staging-panel { --wt-inset: 12px; }
+.staging-panel .ai-working-bar, .staging-panel .file-list-bar, .staging-panel .staging-section-header,
+.staging-panel .file-row:not(.wt-folder-row), .staging-panel .composer-tabs, .staging-panel .composer-subject-row,
+.staging-panel .composer-ai-row,
+.staging-panel .composer-commit-row, .staging-panel .composer-limit-note, .staging-panel .composer-hint { padding-inline: var(--wt-inset); }
+.staging-panel .composer-body, .staging-panel .composer-amend-note, .staging-panel .composer-ai-error { margin-inline: var(--wt-inset); }
+/* Motion on the duration tokens, and only when the system allows it. */
+:root:not([data-motion="reduce"]) .ruler-body-toggle svg { transition: transform var(--dur-fast) var(--ease-standard); }
+/* As wide as the composer at the default size, so codes and names fit on one line. */
+.emoji-picker { width: 320px; }
+/* The cherry-pick empty text keeps a readable measure and never splits "Cherry‑pick". */
+.cp-empty span { max-width: 46ch; margin-inline: auto; text-wrap: balance; }
+.sidebar-section.maximized > .sidebar-section-header .sidebar-section-label { color: var(--fg); }
+.sidebar-section.maximized > .sidebar-section-header { box-shadow: inset 2px 0 0 var(--fg-3); background: var(--bg-3); }
 .sidebar-restore-btn {
   display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
   width: 18px; height: 18px; padding: 0; border: none; border-radius: var(--radius-sm);
-  background: none; color: var(--accent-2); cursor: pointer;
+  background: none; color: var(--fg-3); cursor: pointer;
 }
 .sidebar-restore-btn:hover { background: var(--bg-2); color: var(--fg); }
 .sidebar-restore-btn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* ── Segmented controls (decision D4): diff view, file list view, commit scope and composer template share one track ── */
+.diff-seg, .filter-scope, .composer-seg {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 0; border-radius: var(--radius-md);
+  background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border);
+}
+.composer-seg { display: flex; }
+.diff-seg-btn, .scope-btn, .composer-tab {
+  height: 24px; padding: 0 10px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--fg-3); font-family: var(--font-ui); font-size: var(--fs-sm); font-weight: 500;
+}
+.diff-seg-btn:hover:not(:disabled), .scope-btn:hover:not(:disabled), .composer-tab:hover { color: var(--fg-2); }
+:is(.diff-seg-btn, .scope-btn, .composer-tab):is(.active, [aria-pressed="true"]) {
+  background: var(--seg-active-bg, var(--bg-3)); color: var(--fg); font-weight: 500; box-shadow: var(--elev-1);
+}
+
+/* ── Group labels in sentence case (decision D1): the source strings are already sentence case ── */
+.sidebar-section-label, .gr-header, .gmenu-kind, .gmenu-section, .sb-ctx-heading, .dv-files-title, .wt-menu-heading {
+  text-transform: none; letter-spacing: 0; font-size: var(--fs-xs); font-weight: 600; color: var(--fg-3);
+}
+
+/* ── One selection colour for lists in the details pane (decision D2) ── */
+.dv-file.active { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); box-shadow: none; }
+.dv-file.active:hover { background: var(--selection-bg-hover, color-mix(in srgb, var(--focus-ring) 22%, var(--bg))); }
+/* The repository list resizer: 12px of grab area (WCAG 2.5.8) around the same hairline (shell.css draws it). */
+.rm-resizer { width: 12px; right: -6px; }
+.rm-resizer::after { right: 5px; }
+.rm-resizer:is(:hover, :focus-visible, :active)::after { right: 4px; }

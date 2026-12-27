@@ -8,6 +8,7 @@ import { openExternal } from '../utils/external';
 import { providerHosts, reloadProviderHosts } from '../stores/hostingStore';
 import { ProviderRow } from './ProviderSettings';
 import { showToast } from './Toast';
+import { Icon } from '../icons';
 import '../styles/hosting.css';
 
 type SelfHostedKind = 'github' | 'gitlab';
@@ -31,10 +32,20 @@ export function SelfHostedServers() {
   const [error, setError] = createSignal<string | null>(null);
 
   onMount(() => { void reloadProviderHosts(); });
+  // A typed address is checked as it is typed and its error sits under the address field, which it marks invalid;
+  // error() keeps the connection and empty-address messages, under the token row.
+  const urlError = () => (url().trim() ? checkServerUrl(url()) : null);
+  // Only an address that parses names a host to link to; the link stays hidden until then.
+  const tokenHost = () => {
+    if (checkServerUrl(url())) return null;
+    // A bare host is accepted (the backend adds https://), so it is parsed the same way.
+    const v = url().trim();
+    try { return new URL(/^[a-z]+:\/\//i.test(v) ? v : `https://${v}`).host || null; } catch { return null; }
+  };
 
   const connect = async () => {
     const problem = checkServerUrl(url());
-    if (problem) { setError(problem); return; }
+    if (problem) { if (!url().trim()) setError(problem); return; }
     if (!token().trim() || saving()) return;
     setSaving(true);
     setError(null);
@@ -52,7 +63,7 @@ export function SelfHostedServers() {
   };
 
   const openTokenPage = async () => {
-    if (checkServerUrl(url())) { setError('Enter the server address first'); return; }
+    if (checkServerUrl(url())) { if (!url().trim()) setError('Enter the server address first'); return; }
     try {
       await openExternal(await invoke<string>('cmd_get_provider_settings_url', { provider: kind(), host: url().trim() }));
     } catch (e) {
@@ -74,18 +85,22 @@ export function SelfHostedServers() {
           />
         )}
       </For>
+      {/* Labelled and unframed, so the form does not read as one more connected server. */}
       <div class="self-hosted-form">
+        <span class="form-label">Add a server</span>
         <div class="self-hosted-row">
           <select class="form-input self-hosted-kind" value={kind()} onChange={e => setKind(e.currentTarget.value as SelfHostedKind)} aria-label="Server type">
             <option value="gitlab">{KIND_LABEL.gitlab}</option>
             <option value="github">{KIND_LABEL.github}</option>
           </select>
-          <input class="form-input mono" placeholder="https://git.example.com" value={url()} onInput={e => setUrl(e.currentTarget.value)} aria-label="Server address" />
+          <input class="form-input mono" classList={{ invalid: !!urlError() }} aria-invalid={!!urlError()} aria-describedby={urlError() ? 'sh-url-error' : undefined}
+            placeholder="https://git.example.com" value={url()} onInput={e => { setUrl(e.currentTarget.value); setError(null); }} aria-label="Server address" />
         </div>
+        <Show when={urlError()}>{(msg) => <span class="form-error" id="sh-url-error" role="alert">{msg()}</span>}</Show>
         <div class="self-hosted-row">
           <input
             type="password"
-            class="form-input mono"
+            class="form-input"
             placeholder="Paste a personal access token…"
             value={token()}
             onInput={e => setToken(e.currentTarget.value)}
@@ -93,12 +108,15 @@ export function SelfHostedServers() {
             aria-label="Personal access token"
           />
           <button class="btn-primary provider-btn" onClick={connect} disabled={saving() || !token().trim() || !url().trim() || !!checkServerUrl(url())}
-            title={url().trim() ? checkServerUrl(url()) ?? undefined : undefined}>
+            data-tip={urlError() ?? undefined}>
             {saving() ? 'Connecting…' : 'Add server with token'}
           </button>
-          <button class="btn-secondary provider-btn" onClick={openTokenPage}>Get token ↗</button>
         </div>
-        <Show when={error() ?? (url().trim() ? checkServerUrl(url()) : null)}>{(msg) => <span class="form-error" role="alert">{msg()}</span>}</Show>
+        {/* A link naming the host it opens, like the AI key link: a second bordered button weighed as much as Add. */}
+        <Show when={tokenHost()}>
+          {(host) => <button class="link-btn settings-link" type="button" onClick={openTokenPage}>Create a token on {host()}{Icon.external(11)}</button>}
+        </Show>
+        <Show when={error()}>{(msg) => <span class="form-error" role="alert">{msg()}</span>}</Show>
         <p class="self-hosted-hint">
           The API is reached at <code>/api/v3</code> (GitHub Enterprise) or <code>/api/v4</code> (GitLab) on that server. Its token is only sent to that exact
           address over HTTPS, for the API and for fetch and push.

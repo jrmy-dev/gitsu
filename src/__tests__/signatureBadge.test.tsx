@@ -32,11 +32,16 @@ describe('SignatureBadge', () => {
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls[0][1].shas.sort()).toEqual([SHA_A, SHA_B]);
     const badges = [...host.querySelectorAll<HTMLButtonElement>('.sig-badge')];
-    expect(badges.map(b => b.textContent)).toEqual(['✓Verified', '–Not signed']);
+    expect(badges.map(b => b.textContent)).toEqual(['Verified', 'Not signed']);
+    expect(badges[0].querySelector('.sig-icon svg')).not.toBeNull();
+    expect(badges[1].querySelector('.sig-icon')).toBeNull();
     expect(badges[0].title).toContain('Signer: jane@example.com');
     expect(host.querySelector('.sig-plain')?.textContent).toBe('Not signed');
     badges[0].click();
     expect(host.querySelector('.sig-panel')?.textContent).toContain('SHA256:abc');
+    const fpr = host.querySelector<HTMLElement>('.sig-panel .sig-fpr');
+    expect(fpr?.textContent).toBe('SHA256:abc');
+    expect(fpr?.title).toBe('SHA256:abc');
   });
 
   it('never reuses a status verified in another repository', async () => {

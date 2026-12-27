@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSignal, createUniqueId } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { ModalFrame } from './ModalFrame';
@@ -10,6 +10,8 @@ import { applyBisectStatus, type BisectStatusDTO } from '../BisectBanner';
 import { runBisectCommand } from '../../repoTools/bisectRun';
 
 export function BisectModal() {
+  // Pairs each visible label with its field, so the field is named by it (not by its placeholder).
+  const fid = createUniqueId();
   // Typical flow: select an old commit known to work, current HEAD is broken.
   const [good, setGood] = createSignal(asCommitSha(selectedCommitSha()) ?? '');
   const [bad,  setBad]  = createSignal('HEAD');
@@ -53,20 +55,25 @@ export function BisectModal() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!canStart()} onClick={start}>
+          <button class="btn-primary" disabled={!canStart()} aria-busy={loading() ? 'true' : undefined} onClick={start}>
             {loading() ? 'Starting…' : 'Start bisect'}
           </button>
         </>
       }
     >
       <div class="modal-form">
-        <label class="form-label">Known-good commit (SHA, branch or tag)</label>
-        <input class="form-input mono" autofocus placeholder="abc1234" value={good()} onInput={e => setGood(e.currentTarget.value)} />
-        <label class="form-label" style="margin-top:12px">Known-bad commit (SHA, branch or tag)</label>
-        <input class="form-input mono" placeholder="HEAD" value={bad()} onInput={e => setBad(e.currentTarget.value)} />
-        <label class="form-label" style="margin-top:12px">Test command (optional: run the bisect automatically)</label>
-        <input class="form-input mono" placeholder="npm test" value={command()} onInput={e => setCommand(e.currentTarget.value)} />
-        <p class="settings-hint">Run in the working tree on each commit: exit code 0 marks it good, 125 skips it, any other code from 1 to 127 marks it bad, and anything higher stops the run.</p>
+        <label class="form-label" for={`${fid}-good`}>Known-good commit (SHA, branch or tag)</label>
+        <input id={`${fid}-good`} class="form-input mono" autofocus placeholder="abc1234" value={good()} onInput={e => setGood(e.currentTarget.value)} />
+        <label class="form-label" style="margin-top:12px" for={`${fid}-bad`}>Known-bad commit (SHA, branch or tag)</label>
+        <input id={`${fid}-bad`} class="form-input mono" placeholder="HEAD" value={bad()} onInput={e => setBad(e.currentTarget.value)} />
+        <label class="form-label" style="margin-top:12px" for={`${fid}-cmd`}>Test command (optional: run the bisect automatically)</label>
+        <input id={`${fid}-cmd`} class="form-input mono" placeholder="npm test" value={command()} onInput={e => setCommand(e.currentTarget.value)} />
+        {/* The rule in one line; how it is applied waits under a disclosure. */}
+        <p class="settings-hint">Exit 0 = good, 125 = skip, 1-127 = bad</p>
+        <details class="form-more">
+          <summary>How exit codes are read</summary>
+          <p class="settings-hint">The command runs in the working tree on each commit. Exit code 0 marks the commit good, 125 skips it, any other code from 1 to 127 marks it bad, and a higher code stops the run.</p>
+        </details>
         <div class="bisect-tip">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
             <path d="M7 3v5M7 10v1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>

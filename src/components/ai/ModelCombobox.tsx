@@ -6,6 +6,8 @@ interface ModelComboboxProps {
   value: string;
   models: ModelInfo[];
   onChange: (id: string) => void;
+  /** Id of the visible label, so the name matches it ("Deployment name" with Azure). */
+  labelledBy?: string;
   ref?: (el: HTMLInputElement) => void;
 }
 
@@ -87,7 +89,8 @@ export function ModelCombobox(props: ModelComboboxProps) {
         ref={el => props.ref?.(el)}
         class="form-input mono"
         role="combobox"
-        aria-label="Model"
+        aria-labelledby={props.labelledBy}
+        aria-label={props.labelledBy ? undefined : 'Model'}
         aria-autocomplete="list"
         aria-expanded={open()}
         aria-controls={listId}

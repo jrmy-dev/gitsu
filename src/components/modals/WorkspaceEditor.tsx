@@ -7,15 +7,29 @@ import { errorMessage } from '../../utils/errorHandler';
 import { dedupeByPath, middleTruncatePath, pathKey } from '../../utils/shellUtils';
 import { filterLibrary, type LibraryRepo } from '../../utils/repoManagement';
 import { Icon } from '../../icons';
+import { nextIndex } from '../../utils/a11y';
 import { summaryOf, type Workspace } from '../../stores/repoLibrary';
 import '../../styles/lifecycle.css';
 
-export const WORKSPACE_COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#8e4ec6', '#d6409f'];
+// Red last: it means danger elsewhere in the app, so it is never the first choice offered.
+export const WORKSPACE_COLORS = ['#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#8e4ec6', '#d6409f', '#e5484d'];
+const DEFAULT_COLOR = '#0090ff';
 const COLOR_NAMES: Record<string, string> = {
   '#e5484d': 'Red', '#f76b15': 'Orange', '#ffc53d': 'Yellow', '#46a758': 'Green',
   '#12a594': 'Teal', '#0090ff': 'Blue', '#8e4ec6': 'Purple', '#d6409f': 'Pink',
 };
 export const WORKSPACE_ICONS = ['folder', 'branch', 'cloud', 'remote', 'worktree', 'submodule', 'stash', 'tag'] as const;
+
+/** APG radio group: arrows, Home and End move the checked radio; focus follows and the radio is clicked. */
+function onSwatchKey(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+  const radios = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')];
+  const key = e.key === 'ArrowLeft' ? 'ArrowUp' : e.key === 'ArrowRight' ? 'ArrowDown' : e.key;
+  const i = nextIndex(radios.indexOf(document.activeElement as HTMLElement), radios.length, key);
+  if (i < 0) return;
+  e.preventDefault();
+  radios[i]!.focus();
+  radios[i]!.click();
+}
 
 export function workspaceIcon(name: string | null | undefined, size = 14): JSX.Element {
   const key = (WORKSPACE_ICONS as readonly string[]).includes(name ?? '') ? name! : 'folder';
@@ -35,7 +49,7 @@ export function WorkspaceEditor(props: {
 }): JSX.Element {
   const ws = props.workspace;
   const [name, setName] = createSignal(ws?.name ?? props.draft?.name ?? '');
-  const [color, setColor] = createSignal<string | null>(ws?.color ?? WORKSPACE_COLORS[5]);
+  const [color, setColor] = createSignal<string | null>(ws?.color ?? DEFAULT_COLOR);
   const [icon, setIcon] = createSignal<string | null>(ws?.icon ?? 'folder');
   const [repos, setRepos] = createSignal<LibraryRepo[]>(ws?.repos.map(r => ({ path: r.path, name: r.name })) ?? props.draft?.repos ?? []);
   const [filter, setFilter] = createSignal('');
@@ -100,7 +114,7 @@ export function WorkspaceEditor(props: {
   return (
     <ModalFrame
       title={ws ? 'Edit workspace' : 'New workspace'}
-      subtitle={props.draft ? 'Imported from a VS Code workspace file' : 'A group of repositories to open and follow together'}
+      subtitle={props.draft ? 'Imported from a VS Code workspace file' : 'Repositories to open together and see side by side'}
       width={560}
       busy={busy()}
       onClose={props.onClose}
@@ -109,7 +123,8 @@ export function WorkspaceEditor(props: {
         <>
           <button class="btn-secondary" style="margin-right:auto" onClick={addFolder} disabled={busy()}>Add folder…</button>
           <button class="btn-secondary" onClick={props.onClose} disabled={busy()}>Cancel</button>
-          <button class="btn-primary" onClick={save} disabled={busy() || !name().trim()} title={name().trim() ? undefined : 'Enter a workspace name first'}>{busy() ? 'Saving…' : 'Save'}</button>
+          {/* aria-disabled, not disabled, while the name is empty: the button stays focusable so a keyboard user reaches its reason (save() refuses an empty name). */}
+          <button class="btn-primary" onClick={save} disabled={busy()} aria-busy={busy() ? 'true' : undefined} aria-disabled={name().trim() ? undefined : 'true'} title={name().trim() ? undefined : 'Enter a workspace name first'}>{busy() ? 'Saving…' : 'Save'}</button>
         </>
       }
     >
@@ -117,13 +132,16 @@ export function WorkspaceEditor(props: {
         <label class="form-label" for="ws-name">Name</label>
         <input id="ws-name" class="form-input" autofocus maxLength={80} value={name()} onInput={e => setName(e.currentTarget.value)} />
 
-        <label class="form-label" style="margin-top:10px">Color and icon</label>
-        <div class="lc-row" role="radiogroup" aria-label="Color">
+        <div class="form-label" style="margin-top:10px">Color and icon</div>
+        {/* One Tab stop per group (roving tabindex): the checked radio, or the first when none is. */}
+        <div class="lc-row" role="radiogroup" aria-label="Color" onKeyDown={onSwatchKey}>
           <For each={WORKSPACE_COLORS}>
-            {(c) => (
+            {(c, i) => (
               <button
+                type="button"
                 class="rm-swatch"
                 role="radio"
+                tabIndex={color() === c || (i() === 0 && !WORKSPACE_COLORS.includes(color() ?? '')) ? 0 : -1}
                 aria-checked={color() === c}
                 aria-label={`Color ${COLOR_NAMES[c] ?? c}`}
                 title={COLOR_NAMES[c] ?? c}
@@ -134,19 +152,20 @@ export function WorkspaceEditor(props: {
             )}
           </For>
         </div>
-        <div class="lc-row" role="radiogroup" aria-label="Icon" style="margin-top:6px">
+        <div class="lc-row" role="radiogroup" aria-label="Icon" style="margin-top:6px" onKeyDown={onSwatchKey}>
           <For each={WORKSPACE_ICONS}>
-            {(i) => (
-              <button class="rm-icon-choice" role="radio" aria-checked={icon() === i} aria-label={`Icon ${i}`} title={i[0].toUpperCase() + i.slice(1)} classList={{ selected: icon() === i }} onClick={() => setIcon(i)}>
+            {(i, n) => (
+              <button type="button" class="rm-icon-choice" role="radio" aria-checked={icon() === i}
+                tabIndex={icon() === i || (n() === 0 && !(WORKSPACE_ICONS as readonly string[]).includes(icon() ?? '')) ? 0 : -1} aria-label={`Icon ${i}`} title={i[0].toUpperCase() + i.slice(1)} classList={{ selected: icon() === i }} onClick={() => setIcon(i)}>
                 {workspaceIcon(i)}
               </button>
             )}
           </For>
         </div>
 
-        <label class="form-label" style="margin-top:10px">Repositories <span class="lc-dim">({repos().length} selected)</span></label>
-        <input class="form-input" placeholder="Filter open, recent and scanned repositories" value={filter()} onInput={e => setFilter(e.currentTarget.value)} />
-        <div class="lc-account-list" role="group" aria-label="Repositories">
+        <div class="form-label" id="ws-repos-label" style="margin-top:10px">Repositories <span class="lc-dim">({repos().length} selected)</span></div>
+        <input class="form-input" aria-label="Filter repositories" placeholder="Filter open, recent and scanned repositories" value={filter()} onInput={e => setFilter(e.currentTarget.value)} />
+        <div class="lc-account-list" role="group" aria-labelledby="ws-repos-label">
           <For each={choices()} fallback={<div class="repo-picker-empty">No repository. Use Add folder… or scan project folders.</div>}>
             {(r) => (
               <label class="lc-account-row" title={summaryOf(r.path)?.available === false && !included(r.path) ? 'Folder not found' : undefined}>

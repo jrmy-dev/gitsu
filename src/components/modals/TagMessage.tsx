@@ -6,6 +6,7 @@ import { appSettings, closeModal } from '../../stores/appStore';
 import { confirm } from '../ConfirmDialog';
 import { settled } from '../../utils/resource';
 import { LoadError } from '../LoadError';
+import { errorMessage } from '../../utils/errorHandler';
 import { formatDate } from '../../utils/dateFormat';
 import { tagRewritePrompt } from '../../utils/tagMove';
 
@@ -30,6 +31,7 @@ export function TagMessage(props: { repoId: string } & TagMessageProps) {
   const [editing, setEditing] = createSignal(false);
   const [sign, setSign] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  const tagGone = () => /not found|revspec/i.test(errorMessage(details.error, ''));
   createEffect(on(() => settled(details), (d) => {
     if (!d) return;
     setText(d.message ?? '');
@@ -57,7 +59,7 @@ export function TagMessage(props: { repoId: string } & TagMessageProps) {
 
   return (
     <ModalFrame
-      title={`Tag ${props.name}`}
+      title={`Tag “${props.name}”`}
       subtitle={settled(details) ? `${settled(details)!.annotated ? 'Annotated' : 'Lightweight'} tag on ${settled(details)!.target_sha.slice(0, 7)}` : undefined}
       width={560}
       busy={busy()}
@@ -76,7 +78,12 @@ export function TagMessage(props: { repoId: string } & TagMessageProps) {
       }
     >
       <div class="modal-form">
-        <Show when={details.error}><LoadError error={details.error} fallback="Could not read the tag" onRetry={() => void refetch()} /></Show>
+        {/* A deleted tag does not come back on a retry: say so, with Close as the only way on. */}
+        <Show when={details.error}>
+          <Show when={!tagGone()} fallback={<LoadError error={null} fallback="This tag no longer exists" />}>
+            <LoadError error={details.error} fallback="Could not read the tag" onRetry={() => void refetch()} />
+          </Show>
+        </Show>
         <Show when={settled(details)}>
           {(d) => (
             <>
@@ -93,18 +100,20 @@ export function TagMessage(props: { repoId: string } & TagMessageProps) {
                     {d().tagger ?? 'Unknown tagger'}{d().date ? ` · ${formatDate(d().date!)}` : ''}{d().signed ? ' · signed' : ''}
                   </p>
                 </Show>
-                <textarea
-                  class="form-input mono"
-                  aria-label="Tag message"
-                  spellcheck={appSettings().commit_spellcheck}
-                  rows={10}
-                  autofocus={!d().annotated}
-                  readOnly={!editing()}
-                  value={text()}
-                  onInput={e => setText(e.currentTarget.value)}
-                />
+                {/* Reading a message is not editing it: plain text until Edit message, then a field that takes the focus. */}
+                <Show when={editing()} fallback={<pre class="tag-message-body" tabIndex={0} aria-label="Tag message">{text()}</pre>}>
+                  <textarea
+                    ref={(el) => queueMicrotask(() => el.focus())}
+                    class="form-input"
+                    aria-label="Tag message"
+                    spellcheck={appSettings().commit_spellcheck}
+                    rows={10}
+                    value={text()}
+                    onInput={e => setText(e.currentTarget.value)}
+                  />
+                </Show>
                 <Show when={editing()}>
-                  <label class="form-checkbox" style="margin-top:8px">
+                  <label class="form-checkbox form-option">
                     <input type="checkbox" checked={sign()} onChange={e => setSign(e.currentTarget.checked)} />
                     Sign the tag
                   </label>

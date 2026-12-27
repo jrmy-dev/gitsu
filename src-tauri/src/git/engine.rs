@@ -1505,21 +1505,26 @@ fn head_undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
     if let Some(rest) = message.strip_prefix("checkout: moving from ") {
         let from = rest.split(" to ").next().unwrap_or("").trim();
         if !from.is_empty() && repo.find_branch(from, BranchType::Local).is_ok() {
-            let p = plan("checkout", format!("Switch back to branch '{}'", from));
+            let p = plan("checkout", format!("Switch back to “{}”", from));
             return Ok((p, UndoAction::CheckoutBranch(from.to_string())));
         }
-        let p = plan("checkout", format!("Check out {} again (detached HEAD)", commit_label(repo, prev)));
+        let p = plan("checkout", format!("Return to {} (detached HEAD)", commit_label(repo, prev)));
         return Ok((p, UndoAction::CheckoutDetached(prev)));
+    }
+
+    // `git reset --hard HEAD` (Discard all, a terminal reset) records an entry that moved nothing.
+    if prev == recorded {
+        return refuse(&message, "Nothing to undo: the last operation did not move HEAD".to_string());
     }
 
     // Moving the branch back drops `recorded` from it unless `prev` still contains it.
     let drops_commits = !(prev == recorded || repo.graph_descendant_of(prev, recorded).unwrap_or(false));
     if drops_commits {
-        if let Some(remote_ref) = published_in(repo, recorded) {
+        if let Some(remote_ref) = published_in(repo, recorded, head_upstream(repo).as_deref()) {
             return refuse(
                 &message,
                 format!(
-                    "Cannot undo '{}': {} is already pushed ({}). Undoing would rewrite published history; revert the commit instead.",
+                    "Cannot undo “{}”: {} is already pushed ({}). Undoing would rewrite published history; revert the commit instead.",
                     message.lines().next().unwrap_or(""),
                     short_sha(recorded),
                     remote_ref
@@ -1527,7 +1532,7 @@ fn head_undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
             );
         }
     }
-    let branch = current_branch(repo).map(|(_, b)| format!("'{}'", b)).unwrap_or_else(|_| "HEAD".to_string());
+    let branch = current_branch(repo).map(|(_, b)| format!("“{}”", b)).unwrap_or_else(|_| "HEAD".to_string());
     if before_rebase.is_some() {
         let p = plan(
             "rebase",
@@ -1544,7 +1549,7 @@ fn head_undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
         let p = plan(
             "reset-soft",
             format!(
-                "Undo commit {}: move {} back to {}; its changes stay staged",
+                "Undo commit {} · move {} back to {}; its changes stay staged",
                 commit_label(repo, recorded),
                 branch,
                 short_sha(prev)
@@ -1552,11 +1557,26 @@ fn head_undo_plan(repo: &Repository) -> GitResult<(UndoPlan, UndoAction)> {
         );
         return Ok((p, UndoAction::Reset(prev, git2::ResetType::Soft)));
     }
+    // The raw reflog line ("merge topic: Fast-forward") is Git jargon: name the operation instead.
+    let first = message.lines().next().unwrap_or("");
+    let verb = if first.starts_with("reset:") {
+        "Undo the reset".to_string()
+    } else if let Some(rest) = first.strip_prefix("merge ") {
+        format!("Undo the merge of “{}”", rest.split(':').next().unwrap_or(rest).trim())
+    } else if first.starts_with("pull") {
+        "Undo the pull".to_string()
+    } else if first.starts_with("cherry-pick") {
+        "Undo the cherry-pick".to_string()
+    } else if first.starts_with("revert") {
+        "Undo the revert".to_string()
+    } else {
+        "Undo the last operation".to_string()
+    };
     let p = plan(
         "reset-mixed",
         format!(
-            "Undo '{}': move {} back to {}; file changes stay in the working tree (unstaged)",
-            message.lines().next().unwrap_or(""),
+            "{}: move {} back to {}; file changes stay in the working tree (unstaged)",
+            verb,
             branch,
             short_sha(prev)
         ),
@@ -1573,12 +1593,29 @@ pub(crate) fn restore_tip(repo: &Repository, oid: Oid, op: &str) -> GitResult<()
     Ok(())
 }
 
-/// First remote-tracking ref containing `commit`, if any.
-pub(crate) fn published_in(repo: &Repository, commit: Oid) -> Option<String> {
+/// Shorthand (`origin/main`) of the upstream of the checked-out branch, if it has one.
+pub(crate) fn head_upstream(repo: &Repository) -> Option<String> {
+    let head = repo.head().ok().filter(|h| h.is_branch())?;
+    let upstream = git2::Branch::wrap(head).upstream().ok()?;
+    upstream.name().ok().flatten().map(str::to_string)
+}
+
+/// First remote-tracking ref containing `commit`, if any. `prefer` (the current branch's
+/// upstream) is checked first so a force-push warning names the ref a push would overwrite
+/// rather than whichever remote branch happens to sort first.
+pub(crate) fn published_in(repo: &Repository, commit: Oid, prefer: Option<&str>) -> Option<String> {
+    let contains = |tip: Oid| tip == commit || repo.graph_descendant_of(tip, commit).unwrap_or(false);
+    if let Some(name) = prefer {
+        if let Some(tip) = repo.find_reference(&format!("refs/remotes/{}", name)).ok().and_then(|r| r.target()) {
+            if contains(tip) {
+                return Some(name.to_string());
+            }
+        }
+    }
     let refs = repo.references_glob("refs/remotes/*").ok()?;
     for r in refs.flatten() {
         let Some(tip) = r.target() else { continue };
-        if tip == commit || repo.graph_descendant_of(tip, commit).unwrap_or(false) {
+        if contains(tip) {
             return r.shorthand().map(str::to_string);
         }
     }
@@ -1604,6 +1641,12 @@ impl GitEngine {
         let repo = Repository::open(path)
             .map_err(|e| GitError::Git(format!("Cannot open repo at '{}': {}", path, e.message())))?;
         Ok(GitEngine { repo })
+    }
+
+    /// The message Git prepared for the pending merge, cherry-pick or revert commit, so the
+    /// composer can prefill it once the resolver closes.
+    pub fn prepared_commit_message(&self) -> Option<String> {
+        stored_merge_msg(&self.repo)
     }
 
     pub fn list_branches(&self) -> GitResult<Vec<BranchInfo>> {
@@ -5437,6 +5480,44 @@ mod tests {
         assert!(plan.description.contains("already pushed"), "{}", plan.description);
         assert!(GitEngine::undo_last_operation(&a).is_err());
         assert_eq!(head_sha(&a), head);
+    }
+
+    #[test]
+    fn test_undo_refuses_a_reset_that_moved_nothing() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a\n");
+        git(&path, &["reset", "--hard", "HEAD"]);
+        let plan = GitEngine::describe_undo(&path).unwrap();
+        assert!(!plan.can_undo, "{}", plan.description);
+        assert!(plan.description.contains("did not move HEAD"), "{}", plan.description);
+    }
+
+    #[test]
+    fn test_undo_reset_names_the_operation() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a\n");
+        let before = head_sha(&path);
+        make_commit(&path, "a.txt", "b\n");
+        git(&path, &["reset", "--hard", "HEAD~1"]);
+        git(&path, &["reset", "--hard", "HEAD@{1}"]);
+        let plan = GitEngine::describe_undo(&path).unwrap();
+        assert!(plan.can_undo, "{}", plan.description);
+        assert!(
+            plan.description.starts_with(&format!("Undo the reset: move “main” back to {}", &before[..7])),
+            "{}",
+            plan.description
+        );
+    }
+
+    #[test]
+    fn test_prepared_commit_message_drops_comment_lines() {
+        let (_dir, path) = init_main_repo();
+        make_commit(&path, "a.txt", "a\n");
+        let engine = GitEngine::open_repo(&path).unwrap();
+        assert_eq!(engine.prepared_commit_message(), None);
+        let git_dir = Repository::open(&path).unwrap().path().to_path_buf();
+        std::fs::write(git_dir.join("MERGE_MSG"), "Merge branch 'topic'\n\n# Conflicts:\n#\tf.txt\n").unwrap();
+        assert_eq!(engine.prepared_commit_message().as_deref(), Some("Merge branch 'topic'"));
     }
 
     #[test]

@@ -102,9 +102,17 @@ export interface Ranked<T> {
   indices: number[];
 }
 
+/** Every query token starts a word of `text` ("gitflow" does not hide inside "Git LFS … check out … flow"). */
+function wordPrefixMatch(query: string, text: string): boolean {
+  const words = text.toLowerCase().split(/[\s/\\\-_.:()[\]@]+/).filter(Boolean);
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every(t => words.some(w => w.startsWith(t)));
+}
+
 /**
  * Filters and sorts `items` by fuzzy score. `primary` is highlighted; `secondary` (keywords,
  * path...) can also match, with a penalty so primary matches come first. Stable for ties.
+ * `secondaryWordPrefix`: the secondary text matches only on word prefixes, not as a subsequence
+ * (categories and keywords are words, where a scattered match lists unrelated commands).
  */
 export function rankFuzzy<T>(
   items: readonly T[],
@@ -112,13 +120,14 @@ export function rankFuzzy<T>(
   primary: (item: T) => string,
   secondary?: (item: T) => string,
   limit = Infinity,
+  opts: { secondaryWordPrefix?: boolean } = {},
 ): Ranked<T>[] {
   const out: (Ranked<T> & { order: number })[] = [];
   items.forEach((item, order) => {
     const p = fuzzyMatch(query, primary(item));
     if (p) { out.push({ item, score: p.score, indices: p.indices, order }); return; }
     const extra = secondary?.(item);
-    const s = extra ? fuzzyMatch(query, extra) : null;
+    const s = extra && (!opts.secondaryWordPrefix || wordPrefixMatch(query, extra)) ? fuzzyMatch(query, extra) : null;
     if (s) out.push({ item, score: s.score - 40, indices: [], order });
   });
   out.sort((a, b) => b.score - a.score || a.order - b.order);

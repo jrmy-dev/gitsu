@@ -9,10 +9,11 @@ import {
   openRepo, setSelectedCommitSha, selectedCommitSha,
 } from '../stores/repoStore';
 import { openModal, setPrPanelOpen, appSettings } from '../stores/appStore';
+import { noApiRemote } from '../stores/remotesStore';
 import { predictionHint, type ConflictPrediction } from '../utils/conflictPrediction';
 import type { BranchInfo, TagInfo, StashInfo, WorktreeInfo, MergeResult, RebaseResult, LfsInfo } from '../types';
 import { LFS_ACTIONS } from '../utils/lfs';
-import { SIDEBAR_SECTION_KEYS, SIDEBAR_SECTION_LABELS, type SidebarSectionKey } from '../utils/sidebarSections';
+import { SIDEBAR_SECTION_LABELS, type SidebarSectionKey } from '../utils/sidebarSections';
 import type { SidebarSections } from '../stores/repoStore';
 import { dragSubject, registerSubjectTarget } from './DropMenu';
 import type { DragRef } from '../utils/dropPlan';
@@ -20,7 +21,10 @@ import { confirm, promptText } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { withBackgroundNotice } from '../utils/notifications';
-import { branchLabel, validateRefName } from '../utils/refNames';
+import { confirmDestructive } from '../utils/destructive';
+import { hasCommits } from '../stores/headStore';
+import { stashBlockedReason } from '../stores/operationState';
+import { validateRefName } from '../utils/refNames';
 import { joinPath, matchesFilter, parseRemoteUrl, splitRemoteBranch } from '../utils/shellUtils';
 import { loadPullRequests } from './PRPanel';
 import { openPullRequest } from '../hosting/pullRequests';
@@ -28,13 +32,17 @@ import { BranchPrPill } from './hosting/BranchPrPill';
 import type { PRLoadResult } from './PRPanel';
 import { checkoutWithStashOffer, exclusive } from '../gitActions';
 import { Icon } from '../icons';
+import { isMac } from '../keys';
 import { focusFirstMenuItem, handleMenuKey, isContextMenuKey, menuPointFor, nextIndex } from '../utils/a11y';
 import { fitMenu } from '../utils/menuPlacement';
-import { linkUnavailableReason, type RemoteInfo } from '../utils/remotes';
+import { hostingLinkReason, linkUnavailableReason, type RemoteInfo } from '../utils/remotes';
+import { MenuHeader, MenuItem as SubmenuRow, SubmenuItem, shortReason } from './graph/GraphMenu';
+import { REF_KIND } from './graph/RefContextMenu';
+import { fastForwardBlocker } from '../actions/refActions';
 import { tagsHidden, setTagsHidden } from '../utils/hiddenTags';
-import { deleteBranchPrompt, deleteTagPrompt, dropStashPrompt, mergePrompt, rebasePrompt, removeRemotePrompt } from '../utils/dialogCopy';
+import { deleteBranchPrompt, deleteRemoteBranchPrompt, deleteTagPrompt, dropStashPrompt, mergePrompt, removeRemotePrompt } from '../utils/dialogCopy';
 import { copyHostingLink, deleteTagOnRemotes, forkService, openHostingLink, openMoveTag, openTagMessage, pushTagToRemotes, type LinkTarget } from '../utils/refActions';
-import { canFastForward, checkoutRemoteBranch, deleteBranches, fastForwardBranch, openPushDialog, openUpstreamDialog, pushToAllRemotes } from '../utils/refActions';
+import { canFastForward, checkoutRemoteBranch, fastForwardShown, deleteBranches, fastForwardBranch, openPushDialog, openUpstreamDialog, pushToAllRemotes, rebaseCurrentOnto } from '../utils/refActions';
 import { explainBranch, explainStash } from '../actions/aiActions';
 import { createWorktreeFrom, lockWorktree, requestRemoveWorktree, unlockWorktree } from '../repoTools/worktrees';
 import {
@@ -57,13 +65,24 @@ interface SidebarData {
   errors: string[];
 }
 
+/** A remote URL that is a path on this machine (file://, drive letter, absolute or relative path). */
+const LOCAL_REMOTE_URL = /^(file:\/\/|[A-Za-z]:[\\/]|\/|\.{1,2}[\\/])/;
+
 const EMPTY: SidebarData = { branches: [], tags: [], stashes: [], worktrees: [], submodules: [], remotes: [], errors: [] };
 
 // ── Context menu ────────────────────────────────────────────────────────────
 
-/** `reason`: tooltip of a disabled item, saying why it is unavailable. */
-export type MenuItem = { label: string; onClick: () => void; danger?: boolean; disabled?: boolean; reason?: string } | 'sep';
-interface MenuState { x: number; y: number; items: MenuItem[] }
+/**
+ * `reason`: why a disabled item is unavailable (short form on the row, sentence in the tooltip; `hideReason` when a note says it).
+ * `checked`: the item is a toggle (shown with a check mark). `hint`: a shortcut or count after the label. `title`: tooltip of an enabled item.
+ * `{ note }`: one explanation shared by the disabled rows below it. `{ header }`: the graph menus' header for the same object.
+ * `{ submenu, items }`: a row opening a nested menu of plain items (AI), as in the graph's menus.
+ */
+type MenuAction = { label: string; onClick: () => void; danger?: boolean; disabled?: boolean; reason?: string; hideReason?: boolean; checked?: boolean; hint?: string; title?: string };
+export type MenuItem = MenuAction
+  | { note: string } | { header: { kind?: string; title: string; sub?: string } } | { submenu: string; items: MenuAction[] } | 'sep';
+/** `label`: accessible name of a menu without a header item (a header names the menu itself). */
+interface MenuState { x: number; y: number; items: MenuItem[]; label?: string }
 
 const [menu, setMenu] = createSignal<MenuState | null>(null);
 
@@ -78,21 +97,29 @@ function tidyItems(items: MenuItem[]): MenuItem[] {
   return out;
 }
 
+const hasChecks = (items: MenuItem[]) => items.some((it) => it !== 'sep' && 'label' in it && it.checked !== undefined);
+
 // The menu clamps itself to the viewport once rendered (fitMenu).
-function showMenu(x: number, y: number, items: MenuItem[]) {
-  setMenu({ x, y, items });
+function showMenu(x: number, y: number, items: MenuItem[], label?: string) {
+  setMenu({ x, y, items, label });
 }
 
-function openMenu(e: MouseEvent, items: MenuItem[]) {
+function openMenu(e: MouseEvent, items: MenuItem[], label?: string) {
   e.preventDefault();
   e.stopPropagation();
-  showMenu(e.clientX, e.clientY, items);
+  showMenu(e.clientX, e.clientY, items, label);
 }
 
 /** Keyboard equivalent of openMenu: the menu appears under the focused row. */
-function openMenuAt(el: Element, items: MenuItem[]) {
+function openMenuAt(el: Element, items: MenuItem[], label?: string) {
   const p = menuPointFor(el);
-  showMenu(p.x, p.y, items);
+  showMenu(p.x, p.y, items, label);
+}
+
+/** The menu's accessible name: its header ("Branch feature/pricing"), else the label it was opened with. */
+function menuName(m: MenuState): string | undefined {
+  const h = m.items.find((it): it is Extract<MenuItem, { header: unknown }> => typeof it === 'object' && 'header' in it);
+  return h ? [h.header.kind, h.header.title].filter(Boolean).join(' ') : m.label;
 }
 
 function ContextMenu() {
@@ -103,13 +130,15 @@ function ContextMenu() {
     const opener = document.activeElement as HTMLElement | null;
     const close = () => setMenu(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); close(); }
-      else if (e.key === 'Tab') { e.preventDefault(); close(); }
+      if (e.key === 'Tab') { e.preventDefault(); close(); }
+      // An open submenu handles its own keys (arrows inside it, Left/Escape back to its row).
+      else if ((e.target as Element | null)?.closest?.('.gmenu-submenu')) return;
+      else if (e.key === 'Escape') { e.stopPropagation(); close(); }
       else if (menuEl) handleMenuKey(e, menuEl);
     };
     queueMicrotask(() => { if (menuEl) { fitMenu(menuEl, at.x, at.y); focusFirstMenuItem(menuEl); } });
     const onDown = (e: MouseEvent) => {
-      if (!(e.target as HTMLElement).closest?.('.sb-ctx-menu')) close();
+      if (!(e.target as HTMLElement).closest?.('.sb-ctx-menu, .gmenu-submenu')) close();
     };
     window.addEventListener('keydown', onKey, true);
     window.addEventListener('mousedown', onDown, true);
@@ -122,7 +151,7 @@ function ContextMenu() {
       window.removeEventListener('resize', close);
       // Give focus back to the row the menu was opened from (keyboard users).
       const active = document.activeElement;
-      if (opener?.isConnected && (!active || active === document.body || menuEl?.contains(active))) opener.focus({ preventScroll: true });
+      if (opener?.isConnected && (!active || active === document.body || menuEl?.contains(active) || active.closest('.gmenu-submenu'))) opener.focus({ preventScroll: true });
     });
   });
 
@@ -130,21 +159,37 @@ function ContextMenu() {
     <Show when={menu()}>
       {(m) => (
         <Portal>
-          <div ref={menuEl} class="sb-ctx-menu" role="menu" style={{ left: `${m().x}px`, top: `${m().y}px` }} onContextMenu={e => e.preventDefault()}>
+          <div ref={menuEl} class="sb-ctx-menu" role="menu" aria-label={menuName(m())} style={{ left: `${m().x}px`, top: `${m().y}px` }} onContextMenu={e => e.preventDefault()}>
             <For each={tidyItems(m().items)}>
               {(item) => item === 'sep'
-                ? <div class="sb-ctx-sep" />
+                ? <div class="sb-ctx-sep" role="separator" />
+                : 'note' in item ? <div class="gmenu-note sb-ctx-note" role="presentation">{item.note}</div>
+                : 'header' in item ? <MenuHeader kind={item.header.kind} title={item.header.title} sub={item.header.sub} />
+                : 'submenu' in item ? (
+                  <SubmenuItem label={item.submenu} itemClass="sb-ctx-item">
+                    <For each={item.items}>
+                      {(sub) => <SubmenuRow label={sub.label} danger={sub.danger} disabled={sub.disabled} title={sub.disabled ? sub.reason : sub.title}
+                        onClick={() => { setMenu(null); sub.onClick(); }} />}
+                    </For>
+                  </SubmenuItem>
+                )
                 : (
                   <button
                     class="sb-ctx-item"
-                    role="menuitem"
+                    role={item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
+                    aria-checked={item.checked !== undefined ? item.checked : undefined}
                     classList={{ danger: !!item.danger }}
-                    disabled={item.disabled}
-                    title={item.disabled ? item.reason : undefined}
-                    onClick={() => { setMenu(null); item.onClick(); }}
+                    // aria-disabled, not disabled: the arrows still reach the row and its reason (APG menu pattern).
+                    aria-disabled={item.disabled ? 'true' : undefined}
+                    title={item.disabled ? item.reason : item.title}
+                    onClick={() => { if (item.disabled) return; setMenu(null); item.onClick(); }}
                   >
+                    {/* Every row of a menu with toggles gets the check column, so labels stay aligned. */}
+                    <Show when={hasChecks(m().items)}>
+                      <span class="gmenu-check" aria-hidden="true">{item.checked ? Icon.check(12) : null}</span>
+                    </Show>
                     <span class="sb-ctx-label">{item.label}</span>
-                    <Show when={item.disabled && item.reason}><span class="sb-ctx-reason">{item.reason}</span></Show>
+                    <Show when={item.disabled ? (item.hideReason ? undefined : shortReason(item.reason)) : item.hint}>{(text) => <span class="sb-ctx-reason">{text()}</span>}</Show>
                   </button>
                 )}
             </For>
@@ -163,8 +208,13 @@ interface SidebarSectionProps {
   count?: number;
   action?: JSX.Element;
   forceOpen?: boolean;
+  /** The section shows a row (an action) even with a count of 0, so its chevron follows the open state. */
+  emptyBody?: boolean;
   children: JSX.Element;
 }
+
+/** The sections in the order the sidebar renders them below: the header menu lists them in the same order. */
+const SECTION_ORDER: readonly SidebarSectionKey[] = ['local', 'remotes', 'prs', 'tags', 'stash', 'worktrees', 'submodules', 'gitflow', 'lfs'];
 
 /** Header menu: show / hide each section, maximize this one, and the "Sections…" dialog. */
 function sectionMenuItems(key: SidebarSectionKey): MenuItem[] {
@@ -172,8 +222,9 @@ function sectionMenuItems(key: SidebarSectionKey): MenuItem[] {
   return [
     { label: maximized ? 'Restore sections' : 'Maximize this section', onClick: () => toggleMaximizeSection(key) },
     'sep',
-    ...SIDEBAR_SECTION_KEYS.map((k): MenuItem => ({
-      label: `${hiddenSections().includes(k) ? '  ' : '✓ '}${SIDEBAR_SECTION_LABELS[k]}`,
+    ...SECTION_ORDER.map((k): MenuItem => ({
+      label: SIDEBAR_SECTION_LABELS[k],
+      checked: !hiddenSections().includes(k),
       onClick: () => toggleSectionVisibility(k),
     })),
     'sep',
@@ -186,7 +237,7 @@ export function SidebarSection(props: SidebarSectionProps) {
 
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.target !== e.currentTarget) return;
-    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); openMenuAt(e.currentTarget as Element, sectionMenuItems(props.sectionKey)); }
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); openMenuAt(e.currentTarget as Element, sectionMenuItems(props.sectionKey), 'Sidebar sections'); }
     else if (e.shiftKey && e.key === 'Enter') { e.preventDefault(); toggleMaximizeSection(props.sectionKey); }
     else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleSidebarSection(props.sectionKey); }
     else if (e.key === 'ArrowRight' && !open()) { e.preventDefault(); toggleSidebarSection(props.sectionKey); }
@@ -204,15 +255,17 @@ export function SidebarSection(props: SidebarSectionProps) {
         aria-keyshortcuts="Shift+Enter ContextMenu"
         tabIndex={-1}
         data-nav=""
+        data-key={`section:${props.sectionKey}`}
         title="Double-click to maximize, right-click to choose the sections"
         onClick={() => toggleSidebarSection(props.sectionKey)}
         onDblClick={() => toggleMaximizeSection(props.sectionKey)}
-        onContextMenu={(e) => openMenu(e, sectionMenuItems(props.sectionKey))}
+        onContextMenu={(e) => openMenu(e, sectionMenuItems(props.sectionKey), 'Sidebar sections')}
         onKeyDown={onKeyDown}
       >
         <svg
           class="sidebar-chevron"
-          classList={{ collapsed: !open() }}
+          // An empty section reads as closed: an open chevron over nothing promised rows.
+          classList={{ collapsed: !open() || (props.count === 0 && !props.emptyBody) }}
           width="12" height="12" viewBox="0 0 12 12" fill="none"
         >
           <path d="M3 4.5l3 3 3-3" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
@@ -263,7 +316,6 @@ function EyeToggle(props: { hidden: boolean; what: string; onToggle: () => void 
       tabIndex={-1}
       title={props.hidden ? `Show ${props.what} in the graph` : `Hide ${props.what} in the graph`}
       aria-label={props.hidden ? `Show ${props.what} in the graph` : `Hide ${props.what} in the graph`}
-      aria-pressed={props.hidden}
       onMouseDown={stop}
       onDblClick={stop}
       onClick={(e) => { e.stopPropagation(); props.onToggle(); }}
@@ -282,6 +334,8 @@ interface TreeRowProps {
   name: string;
   /** Refs and paths are monospace; free text (stash messages, PR titles) is not. */
   mono?: boolean;
+  /** The sidebar filter: its occurrence in the name is marked, as the palette marks its matches. */
+  match?: string;
   meta?: JSX.Element;
   title?: string;
   level?: number;
@@ -295,6 +349,16 @@ interface TreeRowProps {
   menu?: () => MenuItem[];
 }
 
+/** `text` with the first occurrence of `match` (case-insensitive, the filter's own rule) in bold ink. */
+function Marked(props: { text: string; match?: string }) {
+  const parts = () => {
+    const q = props.match?.trim().toLowerCase();
+    const i = q ? props.text.toLowerCase().indexOf(q) : -1;
+    return i < 0 ? null : [props.text.slice(0, i), props.text.slice(i, i + q!.length), props.text.slice(i + q!.length)] as const;
+  };
+  return <Show when={parts()} fallback={props.text}>{(p) => <>{p()[0]}<b class="match-hit">{p()[1]}</b>{p()[2]}</>}</Show>;
+}
+
 export function TreeRow(props: TreeRowProps) {
   return (
     <div
@@ -306,6 +370,8 @@ export function TreeRow(props: TreeRowProps) {
       aria-selected={!!props.selected}
       tabIndex={-1}
       data-nav=""
+      // Stable across refreshes (the row element is not): focus finds its row again after the lists reload.
+      data-key={`${props.class.split(' ')[0]}:${props.name}`}
       title={props.title}
       onMouseDown={(e) => props.onMouseDown?.(e)}
       onClick={(e) => props.onSelect?.(e)}
@@ -322,18 +388,13 @@ export function TreeRow(props: TreeRowProps) {
       }}
     >
       <span class="sb-row-icon" aria-hidden="true">{props.icon}</span>
-      <span class="sb-row-name" classList={{ 'branch-row-name': !!props.mono, 'stash-msg': !props.mono }}>{props.name}</span>
+      <span class="sb-row-name" classList={{ 'branch-row-name': !!props.mono, 'stash-msg': !props.mono }}><Marked text={props.name} match={props.match} /></span>
       <Show when={props.meta}><span class="sb-row-meta">{props.meta}</span></Show>
     </div>
   );
 }
 
 // ── Operations ──────────────────────────────────────────────────────────────
-
-async function confirmDestructive(opts: Parameters<typeof confirm>[0]): Promise<boolean> {
-  if (!appSettings().confirm_destructive_ops) return true;
-  return confirm({ dangerConfirm: true, ...opts });
-}
 
 /** Runs a mutating command, toasts the outcome and always refreshes repo views. */
 async function runOp(failTitle: string, fn: () => Promise<string | void>): Promise<boolean> {
@@ -352,7 +413,7 @@ async function runOp(failTitle: string, fn: () => Promise<string | void>): Promi
 function handleMergeLike(result: MergeResult | RebaseResult, op: 'Merge' | 'Rebase', success: string): string | void {
   if (result.success) return success;
   showToast(`${op} stopped on conflicts`, 'warn',
-    `${result.conflicts.length} conflicted file${result.conflicts.length === 1 ? '' : 's'} — resolve them to continue.`);
+    result.conflicts.length === 1 ? '1 conflicted file: resolve it to continue.' : `${result.conflicts.length} conflicted files: resolve them to continue.`);
   openModal('conflicts');
 }
 
@@ -402,6 +463,9 @@ export function Sidebar() {
     const d = data.error ? undefined : data();
     if (d && !data.loading && d.repoId === id) setSnapshot(d);
   });
+  // The snapshot is reset to EMPTY on a repo switch, so empty lists mean "not loaded yet"
+  // while the resource loads; once it has settled, an empty list is real.
+  const listsLoaded = () => snapshot() !== EMPTY || !data.loading;
 
   // PRs are remote API calls: load only when the section is open, not on every repo change.
   const [prs, { refetch: refetchPrs }] = createResource<PRLoadResult, string>(
@@ -425,12 +489,15 @@ export function Sidebar() {
     }
     return [...groups.entries()].map(([remote, list]) => ({ remote, list }));
   });
-  const remoteCount = () => remoteGroups().reduce((n, g) => n + g.list.length, 0);
+  // The "Remotes" header counts remotes; each remote row carries its own branch count.
+  const remoteCount = () => remoteGroups().length;
   const tags = createMemo(() => snapshot().tags.filter(t => matchesFilter(t.name, f())));
   const stashes = createMemo(() => snapshot().stashes.filter(s => matchesFilter(`stash@{${s.index}} ${s.message}`, f())));
   const worktrees = createMemo(() => snapshot().worktrees.filter(w => !w.is_main && matchesFilter(`${w.branch} ${w.path}`, f())));
   const submodules = createMemo(() => snapshot().submodules.filter(s => matchesFilter(s.path, f())));
   const filtering = () => f().trim().length > 0;
+  // A repository without a first commit: its empty sections could only show a 0 (Worktrees and GitFlow already wait for the commit).
+  const emptyOnUnborn = (count: number) => hasCommits() === false && listsLoaded() && count === 0;
   const noMatches = () => filtering() && localBranches().length + remoteGroups().length + tags().length + stashes().length + worktrees().length + submodules().length === 0;
   const remoteNames = () => (snapshot().remotes.length ? snapshot().remotes.map(r => r.name) : remoteGroups().map(g => g.remote));
   const remoteInfo = (name: string) => snapshot().remotes.find(r => r.name === name);
@@ -502,16 +569,14 @@ export function Sidebar() {
     });
   });
 
-  const rebaseCurrentOnto = (onto: string) => guarded(`rebase:${onto}`, async () => {
-    const cur = head()?.name ?? 'HEAD';
-    const hint = await predictHint(onto);
-    const ok = await confirm(rebasePrompt(cur, onto, 'The commits', hint));
-    if (!ok) return;
-    await runOp('Rebase failed', async () => {
-      const res = await withBackgroundNotice('Rebase', repo()?.name, () => invoke<RebaseResult>('cmd_rebase', { repoId: repoId(), ontoBranch: onto }));
-      return handleMergeLike(res, 'Rebase', `Rebased ${cur} onto ${onto}`);
-    });
-  });
+  // The graph's rebase: its confirm counts the replayed commits and warns about a force push only when some are pushed.
+  // Not `guarded`: the helper takes the repository lock itself, after the confirmation.
+  const rebaseOnto = async (onto: string) => {
+    const id = repoId();
+    if (busy() || !id) return;
+    setBusy(`rebase:${onto}`);
+    try { await rebaseCurrentOnto(id, onto, head()?.name ?? 'HEAD', repo()?.name); } finally { setBusy(null); }
+  };
 
   const renameBranch = async (oldName: string) => {
     const newName = await promptText({
@@ -519,7 +584,7 @@ export function Sidebar() {
       label: 'New name',
       initial: oldName,
       confirmLabel: 'Rename',
-      validate: v => (v === oldName ? 'Choose a different name' : validateRefName(v, 'branch')),
+      validate: v => (v === oldName ? 'Type a new name' : validateRefName(v, 'branch')),
     });
     if (!newName) return;
     await guarded(`rename:${oldName}`, () => runOp('Rename failed', async () => {
@@ -528,12 +593,13 @@ export function Sidebar() {
     }));
   };
 
-  const deleteBranch = async (name: string) => {
-    const ok = await confirmDestructive(deleteBranchPrompt(name, false));
+  // `force`: the graph menu's "Force delete branch…", so both menus offer the same rows.
+  const deleteBranch = async (name: string, force = false) => {
+    const ok = await confirmDestructive(deleteBranchPrompt(name, force, branches().find(b => b.is_local && b.name === name)?.upstream ?? null));
     if (!ok) return;
     await guarded(`delete:${name}`, async () => {
       try {
-        await invoke('cmd_delete_branch', { repoId: repoId(), name, force: false });
+        await invoke('cmd_delete_branch', { repoId: repoId(), name, force });
         showToast(`Deleted ${name}`, 'success');
       } catch (e) {
         const msg = errorMessage(e);
@@ -555,20 +621,21 @@ export function Sidebar() {
     });
   };
 
-  const pushBranch = (name: string) => guarded(`push:${name}`, () =>
+  const pushBranch = (name: string, remote = defaultRemote()) => guarded(`push:${name}`, () =>
     runOp('Push failed', async () => {
       // Pushing with an explicit remote + branch also sets the upstream.
-      await invoke('cmd_push', { repoId: repoId(), remote: defaultRemote(), branch: name, force: null, interactive: true });
-      return `Pushed ${name} to ${defaultRemote()}`;
+      await invoke('cmd_push', { repoId: repoId(), remote, branch: name, force: null, interactive: true });
+      return `Pushed ${name} to ${remote}`;
     }));
+  /** The remote a branch pushes to: its upstream's, else the default one. */
+  const pushRemote = (b: BranchInfo) => (b.upstream ? splitRemoteBranch(b.upstream, remoteNames()).remote : '') || defaultRemote();
+  const NO_REMOTE = 'This repository has no remote';
+  const HEAD_DELETE_REASON = 'Delete: switch to another branch first';
+  const noRemote = () => (remoteNames().length ? undefined : NO_REMOTE);
 
   const deleteRemoteBranch = async (fullName: string) => {
     const { remote, branch } = splitRemoteBranch(fullName, remoteNames());
-    const ok = await confirmDestructive({
-      title: 'Delete remote branch',
-      message: `Delete ${branch} on ${remote}? This removes it for everyone using that remote.`,
-      confirmLabel: 'Delete on remote',
-    });
+    const ok = await confirmDestructive(deleteRemoteBranchPrompt(branch, remote));
     if (!ok) return;
     await guarded(`delete-remote:${fullName}`, () => runOp('Delete remote branch failed', async () => {
       await invoke('cmd_delete_remote_branch', { repoId: repoId(), remote, branch, interactive: true });
@@ -615,24 +682,26 @@ export function Sidebar() {
       ...forkItem(info),
       { label: 'Add remote…', onClick: addRemote },
       'sep',
-      { label: 'Remove remote…', onClick: () => removeRemote(remote), danger: true, disabled: !info },
+      { label: 'Remove remote…', onClick: () => removeRemote(remote), disabled: !info },
     ];
   };
 
-  /** "Copy link" / "Open on the web" entries for a target on a remote's hosting service. */
-  const linkItems = (target: LinkTarget, remote: string | null, what: string, enabled = true): MenuItem[] => {
+  /** "Copy link" / "Open on the web" entries for a target on a remote's hosting service, a group of its own. */
+  const linkItems = (target: LinkTarget, remote: string | null, what: string, hasUpstream = true): MenuItem[] => {
     const id = repoId();
-    const unavailable = snapshot().remotes.length ? linkUnavailableReason(snapshot().remotes, remote) : remoteNames().length ? null : 'No remote';
-    const reason = unavailable ?? (enabled ? undefined : 'No upstream branch');
-    const disabled = !enabled || !!unavailable;
+    const reason = hostingLinkReason(snapshot().remotes, remote, hasUpstream, remoteNames()) ?? undefined;
+    // Both blocked for one reason: one dead row says it instead of a note and two rows.
+    if (reason) return ['sep', { label: 'Copy link or open on the web', onClick: () => {}, disabled: true, reason }, 'sep'];
     return [
-      { label: `Copy link to ${what}`, onClick: () => { if (id) void copyHostingLink(id, target, remote); }, disabled, reason },
-      { label: `Open ${what} on the web`, onClick: () => { if (id) void openHostingLink(id, target, remote); }, disabled, reason },
+      'sep',
+      { label: `Copy link to ${what}`, onClick: () => { if (id) void copyHostingLink(id, target, remote); } },
+      { label: `Open ${what} on the web`, onClick: () => { if (id) void openHostingLink(id, target, remote); } },
+      'sep',
     ];
   };
 
   const copyText = async (text: string) => {
-    try { await navigator.clipboard.writeText(text); showToast('Copied to clipboard', 'success', text); }
+    try { await navigator.clipboard.writeText(text); showToast('Copied to clipboard', 'success', text, undefined, undefined, { metaMono: true }); }
     catch (e) { toastError(e, 'Copy failed'); }
   };
 
@@ -666,28 +735,32 @@ export function Sidebar() {
     if (id) void deleteBranches(id, names, withRemote).then(() => setMulti([]));
   };
   const multiMenu = (names: string[]): MenuItem[] => [
-    { label: `Delete ${names.length} branches…`, onClick: () => deleteSelected(names, false), danger: true },
-    { label: `Delete ${names.length} branches and their remote branches…`, onClick: () => deleteSelected(names, true), danger: true, disabled: remoteNames().length === 0 },
+    { label: `Delete ${names.length} branches…`, onClick: () => deleteSelected(names, false) },
+    { label: `Delete ${names.length} branches and their remote branches…`, onClick: () => deleteSelected(names, true), danger: true, disabled: remoteNames().length === 0, reason: NO_REMOTE },
     'sep',
     { label: 'Clear selection', onClick: () => setMulti([]) },
   ];
 
   const localMenu = (b: BranchInfo): MenuItem[] => [
-    { label: `Checkout ${b.name}`, onClick: () => checkout(b.name), disabled: b.is_head, reason: 'Already checked out' },
-    // Merging or rebasing the current branch onto itself means nothing: no such entries.
-    ...(b.is_head ? [] : ['sep' as const,
-      { label: `Merge ${b.name} into ${head()?.name ?? 'current'}`, onClick: () => mergeIntoCurrent(b.name) },
-      { label: `Rebase ${head()?.name ?? 'current'} onto ${b.name}`, onClick: () => rebaseCurrentOnto(b.name) },
+    { header: { kind: REF_KIND.branch, title: b.name, sub: b.upstream ? `Tracks ${b.upstream}` : undefined } },
+    // Checking out, merging or rebasing the current branch onto itself means nothing: no such entries.
+    ...(b.is_head ? [] : [
+      { label: `Check out ${b.name}`, onClick: () => checkout(b.name) },
+      'sep' as const,
+      { label: `Merge ${b.name} into ${head()?.name ?? 'current'}…`, onClick: () => mergeIntoCurrent(b.name) },
+      { label: `Rebase ${head()?.name ?? 'current'} onto ${b.name}…`, onClick: () => rebaseOnto(b.name) },
+      'sep' as const,
     ]),
+    // Only a branch behind its upstream can fast-forward; ahead only or up to date is a lasting refusal: no row. Diverged keeps its reason.
+    ...(fastForwardShown(b) ? [{ label: `Fast-forward to ${b.upstream}`, onClick: () => { const id = repoId(); if (id) void fastForwardBranch(id, b.name); }, disabled: !canFastForward(b),
+      reason: fastForwardBlocker(b) }] : []),
+    { label: noRemote() ? 'Push…' : `Push ${b.name} to ${pushRemote(b)}`, onClick: () => pushBranch(b.name, pushRemote(b)), disabled: !!noRemote(), reason: NO_REMOTE,
+      title: b.upstream ? undefined : 'Also sets it as the upstream' },
+    { label: 'Push to…', onClick: () => openPushDialog(b.name), disabled: !!noRemote(), reason: NO_REMOTE },
+    ...(remoteNames().length >= 2 ? [{ label: 'Push to all remotes', onClick: () => { const id = repoId(); if (id) void pushToAllRemotes(id, b.name); } }] : []),
+    { label: b.upstream ? 'Change upstream…' : 'Set upstream…', onClick: () => openUpstreamDialog(b), disabled: !!noRemote(), reason: NO_REMOTE },
     'sep',
-    { label: b.upstream ? `Fast-forward to ${b.upstream}` : 'Fast-forward to upstream', onClick: () => { const id = repoId(); if (id) void fastForwardBranch(id, b.name); }, disabled: !canFastForward(b),
-      reason: !b.upstream ? 'No upstream branch' : (b.ahead ?? 0) > 0 ? `Has commits not on ${b.upstream}: merge or rebase instead` : `Up to date with ${b.upstream}` },
-    { label: `Push to ${defaultRemote()}${b.upstream ? '' : ' (set upstream)'}`, onClick: () => pushBranch(b.name), disabled: remoteNames().length === 0 },
-    { label: 'Push to…', onClick: () => openPushDialog(b.name), disabled: remoteNames().length === 0 },
-    { label: 'Push to all remotes', onClick: () => { const id = repoId(); if (id) void pushToAllRemotes(id, b.name); }, disabled: remoteNames().length < 2, reason: 'Only one remote' },
-    { label: b.upstream ? 'Change upstream…' : 'Set upstream…', onClick: () => openUpstreamDialog(b), disabled: remoteNames().length === 0 },
-    'sep',
-    { label: 'Create branch from here…', onClick: () => openModal('new-branch', { from: b.name, sha: b.target_sha }) },
+    { label: 'Create branch here…', onClick: () => openModal('new-branch', { from: b.name, sha: b.target_sha }) },
     { label: 'Create worktree from branch…', onClick: () => createWorktreeFrom(b.name) },
     { label: 'Rename…', onClick: () => renameBranch(b.name) },
     { label: 'Copy branch name', onClick: () => copyText(b.name) },
@@ -695,27 +768,33 @@ export function Sidebar() {
       const up = b.upstream ? splitRemoteBranch(b.upstream, remoteNames()) : null;
       return linkItems({ kind: 'branch', name: up?.branch ?? b.name }, up?.remote ?? null, 'branch', !!up);
     })(),
-    { label: 'Explain branch with AI', onClick: () => explainBranch(b.name) },
+    { submenu: 'AI', items: [{ label: 'Explain branch with AI', onClick: () => explainBranch(b.name) }] },
     ...graphMenu(`refs/heads/${b.name}`, true),
     'sep',
-    { label: 'Delete…', onClick: () => deleteBranch(b.name), danger: true, disabled: b.is_head, reason: 'Checked out: switch to another branch first' },
-    // Deleting the checked-out branch is impossible, so its remote twin is not offered either.
-    ...(b.is_head ? [] : [{ label: `Delete local and ${b.upstream ?? 'remote'}…`, onClick: () => deleteSelected([b.name], true), danger: true, disabled: !b.upstream,
-      reason: 'No upstream branch' }]),
+    // The checked-out branch cannot be deleted (a lasting state): one note names the action instead of dead rows.
+    ...(b.is_head ? [{ note: HEAD_DELETE_REASON }] : [
+      { label: 'Delete branch…', onClick: () => deleteBranch(b.name) },
+      { label: 'Force delete branch…', onClick: () => deleteBranch(b.name, true), danger: true },
+    ]),
+    // Deleting the checked-out branch is impossible, and without an upstream there is no remote branch: no such row.
+    ...(b.is_head || !b.upstream ? [] : [{ label: 'Delete branch and its remote branch…', onClick: () => deleteSelected([b.name], true), danger: true,
+      title: `Also deletes ${b.upstream}` }]),
   ];
 
   const remoteMenu = (b: BranchInfo): MenuItem[] => {
     const { remote, branch } = splitRemoteBranch(b.name, remoteNames());
     const hasLocal = branches().some(x => x.is_local && x.name === branch);
     return [
-      { label: hasLocal ? `Checkout ${branch}` : `Checkout as local branch ${branch}`, onClick: () => checkoutRemote(b.name) },
-      { label: `Merge ${b.name} into ${head()?.name ?? 'current'}`, onClick: () => mergeIntoCurrent(b.name) },
-      { label: `Rebase ${head()?.name ?? 'current'} onto ${b.name}`, onClick: () => rebaseCurrentOnto(b.name) },
+      { header: { kind: REF_KIND.remote, title: b.name } },
+      { label: `Check out ${b.name}`, onClick: () => checkoutRemote(b.name),
+        title: hasLocal ? `Switches to the local branch ${branch}` : `Creates the local branch ${branch}` },
+      { label: `Merge ${b.name} into ${head()?.name ?? 'current'}…`, onClick: () => mergeIntoCurrent(b.name) },
+      { label: `Rebase ${head()?.name ?? 'current'} onto ${b.name}…`, onClick: () => rebaseOnto(b.name) },
       'sep',
       { label: 'Create worktree from branch…', onClick: () => createWorktreeFrom(b.name) },
       { label: 'Copy branch name', onClick: () => copyText(b.name) },
       ...linkItems({ kind: 'branch', name: branch }, remote, 'branch'),
-      { label: 'Explain branch with AI', onClick: () => explainBranch(b.name) },
+      { submenu: 'AI', items: [{ label: 'Explain branch with AI', onClick: () => explainBranch(b.name) }] },
       ...graphMenu(`refs/remotes/${b.name}`, true),
       'sep',
       { label: `Delete ${branch} on ${remote}…`, onClick: () => deleteRemoteBranch(b.name), danger: true },
@@ -741,7 +820,7 @@ export function Sidebar() {
   /** One entry per remote (the first few), plus "all remotes" when there are several. */
   const perRemote = (label: (r: string) => string, run: (remotes: string[] | null) => void, allLabel: string, danger = false): MenuItem[] => {
     const names = remoteNames();
-    if (!names.length) return [{ label: label(defaultRemote()), onClick: () => {}, disabled: true, danger }];
+    if (!names.length) return [{ label: label(defaultRemote()), onClick: () => {}, disabled: true, danger, reason: NO_REMOTE }];
     const items: MenuItem[] = names.slice(0, 4).map(r => ({ label: label(r), onClick: () => run([r]), danger }));
     if (names.length > 1) items.push({ label: allLabel, onClick: () => run(null), danger });
     return items;
@@ -750,21 +829,23 @@ export function Sidebar() {
   const tagMenu = (t: TagInfo): MenuItem[] => {
     const id = repoId();
     return [
+      { header: { kind: REF_KIND.tag, title: t.name } },
       { label: 'Show commit', onClick: () => setSelectedCommitSha(t.sha) },
-      { label: 'Message…', onClick: () => openTagMessage(t.name) },
+      { label: 'Edit message…', onClick: () => openTagMessage(t.name) },
       { label: 'Move tag…', onClick: () => openMoveTag({ name: t.name }) },
-      { label: `Checkout ${t.name} (detached)`, onClick: () => checkout(t.name) },
+      { label: `Check out ${t.name}`, title: 'Detached HEAD: no branch is checked out', onClick: () => checkout(t.name) },
       { label: 'Create branch from tag…', onClick: () => openModal('new-branch', { from: t.name, sha: t.sha }) },
       'sep',
       ...perRemote(r => `Push ${t.name} to ${r}`, (remotes) => { if (id) void pushTagToRemotes(id, t.name, remotes); }, `Push ${t.name} to all remotes`),
-      { label: `Push all tags to ${defaultRemote()}`, onClick: pushTags, disabled: remoteNames().length === 0 },
+      { label: `Push all tags to ${defaultRemote()}`, onClick: pushTags, disabled: !!noRemote(), reason: NO_REMOTE },
       { label: 'Copy tag name', onClick: () => copyText(t.name) },
       ...linkItems({ kind: 'tag', name: t.name }, null, 'tag'),
-      'sep',
-      { label: 'Delete…', onClick: () => deleteTag(t.name), danger: true },
-      ...perRemote(r => `Delete on ${r}…`, (remotes) => { if (id) void deleteTagOnRemotes(id, t.name, remotes, remoteNames()); }, 'Delete on all remotes…', true),
+      // Graph rows before the danger group, which comes last as in the graph's menus.
       ...graphMenu(`refs/tags/${t.name}`, false),
-      { label: refHidden(ALL_TAGS) ? 'Show all tags in graph' : 'Hide all tags in graph', onClick: () => toggleRef(ALL_TAGS) },
+      { label: refHidden(ALL_TAGS) ? 'Show all tags' : 'Hide all tags', onClick: () => toggleRef(ALL_TAGS) },
+      'sep',
+      { label: 'Delete tag…', onClick: () => deleteTag(t.name), danger: true },
+      ...perRemote(r => `Delete on ${r}…`, (remotes) => { if (id) void deleteTagOnRemotes(id, t.name, remotes, remoteNames()); }, 'Delete on all remotes…', true),
     ];
   };
 
@@ -786,17 +867,18 @@ export function Sidebar() {
   };
 
   const stashMenu = (s: StashInfo): MenuItem[] => [
-    { label: 'Apply', onClick: () => stashOp('cmd_stash_apply', s, 'Apply') },
-    { label: 'Pop', onClick: () => stashOp('cmd_stash_pop', s, 'Pop') },
+    { header: { kind: REF_KIND.stash, title: s.message, sub: `stash@{${s.index}}` } },
+    { label: 'Apply stash', onClick: () => stashOp('cmd_stash_apply', s, 'Apply') },
+    { label: 'Pop stash', onClick: () => stashOp('cmd_stash_pop', s, 'Pop') },
     { label: 'Show stash commit', onClick: () => setSelectedCommitSha(s.sha) },
-    { label: 'Files…', onClick: () => openModal('stash-actions', s) },
+    { label: 'Show files…', onClick: () => openModal('stash-actions', s) },
     { label: 'Rename…', onClick: () => { const id = repoId(); if (id) void renameStash(id, s); } },
     { label: 'Export as patch…', onClick: () => { const id = repoId(); if (id) void exportChanges(id, { stashIndex: s.index }); } },
     { label: 'Explain with AI', onClick: () => explainStash(s.index) },
     'sep',
-    { label: 'Drop…', onClick: () => dropStash(s), danger: true },
+    { label: gp().hideStashes ? 'Show stashes' : 'Hide stashes', onClick: () => setGp(x => ({ ...x, hideStashes: !x.hideStashes })) },
     'sep',
-    { label: gp().hideStashes ? 'Show stashes in graph' : 'Hide stashes in graph', onClick: () => setGp(x => ({ ...x, hideStashes: !x.hideStashes })) },
+    { label: 'Drop stash…', onClick: () => dropStash(s), danger: true },
   ];
 
   // ── Worktree / submodule actions ──
@@ -865,7 +947,7 @@ export function Sidebar() {
       validate: v => (v.trim() ? null : 'Enter a pattern'),
     });
     if (!pattern) return;
-    await guarded('lfs:track', () => runOp('Track with LFS failed', async () => {
+    await guarded('lfs:track', () => runOp('Track with Git LFS failed', async () => {
       await invoke('cmd_lfs_track', { repoId: repoId(), pattern, literal: false });
       return `Tracking ${pattern} with Git LFS`;
     }));
@@ -901,9 +983,16 @@ export function Sidebar() {
     const items = visibleNav();
     setRoving(items.find(el => el.tabIndex === 0) ?? items[0]);
   };
+  // Key of the focused row: a refresh rebuilds the rows and drops the focus to <body>, so it is handed back to the same row.
+  let focusedKey: string | null = null;
+  const restoreFocus = () => {
+    if (!focusedKey || document.activeElement !== document.body) return;
+    const row = allNav().find(el => el.dataset.key === focusedKey);
+    row?.focus({ preventScroll: true });
+  };
   createEffect(() => {
     snapshot(); sidebarSections(); filter(); void prs.state;
-    queueMicrotask(ensureRoving);
+    queueMicrotask(() => { restoreFocus(); ensureRoving(); });
   });
 
   const onTreeKeyDown = (e: KeyboardEvent) => {
@@ -925,7 +1014,13 @@ export function Sidebar() {
   };
   const onTreeFocusIn = (e: FocusEvent) => {
     const t = (e.target as HTMLElement).closest<HTMLElement>('[data-nav]');
+    focusedKey = t?.dataset.key ?? null;
     if (t && t.tabIndex !== 0) setRoving(t);
+  };
+  // Focus moved away on purpose (the row is still there): a later refresh must not pull it back.
+  const onTreeFocusOut = (e: FocusEvent) => {
+    const t = e.target as HTMLElement;
+    queueMicrotask(() => { if (t.isConnected && !treeEl?.contains(document.activeElement)) focusedKey = null; });
   };
 
   const prCount = () => {
@@ -934,8 +1029,11 @@ export function Sidebar() {
   };
 
   return (
-    <div class="sidebar">
+    <aside class="sidebar" aria-label="Branches and refs">
+      {/* No repository: no header band and rule over an empty column (the welcome screen says what to do). */}
+      <Show when={repo()}>
       <div class="sidebar-header">
+        {/* Decoration beside the repository name. */}
         <div class="sidebar-logo" aria-hidden="true">
           <div class="sidebar-logo-mark">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="white" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
@@ -947,10 +1045,8 @@ export function Sidebar() {
           </div>
         </div>
         <div class="sidebar-repo" title={repo()?.path ?? ''}>
-          <span class="sidebar-repo-name">{repo()?.name ?? 'No repository'}</span>
-          <Show when={repo()}>
-            {(r) => <span class="sidebar-repo-branch">{branchLabel(r().branch)}</span>}
-          </Show>
+          {/* The branch pill right above names the branch: no subtitle repeating it. With no repository the pill says so: said once. */}
+          <span class="sidebar-repo-name">{repo()?.name ?? ''}</span>
         </div>
         <Show when={repo()}>
           {(r) => (
@@ -963,19 +1059,20 @@ export function Sidebar() {
           )}
         </Show>
       </div>
+      </Show>
 
       <Show when={repo() && !repo()!.missing}>
         <div class="sidebar-filter">
           <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>
           <input
-            placeholder="Filter branches, tags, origin/…"
+            placeholder="Filter refs"
             aria-label="Filter sidebar"
             value={filter()}
             onInput={e => setFilter(e.currentTarget.value)}
             onKeyDown={e => { if (e.key === 'Escape' && filter()) { e.stopPropagation(); setFilter(''); } }}
           />
           <Show when={filter()}>
-            <button class="sidebar-filter-clear" aria-label="Clear filter" onClick={() => setFilter('')}>×</button>
+            <button class="sidebar-filter-clear" aria-label="Clear filter" onClick={() => setFilter('')}>{Icon.cross(10)}</button>
           </Show>
         </div>
       </Show>
@@ -991,22 +1088,12 @@ export function Sidebar() {
         aria-label="Branches, remotes, tags and stashes"
         onKeyDown={onTreeKeyDown}
         onFocusIn={onTreeFocusIn}
+        onFocusOut={onTreeFocusOut}
       >
-        <Show when={repo() && !repo()!.missing} fallback={
-          <Show when={repo()} fallback={
-            <div class="sidebar-no-repo">
-              Open a repository to see its branches, tags and stashes.
-            </div>
-          }>
-            {(r) => (
-              <div class="sidebar-no-repo sidebar-missing">
-                <span title="The folder was moved or deleted. Locate or remove the repository from the main panel.">{r().name} — folder not found. See the main panel.</span>
-              </div>
-            )}
-          </Show>
-        }>
+        {/* A missing folder is said once, by the main panel, with its Locate and Remove actions. */}
+        <Show when={repo() && !repo()!.missing}>
           <Show when={noMatches()}>
-            <div class="sidebar-no-repo">No branch, tag or stash matches “{filter().trim()}”.</div>
+            <div class="sidebar-no-repo">No ref matches “{filter().trim()}”</div>
           </Show>
           <Show when={snapshot().errors.length > 0}>
             <div class="sidebar-error" title={snapshot().errors.join('\n')}>Some lists failed to load: {snapshot().errors[0]}</div>
@@ -1016,11 +1103,12 @@ export function Sidebar() {
           <SidebarSection
             label="Local"
             sectionKey="local"
-            count={localBranches().length}
+            count={listsLoaded() ? localBranches().length : undefined}
             forceOpen={filtering()}
-            action={<button class="sidebar-add-btn" onClick={() => openModal('new-branch')} title="New branch" aria-label="New branch">+</button>}
+            action={<button class="sidebar-add-btn" onClick={() => openModal('new-branch')} title="New branch" aria-label="New branch">{Icon.plus(12)}</button>}
           >
-            <For each={localBranches()} fallback={<EmptyRow text={filtering() ? 'No match' : 'No local branches'} />}>
+            {/* An empty section is its header and its 0: a "No …" row under every header only repeated the count. */}
+            <For each={localBranches()} fallback={<Show when={!listsLoaded()}><EmptyRow text="Loading…" /></Show>}>
               {(branch) => {
                 const dnd = dragSubject(() => localSubject(branch));
                 let rowEl: HTMLDivElement | undefined;
@@ -1040,15 +1128,16 @@ export function Sidebar() {
                       'graph-hidden': refHidden(`refs/heads/${branch.name}`),
                     }}
                     selected={selectedCommitSha() === branch.target_sha || multi().includes(branch.name)}
-                    title={`${branch.name} · ${branch.target_sha.slice(0, 7)}${branch.is_head ? ' (current)' : ' — double-click or Enter to checkout'} · Ctrl / Shift click to select several`}
+                    title={`${branch.name} · ${branch.target_sha.slice(0, 7)}${branch.is_head ? ' (current)' : ': double-click or Enter to check out'} · ${isMac ? '⌘' : 'Ctrl'} / ${isMac ? '⇧' : 'Shift'} click to select several`}
                     icon={branch.is_head ? Icon.check(12) : Icon.branch(13)}
                     name={branch.name}
                     mono
+                    match={f()}
                     meta={
                       <>
                         <BranchPrPill branch={branch.name} />
-                        <Show when={(branch.ahead ?? 0) > 0}><span class="sidebar-ab ahead" title="Commits ahead of upstream">↑{branch.ahead}</span></Show>
-                        <Show when={(branch.behind ?? 0) > 0}><span class="sidebar-ab behind" title="Commits behind upstream">↓{branch.behind}</span></Show>
+                        <Show when={(branch.ahead ?? 0) > 0}><span class="sidebar-ab ahead" data-tip={`${branch.ahead} to push`}>↑{branch.ahead}</span></Show>
+                        <Show when={(branch.behind ?? 0) > 0}><span class="sidebar-ab behind" data-tip={`${branch.behind} to pull`}>↓{branch.behind}</span></Show>
                         <Show when={branch.is_head}><span class="head-pill">HEAD</span></Show>
                         <Show when={gp().pinned === `refs/heads/${branch.name}`}><span class="sb-pin" title="Pinned to the left of the graph">{Icon.pin(11)}</span></Show>
                         <EyeToggle hidden={refHidden(`refs/heads/${branch.name}`)} what={branch.name} onToggle={() => toggleRef(`refs/heads/${branch.name}`)} />
@@ -1070,15 +1159,15 @@ export function Sidebar() {
           </SidebarSection>
           </Show>
 
-          <Show when={!filtering() || remoteGroups().length > 0}>
+          <Show when={(!filtering() || remoteGroups().length > 0) && !emptyOnUnborn(remoteGroups().length)}>
           <SidebarSection
             label="Remotes"
             sectionKey="remotes"
-            count={remoteCount()}
+            count={listsLoaded() ? remoteCount() : undefined}
             forceOpen={filtering()}
-            action={<button class="sidebar-add-btn" onClick={addRemote} title="Add remote" aria-label="Add remote">+</button>}
+            action={<button class="sidebar-add-btn" onClick={addRemote} title="Add remote" aria-label="Add remote">{Icon.plus(12)}</button>}
           >
-            <For each={remoteGroups()} fallback={<EmptyRow text={filtering() ? 'No match' : 'No remotes'} />}>
+            <For each={remoteGroups()} fallback={<Show when={!listsLoaded()}><EmptyRow text="Loading…" /></Show>}>
               {(group) => (
                 <>
                   <TreeRow
@@ -1112,10 +1201,11 @@ export function Sidebar() {
                         meta={<EyeToggle hidden={refHidden(`refs/remotes/${branch.name}`)} what={branch.name} onToggle={() => toggleRef(`refs/remotes/${branch.name}`)} />}
                         selected={selectedCommitSha() === branch.target_sha}
                         level={3}
-                        title={`${branch.name} — double-click or Enter to checkout as a local tracking branch`}
+                        title={`${branch.name}: double-click or Enter to check out as a local tracking branch`}
                         icon={Icon.branch(13)}
                         name={splitRemoteBranch(branch.name, remoteNames()).branch}
                         mono
+                        match={f()}
                         onSelect={() => setSelectedCommitSha(branch.target_sha)}
                         onActivate={() => checkoutRemote(branch.name)}
                         menu={() => remoteMenu(branch)}
@@ -1129,12 +1219,13 @@ export function Sidebar() {
           </SidebarSection>
           </Show>
 
-          <Show when={!filtering()}>
+          {/* No remote a hosting API can talk to: the section could only ever fail. Unknown remotes keep it. */}
+          <Show when={!filtering() && !noApiRemote()}>
           <SidebarSection
             label="Pull requests"
             sectionKey="prs"
             count={prCount()}
-            action={<button class="sidebar-add-btn" onClick={() => refetchPrs()} title="Refresh pull requests" aria-label="Refresh pull requests">↻</button>}
+            action={<button class="sidebar-add-btn" onClick={() => refetchPrs()} title="Refresh pull requests" aria-label="Refresh pull requests">{Icon.refresh(12)}</button>}
           >
             <Show when={prs.loading}><EmptyRow text="Loading…" /></Show>
             <Show when={prs()?.kind === 'ok'}>
@@ -1156,46 +1247,66 @@ export function Sidebar() {
                 )}
               </For>
             </Show>
-            <Show when={prs()?.kind === 'no-remote'}><EmptyRow text="No hosted remote" /></Show>
+            <Show when={prs()?.kind === 'no-remote' && listsLoaded()}>
+              {/* A remote on an unsupported host is not fixed by adding another remote: its server is. */}
+              <Show when={snapshot().remotes.length > 0} fallback={
+                <>
+                  <EmptyRow text="No remote" />
+                  <div class="sidebar-footer-action">
+                    <button class="sidebar-add-btn-text" onClick={addRemote}>Add remote…</button>
+                  </div>
+                </>
+              }>
+                <EmptyRow text={linkUnavailableReason(snapshot().remotes, null) ?? 'No GitHub, GitLab or Bitbucket remote'} />
+                {/* No server can host a folder on this machine: the link would lead nowhere. */}
+                <Show when={!snapshot().remotes.every(r => LOCAL_REMOTE_URL.test(r.url))}>
+                  <div class="sidebar-footer-action">
+                    <button class="sidebar-add-btn-text" onClick={() => openModal('settings', 'accounts')}>Add a server…</button>
+                  </div>
+                </Show>
+              </Show>
+            </Show>
             <Show when={prs()?.kind === 'unauth'}>
               <div class="sidebar-footer-action">
                 <button class="sidebar-add-btn-text" onClick={() => openModal('settings', 'accounts')}>Connect account…</button>
               </div>
             </Show>
             <Show when={prs()?.kind === 'error'}><EmptyRow text="Could not load pull requests" /></Show>
-            <div class="sidebar-pr-empty">
-              <button class="sidebar-view-all" onClick={() => setPrPanelOpen(true)}>View all →</button>
-            </div>
+            {/* Only a truncated list has more to show; the panel adds nothing to an empty one. */}
+            <Show when={prs()?.kind === 'ok' && (prs() as Extract<PRLoadResult, { kind: 'ok' }>).prs.length > 8}>
+              <div class="sidebar-pr-empty">
+                <button class="sidebar-view-all" onClick={() => setPrPanelOpen(true)}>View all</button>
+              </div>
+            </Show>
           </SidebarSection>
           </Show>
 
-          <Show when={!filtering() || tags().length > 0}>
+          <Show when={(!filtering() || tags().length > 0) && !emptyOnUnborn(tags().length)}>
           <SidebarSection
             label="Tags"
             sectionKey="tags"
-            count={tags().length}
+            count={listsLoaded() ? tags().length : undefined}
             forceOpen={filtering()}
             action={
               <>
                 <EyeToggle hidden={refHidden(ALL_TAGS)} what="all tags" onToggle={() => toggleRef(ALL_TAGS)} />
-                <button class="sidebar-add-btn" onClick={() => openModal('new-tag')} title="New tag" aria-label="New tag">+</button>
-                <button class="sidebar-add-btn" onClick={pushTags} title={`Push all tags to ${defaultRemote()}`} aria-label="Push tags" disabled={remoteNames().length === 0}>↑</button>
+                <button class="sidebar-add-btn" onClick={() => openModal('new-tag')} title="New tag" aria-label="New tag">{Icon.plus(12)}</button>
+                <button class="sidebar-add-btn" onClick={pushTags} title={noRemote() ?? `Push all tags to ${defaultRemote()}`} aria-label="Push tags" disabled={remoteNames().length === 0}>{Icon.push(12)}</button>
                 <button
                   class="sidebar-add-btn"
                   onClick={() => { const p = repo()?.path; if (p) setTagsHidden(p, !tagsHidden(p)); }}
-                  title={tagsHidden(repo()?.path) ? 'Show tags' : 'Hide tags in the sidebar'}
+                  title={tagsHidden(repo()?.path) ? 'Show tags in the sidebar' : 'Hide tags in the sidebar'}
                   aria-label={tagsHidden(repo()?.path) ? 'Show tags' : 'Hide tags'}
-                  aria-pressed={tagsHidden(repo()?.path)}
-                >{tagsHidden(repo()?.path) ? '◌' : '◉'}</button>
+                >{tagsHidden(repo()?.path) ? Icon.eyeOff(12) : Icon.eye(12)}</button>
               </>
             }
           >
             <Show when={tagsHidden(repo()?.path) && !filtering()}>
               <div class="sidebar-footer-action">
-                <button class="sidebar-add-btn-text" onClick={() => { const p = repo()?.path; if (p) setTagsHidden(p, false); }}>{tags().length} tag{tags().length === 1 ? '' : 's'} hidden — show</button>
+                <button class="sidebar-add-btn-text" onClick={() => { const p = repo()?.path; if (p) setTagsHidden(p, false); }}>Show {tags().length} hidden tag{tags().length === 1 ? '' : 's'}</button>
               </div>
             </Show>
-            <For each={tagsHidden(repo()?.path) && !filtering() ? [] : tags()} fallback={<Show when={!tagsHidden(repo()?.path) || filtering()}><EmptyRow text={filtering() ? 'No match' : 'No tags'} /></Show>}>
+            <For each={tagsHidden(repo()?.path) && !filtering() ? [] : tags()} fallback={<Show when={!listsLoaded()}><EmptyRow text="Loading…" /></Show>}>
               {(tag) => (
                 <TreeRow
                   class="sidebar-tag-row"
@@ -1205,6 +1316,7 @@ export function Sidebar() {
                   icon={Icon.tag(12)}
                   name={tag.name}
                   mono
+                  match={f()}
                   meta={<span class="sb-meta-mono">{tag.sha?.slice(0, 7)}</span>}
                   onSelect={() => setSelectedCommitSha(tag.sha)}
                   menu={() => tagMenu(tag)}
@@ -1214,24 +1326,26 @@ export function Sidebar() {
           </SidebarSection>
           </Show>
 
-          <Show when={!filtering() || stashes().length > 0}>
+          <Show when={(!filtering() || stashes().length > 0) && !emptyOnUnborn(stashes().length)}>
           <SidebarSection
             label="Stashes"
             sectionKey="stash"
-            count={stashes().length}
+            count={listsLoaded() ? stashes().length : undefined}
             forceOpen={filtering()}
             action={
               <>
                 <EyeToggle hidden={gp().hideStashes} what="stashes" onToggle={() => setGp(x => ({ ...x, hideStashes: !x.hideStashes }))} />
-                <button class="sidebar-add-btn" onClick={() => openModal('stash')} title="Stash changes" aria-label="Stash changes">+</button>
+                {/* aria-disabled keeps the reason reachable from the keyboard. */}
+                <button class="sidebar-add-btn" aria-disabled={stashBlockedReason() ? 'true' : undefined}
+                  onClick={() => { if (!stashBlockedReason()) openModal('stash'); }} title={stashBlockedReason() ?? 'Stash changes'} aria-label="Stash changes">{Icon.plus(12)}</button>
               </>
             }
           >
-            <For each={stashes()} fallback={<EmptyRow text={filtering() ? 'No match' : 'No stashes'} />}>
+            <For each={stashes()} fallback={<Show when={!listsLoaded()}><EmptyRow text="Loading…" /></Show>}>
               {(stash) => (
                 <TreeRow
                   class="sidebar-stash-row"
-                  title={`${stash.message} — double-click to apply, right-click for more`}
+                  title={`${stash.message}: double-click to apply, right-click for more`}
                   icon={Icon.stashBox(13)}
                   name={stash.message}
                   meta={<span class="sb-meta-mono">stash@{'{'}{stash.index}{'}'}</span>}
@@ -1244,23 +1358,27 @@ export function Sidebar() {
           </SidebarSection>
           </Show>
 
-          <Show when={!filtering() || worktrees().length > 0}>
+          {/* A repository without a commit has nothing to check out in a worktree: no add rows until the first commit. */}
+          <Show when={(!filtering() || worktrees().length > 0) && (hasCommits() !== false || worktrees().length > 0)}>
           <SidebarSection
             label="Worktrees"
             sectionKey="worktrees"
-            count={worktrees().length}
+            count={listsLoaded() ? worktrees().length : undefined}
             forceOpen={filtering()}
-            action={<button class="sidebar-add-btn" onClick={() => openModal('add-worktree')} title="Add worktree" aria-label="Add worktree">+</button>}
+            emptyBody
+            action={<Show when={hasCommits() !== false}><button class="sidebar-add-btn" onClick={() => openModal('add-worktree')} title="Add worktree" aria-label="Add worktree">{Icon.plus(12)}</button></Show>}
           >
             <For each={worktrees()} fallback={
-              <div class="sidebar-footer-action">
-                <button class="sidebar-add-btn-text" onClick={() => openModal('add-worktree')}>+ Add worktree…</button>
-              </div>
+              <Show when={listsLoaded()} fallback={<EmptyRow text="Loading…" />}>
+                <div class="sidebar-footer-action">
+                  <button class="sidebar-add-btn-text" onClick={() => openModal('add-worktree')}>Add worktree…</button>
+                </div>
+              </Show>
             }>
               {(wt) => (
                 <TreeRow
                   class="sidebar-worktree-row"
-                  title={`${wt.is_detached ? '(detached)' : wt.branch.replace('refs/heads/', '')}${wt.is_locked ? ` (locked${wt.lock_reason ? `: ${wt.lock_reason}` : ''})` : ''} — ${wt.path}
+                  title={`${wt.is_detached ? '(detached)' : wt.branch.replace('refs/heads/', '')}${wt.is_locked ? ` (locked${wt.lock_reason ? `: ${wt.lock_reason}` : ''})` : ''} · ${wt.path}
 Double-click or Enter to open in a new tab`}
                   icon={Icon.worktree(13)}
                   name={wt.is_detached ? '(detached)' : wt.branch.replace('refs/heads/', '')}
@@ -1289,32 +1407,32 @@ Double-click or Enter to open in a new tab`}
           </SidebarSection>
           </Show>
 
-          <Show when={!filtering() || submodules().length > 0}>
+          <Show when={(!filtering() || submodules().length > 0) && !emptyOnUnborn(submodules().length)}>
           <SidebarSection
             label="Submodules"
             sectionKey="submodules"
-            count={submodules().length}
+            count={listsLoaded() ? submodules().length : undefined}
             forceOpen={filtering() && submodules().length > 0}
             action={
               <>
-                <button class="sidebar-add-btn" onClick={() => updateSubmodules(null)} title="Update all submodules" aria-label="Update all submodules" disabled={submodules().length === 0}>↻</button>
-                <button class="sidebar-add-btn" onClick={requestAddSubmodule} title="Add submodule" aria-label="Add submodule">+</button>
+                <button class="sidebar-add-btn" onClick={() => updateSubmodules(null)} title="Update all submodules" aria-label="Update all submodules" disabled={submodules().length === 0}>{Icon.refresh(12)}</button>
+                <button class="sidebar-add-btn" onClick={requestAddSubmodule} title="Add submodule" aria-label="Add submodule">{Icon.plus(12)}</button>
               </>
             }
           >
-            <For each={submodules()} fallback={<EmptyRow text={filtering() ? 'No match' : 'No submodules'} />}>
+            <For each={submodules()} fallback={<Show when={!listsLoaded()}><EmptyRow text="Loading…" /></Show>}>
               {(sub) => {
                 const fullPath = () => joinPath(repo()?.path ?? '', sub.path);
                 return (
                   <TreeRow
                     class="sidebar-submodule-row"
-                    title={`${sub.url}\n${sub.sha.slice(0, 7)} — double-click or Enter to open in a new tab`}
+                    title={`${sub.url}\n${sub.sha.slice(0, 7)}: double-click or Enter to open in a new tab`}
                     icon={Icon.submodule(13)}
                     name={sub.path}
                     mono
                     meta={
                       <>
-                        <Show when={!sub.is_initialized}><span class="sidebar-badge warn">uninit</span></Show>
+                        <Show when={!sub.is_initialized}><span class="sidebar-badge warn" data-tip="Not initialized: use Initialize and update">not initialized</span></Show>
                         <Show when={sub.pointer_staged}><span class="sidebar-badge">staged</span></Show>
                         <Show when={sub.has_changes}><span class="sidebar-badge">modified</span></Show>
                         <span class="sb-meta-mono">{sub.sha.slice(0, 7)}</span>
@@ -1322,16 +1440,17 @@ Double-click or Enter to open in a new tab`}
                     }
                     onActivate={() => { if (sub.is_initialized) openAsTab(fullPath()); }}
                     menu={() => [
-                      { label: sub.is_initialized ? 'Update' : 'Initialize & update', onClick: () => updateSubmodules(sub.path) },
+                      { header: { kind: 'Submodule', title: sub.path, sub: sub.sha.slice(0, 7) } },
+                      { label: sub.is_initialized ? 'Update' : 'Initialize and update', onClick: () => updateSubmodules(sub.path) },
                       { label: 'Open in new tab', onClick: () => openAsTab(fullPath()), disabled: !sub.is_initialized, reason: 'Not initialized: update it first' },
                       { label: 'Commit pointer change', onClick: () => { const id = repoId(); if (id) void commitSubmodulePointers(id, sub.path); }, disabled: commitPointerBlocker(sub) !== null, reason: commitPointerBlocker(sub) ?? undefined },
-                      { label: 'Discard submodule changes…', onClick: () => { const id = repoId(); if (id) void discardSubmoduleChanges(id, sub); }, disabled: discardChangesBlocker(sub) !== null, reason: discardChangesBlocker(sub) ?? undefined, danger: true },
                       'sep',
                       { label: 'Edit URL or branch…', onClick: () => requestEditSubmodule(sub) },
                       { label: 'Sync URLs from .gitmodules', onClick: syncSubmodules },
                       { label: 'Copy URL', onClick: () => copyText(sub.url) },
-                      'sep',
                       { label: 'Submodule settings…', onClick: openSubmoduleSettings },
+                      'sep',
+                      { label: 'Discard submodule changes…', onClick: () => { const id = repoId(); if (id) void discardSubmoduleChanges(id, sub); }, disabled: discardChangesBlocker(sub) !== null, reason: discardChangesBlocker(sub) ?? undefined, danger: true },
                       { label: 'Remove…', onClick: () => { const id = repoId(); if (id) void removeSubmodule(id, sub); }, danger: true },
                     ]}
                   />
@@ -1341,7 +1460,8 @@ Double-click or Enter to open in a new tab`}
           </SidebarSection>
           </Show>
 
-          <Show when={!filtering()}><GitFlowSection filter={f()} /></Show>
+          {/* GitFlow needs a first commit to branch develop from: the section (and its Initialize row) waits for it. */}
+          <Show when={!filtering() && hasCommits() !== false}><GitFlowSection filter={f()} /></Show>
 
           <Show when={!filtering() && lfsError()}>
             {(err) => (
@@ -1355,8 +1475,15 @@ Double-click or Enter to open in a new tab`}
               <SidebarSection
                 label="LFS"
                 sectionKey="lfs"
-                count={sidebarSections().lfs ? lfs().patterns.length : undefined}
-                action={<button class="sidebar-add-btn" onClick={lfsTrack} disabled={!lfs().version} title="Track a pattern with Git LFS" aria-label="Track a pattern with Git LFS">+</button>}
+                count={lfs().patterns.length}
+                action={<>
+                  <button class="sidebar-add-btn" onClick={lfsTrack} disabled={!lfs().version} title="Track a pattern with Git LFS" aria-label="Track a pattern with Git LFS">{Icon.plus(12)}</button>
+                  {/* Five sync commands as bordered buttons outweighed the patterns they serve: one menu on the header, like the other sections' actions. */}
+                  <Show when={lfs().version && (lfs().patterns.length > 0 || lfs().missing.length > 0)}>
+                    <button class="sidebar-add-btn" data-tip="Git LFS actions" aria-label="Git LFS actions" aria-haspopup="menu" disabled={busy() !== null}
+                      onClick={(e) => openMenuAt(e.currentTarget, LFS_ACTIONS.map((a): MenuItem => ({ label: a.label, title: a.hint, onClick: () => lfsRun(a) })), 'Git LFS actions')}>{Icon.more(12)}</button>
+                  </Show>
+                </>}
               >
                 <Show when={lfs().version} fallback={<EmptyRow text="This repository uses Git LFS, which is not installed" />}>
                   <Show when={!lfs().initialized}>
@@ -1372,7 +1499,7 @@ Double-click or Enter to open in a new tab`}
                       </button>
                     </div>
                   </Show>
-                  <For each={lfs().patterns} fallback={<EmptyRow text="No tracked patterns" />}>
+                  <For each={lfs().patterns}>
                     {(p) => (
                       <TreeRow
                         class="sidebar-lfs-pattern"
@@ -1382,31 +1509,23 @@ Double-click or Enter to open in a new tab`}
                         mono
                         meta={<span class="sb-meta-mono">{p.source}</span>}
                         menu={() => [
+                          { header: { kind: 'LFS pattern', title: p.pattern } },
                           { label: 'Untrack', onClick: () => lfsUntrack(p.pattern) },
                           { label: 'Copy pattern', onClick: () => copyText(p.pattern) },
                         ]}
                       />
                     )}
                   </For>
-                  <Show when={lfs().patterns.length > 0 || lfs().missing.length > 0 || lfsNetworkBusy()}>
-                  <div class="sidebar-lfs-actions" role="group" aria-label="Git LFS actions">
-                    <For each={LFS_ACTIONS}>
-                      {(a) => (
-                        <button
-                          class="sidebar-lfs-btn"
-                          disabled={busy() !== null}
-                          aria-busy={busy() === `lfs:${a.action}`}
-                          title={a.hint}
-                          onClick={() => lfsRun(a)}
-                        >
-                          {busy() === `lfs:${a.action}` ? a.busy : a.label}
-                        </button>
-                      )}
-                    </For>
-                    <Show when={lfsNetworkBusy()}>
-                      <button class="sidebar-lfs-btn" onClick={cancelLfs}>Cancel</button>
-                    </Show>
-                  </div>
+                  {/* A running network command stays visible with its way out; the commands themselves live in the header menu. */}
+                  <Show when={busy()?.startsWith('lfs:') && LFS_ACTIONS.find(a => busy() === `lfs:${a.action}`)}>
+                    {(a) => (
+                      <div class="sidebar-lfs-row" role="status">
+                        <span>{a().busy}</span>
+                        <Show when={lfsNetworkBusy()}>
+                          <button class="sidebar-lfs-btn" onClick={cancelLfs}>Cancel</button>
+                        </Show>
+                      </div>
+                    )}
                   </Show>
                 </Show>
               </SidebarSection>
@@ -1416,18 +1535,21 @@ Double-click or Enter to open in a new tab`}
       </div>
 
       <div class="sidebar-footer">
-        <button class="sidebar-open-repo" onClick={() => openModal('repo-picker')}>
-          <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M2 5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z"/>
-          </svg>
-          Open repository…
-        </button>
+        {/* With no repository the welcome screen's primary button is the way in: no second copy here. */}
+        <Show when={repo()}>
+          <button class="sidebar-open-repo" onClick={() => openModal('repo-picker')}>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2 5a1 1 0 0 1 1-1h3l1.5 1.5H13a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V5Z"/>
+            </svg>
+            Open repository…
+          </button>
+        </Show>
         <button class="sidebar-settings-btn" onClick={() => openModal('settings')} title="Settings" aria-label="Settings">
           {Icon.gear(15)}
         </button>
       </div>
 
       <ContextMenu />
-    </div>
+    </aside>
   );
 }

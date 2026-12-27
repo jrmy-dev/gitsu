@@ -5,11 +5,14 @@
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../../gitActions';
 import { openModal } from '../../stores/appStore';
+import { openRepos } from '../../stores/repoStore';
+import { isDetachedBranch } from '../../utils/refNames';
 import { confirm, promptText } from '../ConfirmDialog';
 import { dropCommitsPrompt } from '../../utils/dialogCopy';
 import { showToast } from '../Toast';
 import { toastError } from '../../utils/errorHandler';
 import type { RebasePlan, RebaseResult, RebaseRunOptions } from '../../types';
+import { formatShortcut } from '../../keys';
 
 export type RewriteKind = 'reword' | 'drop' | 'move-up' | 'move-down' | 'squash' | 'fixup' | 'edit';
 
@@ -47,7 +50,7 @@ export function rewriteAvailability(kind: RewriteKind, shas: readonly string[], 
   if (!shas.length) return 'Select a commit';
   const chain = headChain(rows, headSha);
   const at = shas.map(s => chain.indexOf(s));
-  if (at.some(i => i < 0)) return 'Only commits of the checked-out branch can be rewritten';
+  if (at.some(i => i < 0)) return 'Only commits of the current branch can be rewritten';
   const row = new Map(rows.map(r => [r.sha, r] as const));
   let deepest = Math.max(...at);
   if (kind === 'move-down' || kind === 'fixup') {
@@ -58,9 +61,10 @@ export function rewriteAvailability(kind: RewriteKind, shas: readonly string[], 
   if (kind === 'move-up' && at[0] === 0) return 'Already the newest commit of the branch';
   for (const sha of chain.slice(0, deepest + 1)) {
     if ((row.get(sha)?.parents.length ?? 0) > 1) {
-      return sha === shas[0] && shas.length === 1
-        ? 'Merge commits cannot be rewritten from the graph'
-        : 'Merge commit in range: use Interactive rebase';
+      if (sha === shas[0] && shas.length === 1) return 'Merge commits cannot be rewritten from the graph';
+      // Reached only through the parent step of move-down / fixup: the parent itself is the merge.
+      if ((kind === 'move-down' || kind === 'fixup') && sha === chain[deepest]) return 'The parent is a merge commit: use Interactive rebase';
+      return 'Merge commit in range: use Interactive rebase';
     }
   }
   return true;
@@ -78,7 +82,19 @@ export function squashMessage(messagesOldestFirst: readonly string[]): string {
   return messagesOldestFirst.map(m => m.trim()).filter(Boolean).join('\n\n');
 }
 
-interface RewritePlanResult { plan: RebasePlan; published: string | null; rewritten: number }
+/**
+ * `published_upstream`: the remote ref holding the commit is the branch's own upstream (false: another branch has it).
+ * Optional so an older backend reads as before (undefined = upstream).
+ */
+interface RewritePlanResult { plan: RebasePlan; published: string | null; published_upstream?: boolean; rewritten: number }
+
+/** Risk line of the reword prompt; `target` names the checked-out branch ("“main”" or "the branch"). */
+export function rewordWarning(published: string | null, publishedUpstream: boolean | undefined, target: string): string | undefined {
+  if (!published) return undefined;
+  // Found on another branch only: the force push would not concern this branch, but the commit is out there.
+  if (publishedUpstream === false) return `This commit is already on ${published}: rewording it rewrites a commit others may have.`;
+  return `This commit is already pushed (it is on ${published}): rewording it means force pushing ${target} afterwards.`;
+}
 
 const DONE: Record<RewriteKind, string> = {
   'reword': 'Commit reworded', 'drop': 'Commits dropped', 'move-up': 'Commit moved', 'move-down': 'Commit moved',
@@ -94,16 +110,25 @@ export async function rewriteHistory(repoId: string, kind: RewriteKind, shas: st
   let message: string | null = null;
   if (kind === 'reword') {
     // Say it before the message is typed, not after: a published commit needs a force push once reworded.
-    const published = await invoke<RewritePlanResult>('cmd_plan_rewrite', { repoId, request: { kind, shas, message: messages[0] ?? '' } })
-      .then(p => p.published, () => null);
-    const warning = published ? `\nThis commit is already on ${published}: you will have to force push afterwards.` : '';
-    message = await promptText({ title: 'Reword commit', message: `New message for ${shas[0].slice(0, 7)} (Ctrl+Enter to apply)${warning}`, initial: messages[0] ?? '', confirmLabel: 'Reword', multiline: true });
+    const plan = await invoke<RewritePlanResult>('cmd_plan_rewrite', { repoId, request: { kind, shas, message: messages[0] ?? '' } })
+      .catch(() => null);
+    // The force push concerns the checked-out branch, whatever remote ref the backend found the commit on.
+    const branch = openRepos().find(r => r.id === repoId)?.branch;
+    const target = branch && !isDetachedBranch(branch) ? `“${branch}”` : 'the branch';
+    const warning = rewordWarning(plan?.published ?? null, plan?.published_upstream, target);
+    message = await promptText({
+      title: 'Reword commit', message: `New message for ${shas[0].slice(0, 7)}`, warning, footerHint: `${formatShortcut('Mod+Enter')} to apply`,
+      initial: messages[0] ?? '', confirmLabel: 'Reword', multiline: true, mono: false,
+    });
     if (message === null) return false;
   } else if (kind === 'squash') {
-    message = await promptText({ title: `Squash ${shas.length} commits`, message: 'Message of the combined commit (Ctrl+Enter to apply)', initial: squashMessage(messages), confirmLabel: 'Squash', multiline: true });
+    message = await promptText({
+      title: `Squash ${shas.length} commits`, message: 'Message of the combined commit', footerHint: `${formatShortcut('Mod+Enter')} to apply`,
+      initial: squashMessage(messages), confirmLabel: 'Squash', multiline: true, mono: false,
+    });
     if (message === null) return false;
   } else if (kind === 'drop') {
-    const ok = await confirm({ ...dropCommitsPrompt(shas, messages), dangerConfirm: true });
+    const ok = await confirm(dropCommitsPrompt(shas, messages));
     if (!ok) return false;
   }
   let planned: RewritePlanResult;

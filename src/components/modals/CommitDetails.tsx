@@ -9,9 +9,10 @@ import type { StatusState } from '../../types';
 import { parseIssueLinks } from '../../utils/issueLinks';
 import { accountArgs } from '../../utils/shellUtils';
 import { findHostedRemote } from '../PRPanel';
-import { statusCode, statusClass } from '../../utils/fileStatus';
+import { statusCode, statusClass, statusTitle } from '../../utils/fileStatus';
 import { errorMessage } from '../../utils/errorHandler';
 import { copyHostingLink, openHostingLink } from '../../utils/refActions';
+import { linkUnavailableReason, type RemoteInfo } from '../../utils/remotes';
 import { SignatureBadge } from '../SignatureBadge';
 import { openFileView } from '../../stores/fileViewStore';
 import { explainCommits } from '../../actions/aiActions';
@@ -23,21 +24,22 @@ export function commitBody(message: string, subject: string): string {
 }
 
 function CIBadge(props: { state: StatusState }) {
+  // Project tokens only (no utility stylesheet exists): the colour carries the state, the words say it.
   const colors: Record<StatusState, string> = {
-    Success: 'bg-green-700 text-green-200',
-    Failure: 'bg-red-700 text-red-200',
-    Pending: 'bg-yellow-700 text-yellow-200',
-    Unknown: 'bg-gray-700 text-gray-400',
+    Success: 'var(--added)',
+    Failure: 'var(--removed)',
+    Pending: 'var(--fg-3)',
+    Unknown: 'var(--fg-3)',
   };
   const labels: Record<StatusState, string> = {
-    Success: '✓ CI passing',
-    Failure: '✗ CI failing',
-    Pending: '◌ CI pending',
+    Success: 'CI passing',
+    Failure: 'CI failing',
+    Pending: 'CI pending',
     Unknown: '',
   };
   return (
     <Show when={props.state !== 'Unknown'}>
-      <span class={`text-xs px-2 py-0.5 rounded font-medium ${colors[props.state]}`}>
+      <span style={{ display: "inline-block", "margin-top": "6px", "font-size": "var(--fs-xs)", "font-weight": "500", color: colors[props.state] }}>
         {labels[props.state]}
       </span>
     </Show>
@@ -85,26 +87,33 @@ export function CommitDetails(props: {
   );
 
   const issueLinks = () => parseIssueLinks(details()?.message ?? '');
+  // Same check as the commit menu: without a recognised hosting remote the link buttons would only fail on click.
+  const [remotes] = createResource(() => props.repoId, id => invoke<RemoteInfo[] | null>('cmd_get_remotes', { repoId: id }).catch(() => null));
+  const linkReason = () => { const r = remotes(); return (r ? linkUnavailableReason(r, null) : null) ?? undefined; };
 
   return (
     <ModalFrame
       title={details()?.message_short ?? 'Commit'}
-      subtitle={props.sha?.slice(0, 12)}
+      // No subtitle: the author, date, SHA and file count each have their own row below.
       width={760}
       onClose={props.onClose}
       footer={
         <>
-          <button class="btn-secondary" onClick={() => navigator.clipboard.writeText(props.sha ?? '')}>Copy SHA</button>
-          <button class="btn-secondary" disabled={!props.sha} onClick={() => void copyHostingLink(props.repoId, { kind: 'commit', sha: props.sha ?? '' })}>Copy link</button>
-          <button class="btn-secondary" disabled={!props.sha} onClick={() => void openHostingLink(props.repoId, { kind: 'commit', sha: props.sha ?? '' })}>Open on the web</button>
-          <button class="btn-secondary" disabled={!props.sha} title="Explain this commit with your AI provider" onClick={() => { if (props.sha) explainCommits([props.sha]); }}>Explain with AI</button>
+          {/* Quiet actions, Close the only bordered button. No hosting remote: the links are not offered at all (a disabled
+              pair only said "unavailable" twice); they wait for the remotes so they do not flash in and out. */}
+          <button class="btn-secondary btn-ghost" onClick={() => navigator.clipboard.writeText(props.sha ?? '')}>Copy SHA</button>
+          <Show when={remotes.state === 'ready' && !linkReason()}>
+            <button class="btn-secondary btn-ghost" disabled={!props.sha} onClick={() => void copyHostingLink(props.repoId, { kind: 'commit', sha: props.sha ?? '' })}>Copy link</button>
+            <button class="btn-secondary btn-ghost" disabled={!props.sha} onClick={() => void openHostingLink(props.repoId, { kind: 'commit', sha: props.sha ?? '' })}>Open on the web</button>
+          </Show>
+          <button class="btn-secondary btn-ghost" disabled={!props.sha} title="Explain this commit with your AI provider" onClick={() => { if (props.sha) explainCommits([props.sha]); }}>Explain with AI</button>
           <button class="btn-secondary" onClick={() => { props.onClose?.(); }}>Close</button>
         </>
       }
     >
       <Show when={details()} fallback={
-        <div role={loadError() ? 'alert' : undefined} style={{ padding: "24px", color: loadError() ? "var(--removed)" : "var(--fg-4)", "font-family": "var(--font-mono)", "font-size": "11px" }}>
-          {result.loading ? 'Loading…' : loadError() ? `Error: ${loadError()}` : 'No details.'}
+        <div role={loadError() ? 'alert' : 'status'} style={{ padding: "24px", color: loadError() ? "var(--danger)" : "var(--fg-3)", "font-size": "var(--fs-sm)" }}>
+          {result.loading ? 'Loading commit…' : loadError() ? `Could not load this commit: ${loadError()}` : 'No details for this commit.'}
         </div>
       }>
         {(d) => (
@@ -114,7 +123,7 @@ export function CommitDetails(props: {
               <div>
                 <div class="who">{d().author}
                   <span style={{ color: "var(--fg-4)", "font-weight": "400" }}> · </span>
-                  <span style={{ color: "var(--fg-3)", "font-family": "var(--font-mono)", "font-size": "11.5px" }}>{d().author_email}</span>
+                  <span style={{ color: "var(--fg-3)", "font-family": "var(--font-mono)", "font-size": "var(--fs-sm)" }}>{d().author_email}</span>
                 </div>
                 <div class="when" title={exactDate(d().date)}>{formatDate(d().date)}</div>
                 <Show when={commitBody(d().message, d().message_short)}>
@@ -124,10 +133,10 @@ export function CommitDetails(props: {
                   <CIBadge state={ciStatus()!.state} />
                 </Show>
                 <Show when={issueLinks().length > 0}>
-                  <div class="flex flex-wrap gap-1 mt-1">
+                  <div style={{ display: "flex", "flex-wrap": "wrap", gap: "4px 8px", "margin-top": "6px" }}>
                     <For each={issueLinks()}>
                       {(link) => (
-                        <span class="text-blue-400 text-xs bg-blue-950 px-1.5 py-0.5 rounded">
+                        <span style={{ "font-size": "var(--fs-xs)", color: "var(--fg-2)", "font-family": "var(--font-mono)" }}>
                           {link.raw}
                         </span>
                       )}
@@ -138,34 +147,36 @@ export function CommitDetails(props: {
             </div>
 
             <div class="meta-grid">
-              <div class="k">commit</div>
-              <div class="v" style={{ "font-family": "var(--font-mono)", "font-size": "11px" }}>{d().sha}</div>
-              <div class="k">parents</div>
-              <div class="v">{d().parents.join(', ')}</div>
-              <div class="k">signature</div>
+              <div class="k">Commit</div>
+              <div class="v" style={{ "font-family": "var(--font-mono)", "font-size": "var(--fs-xs)" }}>{d().sha}</div>
+              <div class="k">{d().parents.length === 1 ? 'Parent' : 'Parents'}</div>
+              <div class="v commit-detail-parents">
+                <For each={d().parents}>{(p) => <code class="sha-chip" title={p}>{p.slice(0, 7)}</code>}</For>
+              </div>
+              <div class="k">Signature</div>
               <div class="v"><SignatureBadge repoId={props.repoId} sha={d().sha} showUnsigned plainUnsigned /></div>
             </div>
 
             <Show when={d().changed_files.length > 0}>
               <div>
-                <div style={{ "font-size": "10px", "font-weight": "600", "letter-spacing": ".08em", "text-transform": "uppercase", color: "var(--fg-4)", "margin-bottom": "8px" }}>
-                  {d().changed_files.length} {d().changed_files.length === 1 ? 'file' : 'files'} changed
+                <div style={{ "font-size": "var(--fs-xs)", "font-weight": "600", color: "var(--fg-3)", "margin-bottom": "8px" }}>
+                  {d().changed_files.length} {d().changed_files.length === 1 ? 'file' : 'files'}
                 </div>
                 <div class="files-changed">
                   <For each={d().changed_files}>{(f) => (
                     <div class="row">
-                      <div class={`stat ${statusClass(f.status)}`}>{statusCode(f.status)}</div>
-                      <div>{f.path}</div>
-                      <div style={{ display: "inline-flex", gap: "4px", "font-size": "11px" }}>
-                        {f.additions > 0 && <span style={{ color: "var(--add)" }}>+{f.additions}</span>}
-                        {f.deletions > 0 && <span style={{ color: "var(--rem)" }}>−{f.deletions}</span>}
+                      <span class={`file-status-badge wt-stat-${statusClass(f.status)}`} title={statusTitle(f.status)}>{statusCode(f.status)}</span>
+                      <div class="fc-path" title={f.path}>{f.path}</div>
+                      <div class="fc-stat">
+                        {f.additions > 0 && <span style={{ color: "var(--added)" }}>+{f.additions}</span>}
+                        {f.deletions > 0 && <span style={{ color: "var(--removed)" }}>−{f.deletions}</span>}
                       </div>
                       <div class="files-changed-actions">
                         <button class="diff-tool-btn" title="Commits that changed this file"
                           onClick={() => { props.onClose?.(); void openFileView(props.repoId, f.path, 'history'); }}>History</button>
                         <Show when={f.status !== 'Deleted'}>
                           <button class="diff-tool-btn" title="Blame the file as of this commit"
-                            onClick={() => { props.onClose?.(); void openFileView(props.repoId, f.path, 'blame', { rev: props.sha ?? undefined }); }}>Blame</button>
+                            onClick={() => { props.onClose?.(); void openFileView(props.repoId, f.path, 'blame', { rev: props.sha ?? undefined }); }}>Blame file</button>
                         </Show>
                       </div>
                     </div>

@@ -2,7 +2,7 @@
 import { createEffect, createSignal, For, on, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
-import { diffMode, repoVersion } from '../../stores/repoStore';
+import { repoVersion } from '../../stores/repoStore';
 import { diffPrefs, diffViewArg, diffWrap, setDiffPrefs } from '../../stores/diffPrefs';
 import { revealCommit, showFileViewTab } from '../../stores/fileViewStore';
 import { parseUnifiedDiff, type FileDiff } from '../../utils/diffParser';
@@ -10,13 +10,14 @@ import { exactDate, formatDate } from '../../utils/dateFormat';
 import { errorMessage } from '../../utils/errorHandler';
 import { isImagePath } from '../../utils/textFile';
 import type { FileHistoryEntry } from '../../types';
-import { DiffBody } from '../Diff';
+import { DiffBody, LoadingState } from '../Diff';
 import { createFindHost, DIFF_FIND_SELECTOR, FindBar } from '../FindBar';
 import { ImageDiff } from './ImageDiff';
-import { createDiffHighlighter, DiffViewControls, useChangeNavigation, type SideRef } from './shared';
+import { createDiffHighlighter, createDiffLayout, DiffViewControls, useChangeNavigation, type SideRef } from './shared';
 import { restoreFiles } from '../../workfileActions';
 import { OverflowMenu, type OverflowItem } from '../OverflowMenu';
 import { createToolbarFit, hiddenAt } from '../../utils/toolbarFit';
+import { LoadError } from '../LoadError';
 
 const PAGE = 100;
 const FILE_STATUS_TITLES: Record<string, string> = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed' };
@@ -64,11 +65,13 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
   const [diff, setDiff] = createSignal<{ sha: string; file: FileDiff | null } | null>(null);
   const [diffErr, setDiffErr] = createSignal<string | null>(null);
   const [forceLarge, setForceLarge] = createSignal(false);
+  const [diffRetry, setDiffRetry] = createSignal(0);
   let diffReq = 0;
   createEffect(() => {
     const e = entry();
     const repoId = props.repoId;
     const view = diffViewArg();
+    diffRetry();
     const id = ++diffReq;
     setForceLarge(false);
     if (!e) { setDiff(null); return; }
@@ -96,8 +99,10 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
   let rootEl: HTMLDivElement | undefined;
   useChangeNavigation(() => bodyEl);
   const find = createFindHost(() => rootEl);
+  // Split falls back to inline in a pane too narrow for two columns, like the diff panel.
+  const layout = createDiffLayout();
   const fit = createToolbarFit(7);
-  createEffect(() => { selected(); diffMode(); fit.refit(); });
+  createEffect(() => { selected(); layout.effectiveMode(); fit.refit(); });
   // A focused button folded into "…" would drop focus to the page: hand it to the menu button.
   let toolbarEl: HTMLElement | undefined;
   let lastFocus: Element | null = null;
@@ -120,11 +125,11 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
     add(7, { label: 'Wrap long lines', checked: diffWrap(), onClick: () => setDiffPrefs({ wrap: !diffWrap() }) });
     if (e.status !== 'D') {
       add(5, { label: 'View file', sepBefore: true, onClick: () => void showFileViewTab('file', e.sha, false, e.path) });
-      add(4, { label: 'Blame here', onClick: () => void showFileViewTab('blame', e.sha, false, e.path) });
+      add(4, { label: 'Blame at this commit', onClick: () => void showFileViewTab('blame', e.sha, false, e.path) });
     }
     add(3, { label: 'Restore this version', sepBefore: true, onClick: () => restoreThis(e) });
     if (e.parents[0]) add(2, { label: 'Restore before', onClick: () => restoreBefore(e) });
-    add(1, { label: 'Show in graph', sepBefore: true, onClick: () => revealCommit(e.sha) });
+    add(1, { label: 'Select in graph', sepBefore: true, onClick: () => revealCommit(e.sha) });
     return items;
   };
 
@@ -137,9 +142,10 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
   }
 
   return (
-    <div class="fv-history" ref={rootEl}>
+    <div class="fv-history" ref={el => { rootEl = el; layout.bind(el); }}>
+      {/* The error spans both columns: squeezed into the list it left the right pane blank. */}
+      <Show when={!error()} fallback={<div class="dv-empty fv-history-error"><LoadError title="Could not load the file history" error={error()} fallback="Could not load the file history" onRetry={() => void loadPage(0)} /></div>}>
       <div class="fv-history-list" tabIndex={0} onKeyDown={onListKey} aria-label="Commits that changed this file">
-        <Show when={!error()} fallback={<div class="dv-empty dv-error">{error()}</div>}>
           <For each={entries()}>
             {(e) => (
               <button class="fv-commit" classList={{ active: e.sha === selected() }} onClick={() => setSelected(e.sha)}
@@ -147,7 +153,7 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
                 <span class="fv-commit-msg">{e.message || '(no message)'}</span>
                 <span class="fv-commit-meta">
                   <span class="fv-author">{e.author}</span>
-                  <span class="dv-dot">·</span>
+                  <span class="dv-dot fv-author-dot">·</span>
                   <span title={exactDate(e.date)}>{formatDate(e.date)}</span>
                   <span class="fv-sha">{e.sha.slice(0, 7)}</span>
                   <span class={`fv-status fv-status-${e.status}`} title={FILE_STATUS_TITLES[e.status] ?? e.status}>{e.status}</span>
@@ -166,17 +172,17 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
               {loading() ? 'Loading…' : 'Load more'}
             </button>
           </Show>
-        </Show>
       </div>
       <div class="dv-content">
-        <Show when={entry()} fallback={<div class="dv-empty">{loading() ? 'Loading history…' : 'Select a commit'}</div>}>
+        {/* Nothing to select after an error or in an empty history: the list pane says why. */}
+        <Show when={entry()} fallback={loading() ? <LoadingState text="Loading history…" /> : <div class="dv-empty">{error() || entries().length === 0 ? '' : 'Select a commit'}</div>}>
           {(e) => (
             <>
               <div class="dv-toolbar has-overflow" data-hide={fit.level()} ref={el => { toolbarEl = el; fit.bind(el); }} onFocusIn={e => { lastFocus = e.target as Element; }} onFocusOut={e => { if (e.relatedTarget) lastFocus = null; }}>
-                <span class="dv-file-path" title={e().path}>{e().message || '(no message)'}</span>
+                <span class="fh-subject" title={e().message || e().path}>{e().message || '(no message)'}</span>
                 <div class="diff-toolbar-right">
                   <DiffViewControls />
-                  <button class="diff-tool-btn tb-p1" title="Select this commit in the graph" onClick={() => revealCommit(e().sha)}>Show in graph</button>
+                  <button class="diff-tool-btn tb-p1" title="Select this commit in the graph" onClick={() => revealCommit(e().sha)}>Select in graph</button>
                   <button class="diff-tool-btn tb-p3" title={`Write ${props.path} as it is in this commit to the working tree and the index`}
                     onClick={() => restoreThis(e())}>
                     Restore this version
@@ -187,7 +193,7 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
                   </Show>
                   <Show when={e().status !== 'D'}>
                     {/* The file's path in that commit: it differs before a rename. */}
-                    <button class="diff-tool-btn tb-p4" onClick={() => void showFileViewTab('blame', e().sha, false, e().path)}>Blame here</button>
+                    <button class="diff-tool-btn tb-p4" onClick={() => void showFileViewTab('blame', e().sha, false, e().path)}>Blame at this commit</button>
                     <button class="diff-tool-btn tb-p5" onClick={() => void showFileViewTab('file', e().sha, false, e().path)}>View file</button>
                   </Show>
                   <OverflowMenu items={overflowItems(e())} />
@@ -202,9 +208,10 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
                     file={currentDiff()}
                     loading={!diff() || diff()!.sha !== e().sha}
                     error={diffErr()}
+                    onRetry={() => setDiffRetry(n => n + 1)}
                     forceLarge={forceLarge()}
                     onForceLarge={() => setForceLarge(true)}
-                    split={diffMode() === 'split'}
+                    split={layout.effectiveMode() === 'split'}
                     canStageHunks={false}
                     busy={false}
                     onStageHunk={() => {}}
@@ -222,6 +229,7 @@ export function FileHistoryView(props: { repoId: string; path: string }): JSX.El
           )}
         </Show>
       </div>
+      </Show>
     </div>
   );
 }

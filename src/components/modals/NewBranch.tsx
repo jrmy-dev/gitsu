@@ -16,8 +16,11 @@ export function NewBranch() {
   const presetSha = () => (activeModal()?.props as { sha?: string } | undefined)?.sha;
   const startSha = presetSha() ?? asCommitSha(selectedCommitSha());
 
-  const [name, setName] = createSignal('');
-  const [touched, setTouched] = createSignal(false);
+  // The branch switcher passes the name typed in its filter.
+  const presetName = (activeModal()?.props as { name?: string } | undefined)?.name ?? '';
+  const [name, setName] = createSignal(presetName);
+  // A typed-in name is checked at once: "my branch" says why it cannot be created before any edit.
+  const [touched, setTouched] = createSignal(!!presetName);
   const [base, setBase] = createSignal<'head' | 'commit'>(startSha ? 'commit' : 'head');
   const [checkout, setCheckout] = createSignal(true);
   const [loading, setLoading] = createSignal(false);
@@ -38,7 +41,7 @@ export function NewBranch() {
   });
 
   const error = () => validateRefName(name(), 'branch')
-    ?? (existing().includes(name().trim()) ? `A branch named "${name().trim()}" already exists` : null);
+    ?? (existing().includes(name().trim()) ? `A branch named “${name().trim()}” already exists` : null);
   const canCreate = () => !error() && !loading();
 
   async function create() {
@@ -85,9 +88,10 @@ export function NewBranch() {
       footer={
         <>
           <button class="btn-secondary" disabled={loading()} onClick={closeModal}>Cancel</button>
-          <Show when={!name().trim() && !loading()}><span class="modal-why">Enter a branch name</span></Show>
-          <button class="btn-primary" disabled={!canCreate()} onClick={create}>
-            {loading() ? 'Creating…' : checkout() ? 'Create & checkout' : 'Create branch'}
+          {/* Once the field shows its own error, the footer does not repeat it. */}
+          <Show when={!name().trim() && !loading() && !touched()}><span class="modal-why" id="newbranch-why">Enter a branch name</span></Show>
+          <button class="btn-primary" disabled={!canCreate()} aria-busy={loading() ? 'true' : undefined} aria-describedby={!name().trim() && !touched() ? 'newbranch-why' : undefined} onClick={create}>
+            {loading() ? 'Creating…' : checkout() ? 'Create and check out' : 'Create branch'}
           </button>
         </>
       }
@@ -108,17 +112,24 @@ export function NewBranch() {
           <span class="form-error" role="alert">{error()}</span>
         </Show>
 
-        <label class="form-label" style="margin-top:12px">Start from</label>
-        <label class="form-checkbox">
-          <input type="radio" name="branch-base" checked={base() === 'head'} onChange={() => setBase('head')} />
-          Current branch <span class="mono">{getActiveRepo()?.branch ?? 'HEAD'}</span>
-        </label>
-        <Show when={startSha}>
-          <label class="form-checkbox" style="margin-top:4px">
-            <input type="radio" name="branch-base" checked={base() === 'commit'} onChange={() => setBase('commit')} />
-            Commit <span class="mono">{startSha!.slice(0, 7)}</span>
-            <Show when={startCommit()}>{(c) => <span class="form-checkbox-note" title={c().message_short ?? c().message}>{commitSubject(c().message_short ?? c().message, 48)}</span>}</Show>
-          </label>
+        {/* A radio group needs two options: with no commit selected the start point is a plain statement. */}
+        <Show
+          when={startSha}
+          fallback={<p class="modal-hint" style="margin-top:12px">Starts from <span class="mono">{getActiveRepo()?.branch ?? 'HEAD'}</span></p>}
+        >
+          {/* The caption names the radio group: a <label> with no control of its own named nothing. */}
+          <div class="form-label" id="newbranch-base-label" style="margin-top:12px">Start from</div>
+          <div class="nb-base-radios" role="radiogroup" aria-labelledby="newbranch-base-label">
+            <label class="form-checkbox">
+              <input type="radio" name="branch-base" checked={base() === 'head'} onChange={() => setBase('head')} />
+              Current branch <span class="mono">{getActiveRepo()?.branch ?? 'HEAD'}</span>
+            </label>
+            <label class="form-checkbox">
+              <input type="radio" name="branch-base" checked={base() === 'commit'} onChange={() => setBase('commit')} />
+              Commit <span class="mono">{startSha!.slice(0, 7)}</span>
+              <Show when={startCommit()}>{(c) => <span class="form-checkbox-note" title={c().message_short ?? c().message}>{commitSubject(c().message_short ?? c().message, 48)}</span>}</Show>
+            </label>
+          </div>
         </Show>
 
         <label class="form-checkbox" style="margin-top:12px">

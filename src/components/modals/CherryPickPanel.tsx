@@ -10,6 +10,8 @@ import { exclusive } from '../../gitActions';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
 import { isEditableTarget } from '../../shortcuts';
+import { Icon } from '../../icons';
+import { formatShortcut } from '../../keys';
 import { addItems, branchItems, moveItem, pickedShas, togglePick, type PickItem } from '../cherryPickPlan';
 import type { BranchInfo, CommitInfo, RebaseResult } from '../../types';
 
@@ -53,22 +55,34 @@ export function CherryPickPanel() {
     }
   }
 
+  let listEl: HTMLDivElement | undefined;
+  // The row's checkbox is its focus target: Space then toggles it natively and the reader says picked or not.
+  // Looked up by position at call time: a toggled or moved row is re-created, so a ref taken at creation goes stale.
+  const focusRow = (i: number) => {
+    setFocused(i);
+    listEl?.querySelectorAll<HTMLInputElement>('.cp-row input[type="checkbox"]')[i]?.focus();
+  };
+
   const move = (i: number, dir: -1 | 1) => {
-    setItems(list => moveItem(list, i, dir));
-    setFocused(f => Math.max(0, Math.min(items().length - 1, f === i ? i + dir : f)));
+    const list = items();
+    const next = i + dir;
+    if (next < 0 || next >= list.length) return;
+    const sha7 = list[i].sha.slice(0, 7);
+    setItems(moveItem(list, i, dir));
+    setFocused(f => Math.max(0, Math.min(items().length - 1, f === i ? next : f)));
+    setNotice(`Moved ${sha7} to position ${next + 1} of ${list.length}`);
   };
 
   function onKey(e: KeyboardEvent) {
-    if (isEditableTarget(e.target) || !items().length) return;
+    // The row's buttons and the branch select keep their own keys.
+    const t = e.target as HTMLElement | null;
+    if (isEditableTarget(e.target) || t?.tagName === 'BUTTON' || t?.tagName === 'SELECT' || !items().length) return;
     const i = focused();
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
       const dir = e.key === 'ArrowUp' ? -1 : 1;
-      if (e.altKey) move(i, dir);
-      else setFocused(Math.max(0, Math.min(items().length - 1, i + dir)));
-    } else if (e.key === ' ') {
-      e.preventDefault();
-      setItems(list => togglePick(list, i));
+      if (e.altKey) { move(i, dir); focusRow(focused()); }
+      else focusRow(Math.max(0, Math.min(items().length - 1, i + dir)));
     }
   }
 
@@ -111,13 +125,13 @@ export function CherryPickPanel() {
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={busy() || !count()} onClick={apply}>
-            {busy() ? 'Applying…' : `Cherry-pick ${count()} commit${count() === 1 ? '' : 's'}`}
+          <button class="btn-primary" disabled={busy() || !count()} aria-busy={busy() ? 'true' : undefined} onClick={apply}>
+            {busy() ? 'Applying…' : count() ? `Cherry-pick ${count()} commit${count() === 1 ? '' : 's'}` : 'Cherry-pick'}
           </button>
         </>
       }
     >
-      <div class="cp-panel" tabIndex={0} onKeyDown={onKey}>
+      <div class="cp-panel">
         <div class="cp-source">
           <select class="form-input" value={source()} onChange={e => setSource(e.currentTarget.value)} aria-label="Branch to take commits from">
             <option value="">Add commits from a branch…</option>
@@ -126,24 +140,28 @@ export function CherryPickPanel() {
           <button class="btn-secondary" disabled={!source()} onClick={addFromBranch}>Add</button>
         </div>
         <Show when={error()}><div class="prompt-error">{error()}</div></Show>
-        <Show when={notice()}><div class="cp-notice" role="status">{notice()}</div></Show>
+        {/* Mounted from the start: a live region inserted already filled is often not announced. */}
+        <div class="cp-notice" role="status">{notice() ?? ''}</div>
         <Show when={items().length} fallback={<div class="cp-empty">
-          <strong>No commits selected</strong>
-          <span>Pick a branch above to add the commits it has that this branch lacks, or select commits in the graph and choose Cherry-pick.</span>
+          <strong>Pick a branch to add its missing commits.</strong>
+          <span>Or use Interactive cherry‑pick… from commits in the graph.</span>
         </div>}>
-          <div class="cp-list" role="listbox" aria-label="Commits to cherry-pick">
+          {/* A list, not a listbox: rows hold their own checkbox and buttons. The checkbox name stays fixed; its state says picked or not. */}
+          <div class="cp-list" role="list" aria-label="Commits to cherry-pick" ref={listEl} onKeyDown={onKey}>
             <For each={items()}>{(it, i) => (
-              <div class="cp-row" classList={{ focused: focused() === i(), dropped: !it.pick }} role="option" aria-selected={focused() === i()} onClick={() => setFocused(i())}>
-                <input type="checkbox" aria-label={`${it.pick ? "Pick" : "Dropped"} ${it.sha.slice(0, 7)}`} checked={it.pick} title={it.pick ? 'Pick (Space to drop)' : 'Dropped (Space to pick)'} onChange={() => setItems(list => togglePick(list, i()))} />
+              <div class="cp-row" onFocusIn={() => setFocused(i())} classList={{ focused: focused() === i(), dropped: !it.pick }} role="listitem" aria-current={focused() === i() ? 'true' : undefined} onClick={() => setFocused(i())}>
+                <label class="file-row-check-hit">
+                  <input type="checkbox" aria-label={`Pick ${it.sha.slice(0, 7)} ${it.summary}`} checked={it.pick} title={it.pick ? 'Pick (Space to drop)' : 'Dropped (Space to pick)'} onChange={() => { const k = i(); setItems(list => togglePick(list, k)); focusRow(k); }} />
+                </label>
                 <span class="cp-sha mono">{it.sha.slice(0, 7)}</span>
                 <span class="cp-summary" title={it.summary}>{it.summary}</span>
                 <span class="cp-author">{it.author}</span>
-                <button class="icon-btn-sm" title="Move up (Alt+↑)" aria-label="Move up" disabled={i() === 0} onClick={(e) => { e.stopPropagation(); move(i(), -1); }}>↑</button>
-                <button class="icon-btn-sm" title="Move down (Alt+↓)" aria-label="Move down" disabled={i() === items().length - 1} onClick={(e) => { e.stopPropagation(); move(i(), 1); }}>↓</button>
+                <button class="icon-btn-sm row-move" title={`Move up (${formatShortcut('Alt+ArrowUp')})`} aria-label={`Move ${it.sha.slice(0, 7)} up`} disabled={i() === 0} onClick={(e) => { e.stopPropagation(); move(i(), -1); }}>{Icon.arrowUp(12)}</button>
+                <button class="icon-btn-sm row-move" title={`Move down (${formatShortcut('Alt+ArrowDown')})`} aria-label={`Move ${it.sha.slice(0, 7)} down`} disabled={i() === items().length - 1} onClick={(e) => { e.stopPropagation(); move(i(), 1); }}>{Icon.arrowDown(12)}</button>
               </div>
             )}</For>
           </div>
-          <p class="modal-hint">Space picks or drops the selected commit. Alt+↑/↓ moves it.</p>
+          <p class="modal-hint">Arrows move between commits. Space picks or drops. Alt+↑/↓ moves the commit.</p>
         </Show>
       </div>
     </ModalFrame>

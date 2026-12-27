@@ -20,6 +20,19 @@ describe('placeMenu', () => {
   });
 });
 
+import { overflowMenuPoint } from '../components/OverflowMenu';
+
+describe('overflowMenuPoint', () => {
+  const button = { top: 100, bottom: 124, right: 700 };
+  it('right-aligns the measured menu with its button, below it', () => {
+    expect(overflowMenuPoint(button, 180, 120, false, 900)).toEqual({ x: 520, y: 128 });
+  });
+  it('opens upward by the measured height when it would not fit below, or from a modal footer', () => {
+    expect(overflowMenuPoint({ top: 800, bottom: 824, right: 700 }, 180, 120, false, 900)).toEqual({ x: 520, y: 676 });
+    expect(overflowMenuPoint(button, 180, 60, true, 900)).toEqual({ x: 520, y: 36 });
+  });
+});
+
 import { tidyMenuItems } from '../components/FileListParts';
 
 describe('tidyMenuItems', () => {

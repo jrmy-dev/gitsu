@@ -104,7 +104,7 @@ impl AIClient {
             .filter(|u| !u.is_empty())
             .unwrap_or(self.provider.default_base_url());
         if url.is_empty() {
-            return Err(format!("Enter the {} resource endpoint in Settings · AI", self.provider.display_name()));
+            return Err(format!("Enter the {} resource endpoint in Settings › AI", self.provider.display_name()));
         }
         crate::ai::config::validate_base_url(url)?;
         Ok(url.trim_end_matches('/').to_string())
@@ -282,7 +282,7 @@ pub fn answer_text(provider: &AIProvider, json: &Value) -> Result<String, String
     let name = provider.display_name();
     let cut_off = json["choices"][0]["finish_reason"] == "length" || json["stop_reason"] == "max_tokens";
     if cut_off {
-        return Err(format!("{name} used its whole token budget before writing an answer (a reasoning model spends it thinking) — choose a model or deployment without reasoning"));
+        return Err(format!("{name} used its whole token budget before writing an answer (a reasoning model spends it thinking): choose a model or deployment without reasoning"));
     }
     if text_field_present(provider, json) {
         return Err(format!("{name} returned an empty answer"));
@@ -317,9 +317,9 @@ pub fn gemini_reasoning_effort(model: &str) -> Option<&'static str> {
 pub fn request_error(provider: &AIProvider, e: &reqwest::Error) -> String {
     let name = provider.display_name();
     if e.is_timeout() {
-        format!("{name} did not answer in time — check your connection or the base URL")
+        format!("{name} did not answer in time: check your connection or the base URL")
     } else if e.is_connect() {
-        format!("Could not reach {name} — check your connection or the base URL ({e})")
+        format!("Could not reach {name}: check your connection or the base URL ({e})")
     } else {
         format!("Request to {name} failed: {e}")
     }
@@ -329,18 +329,18 @@ pub fn request_error(provider: &AIProvider, e: &reqwest::Error) -> String {
 pub fn api_error(provider: &AIProvider, status: u16, body: &str) -> String {
     let name = provider.display_name();
     let hint = match status {
-        401 | 403 => format!("{name} rejected the API key ({status}) — check it in Settings · AI"),
+        401 | 403 => format!("{name} rejected the API key ({status}): check it in Settings › AI"),
         402 if *provider == AIProvider::OpenRouter => {
-            "OpenRouter: this model needs credits (402) — pick a model marked “free”, or add credits".to_string()
+            "OpenRouter needs credits for this model (402). Pick a model marked “free”, or add credits.".to_string()
         }
         400 if *provider == AIProvider::Gemini && body.contains("API key") => {
-            format!("{name} rejected the API key (400) — check it in Settings · AI")
+            format!("{name} rejected the API key (400): check it in Settings › AI")
         }
         404 if *provider == AIProvider::Azure => {
-            "Azure OpenAI: deployment or endpoint not found (404) — check the resource endpoint, the deployment name and the API version".to_string()
+            "Azure OpenAI: deployment or endpoint not found (404): check the resource endpoint, the deployment name and the API version".to_string()
         }
-        404 => format!("{name}: model or endpoint not found (404) — check the model id and base URL"),
-        429 => format!("{name}: rate limited (429) — free models have low limits; wait a moment and retry"),
+        404 => format!("{name}: model or endpoint not found (404): check the model id and base URL"),
+        429 => format!("{name}: rate limited (429): free models have low limits; wait a moment and retry"),
         _ => format!("{name} API error {status}"),
     };
     let detail = serde_json::from_str::<Value>(body)
@@ -354,7 +354,9 @@ pub fn api_error(provider: &AIProvider, status: u16, body: &str) -> String {
     if detail.is_empty() {
         hint
     } else {
-        format!("{hint} · {}", crate::util::truncate_str(detail.trim(), 300))
+        // A hint that is already a full sentence takes the detail as the next one, not after a " · ".
+        let sep = if hint.ends_with('.') { " " } else { " · " };
+        format!("{hint}{sep}{}", crate::util::truncate_str(detail.trim(), 300))
     }
 }
 

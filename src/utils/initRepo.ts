@@ -25,10 +25,10 @@ const RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
 export function folderNameError(name: string): string | null {
   const n = name.trim();
   if (!n) return 'Enter a repository name';
-  if (n === '.' || n === '..' || n.endsWith('.')) return `'${n}' cannot be used as a folder name`;
+  if (n === '.' || n === '..' || n.endsWith('.')) return `“${n}” cannot be used as a folder name`;
   // eslint-disable-next-line no-control-regex
   if (/[<>:"/\\|?*\u0000-\u001f]/.test(n)) return 'The name cannot contain < > : " / \\ | ? * or control characters';
-  if (RESERVED.test(n)) return `'${n}' is a reserved name on Windows`;
+  if (RESERVED.test(n)) return `“${n}” is a reserved name on Windows`;
   return null;
 }
 

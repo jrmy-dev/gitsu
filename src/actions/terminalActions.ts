@@ -25,9 +25,9 @@ export async function closeAllTerminals(repoId: string): Promise<void> {
   if (plan.sessions.length === 0) return;
   if (plan.confirm) {
     const ok = await confirm({
-      title: 'Close all terminals',
+      title: plan.sessions.length === 1 ? 'Close the terminal?' : `Close all ${plan.sessions.length} terminals?`,
       message: closeAllMessage(plan.running),
-      confirmLabel: 'Close all terminals',
+      confirmLabel: plan.sessions.length === 1 ? 'Close terminal' : 'Close all terminals',
       dangerConfirm: true,
     });
     if (!ok) return;
@@ -84,7 +84,7 @@ export const TERMINAL_ACTIONS: AppAction[] = [
     run: () => { const s = activeSessionOf(activeRepoId()); if (s) moveSession(s.id, 1); },
   },
   {
-    id: 'terminal.closeAll', title: 'Close all terminals', category: 'View', needsRepo: true, keywords: ['kill', 'shell', 'console', 'sessions'],
+    id: 'terminal.closeAll', title: 'Close all terminals…', category: 'View', needsRepo: true, keywords: ['kill', 'shell', 'console', 'sessions'],
     enabled: hasTabs,
     run: () => { const id = activeRepoId(); if (id) void closeAllTerminals(id); },
   },

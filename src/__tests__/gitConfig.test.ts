@@ -13,12 +13,12 @@ describe('git config editor', () => {
     expect(configValueError('core.autocrlf', 'maybe')).toMatch(/one of/);
     expect(configValueError('pull.rebase', 'merges')).toBeNull();
     expect(configValueError('user.email', 'me@example.com')).toBeNull();
-    expect(configValueError('user.email', 'me')).not.toBeNull();
+    expect(configValueError('user.email', 'me')).toBe('Enter a valid email address');
     expect(configValueError('user.name', '')).not.toBeNull();
     expect(configValueError('user.name', 'a\nb')).not.toBeNull();
     expect(configValueError('init.defaultBranch', 'trunk')).toBeNull();
     expect(configValueError('init.defaultBranch', 'a..b')).not.toBeNull();
-    expect(configValueError('core.editor', 'vim')).not.toBeNull();
+    expect(configValueError('core.editor', 'vim')).toBe('“core.editor” cannot be edited here');
     expect(scopeLabel('global')).toBe('your global config');
   });
 });

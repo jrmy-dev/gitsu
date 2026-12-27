@@ -55,8 +55,9 @@
   --control-size: 14px;
   --control-bg: oklch(0.19 0.006 60);
   --control-bg-hover: oklch(0.23 0.006 60);
-  --control-border: oklch(0.44 0.006 60);
-  --control-border-hover: oklch(0.56 0.006 60);
+  /* At least 3:1 against --bg-2 (WCAG 1.4.11): fields and controls must show their boundary. */
+  --control-border: oklch(0.52 0.006 60);
+  --control-border-hover: oklch(0.62 0.006 60);
   --switch-track: oklch(0.34 0.006 60);
   --switch-track-hover: oklch(0.40 0.006 60);
   --switch-knob: oklch(0.97 0.003 60);
@@ -69,8 +70,8 @@
   --scrim: oklch(0.22 0.01 60 / 0.34);
   --control-bg: oklch(1 0 0);
   --control-bg-hover: oklch(0.97 0.003 60);
-  --control-border: oklch(0.70 0.006 60);
-  --control-border-hover: oklch(0.55 0.006 60);
+  --control-border: oklch(0.60 0.006 60);
+  --control-border-hover: oklch(0.48 0.006 60);
   --switch-track: oklch(0.80 0.006 60);
   --switch-track-hover: oklch(0.74 0.006 60);
   --switch-knob: oklch(1 0 0);
@@ -166,7 +167,7 @@
     transform var(--dur-instant) var(--ease-standard);
 }
 :is(.btn, .btn-primary, .btn-secondary, .toolbar-btn, .titlebar-btn, .icon-btn-sm,
-    .diff-tool-btn, .sb-terminal-toggle, .repo-tab-new, .composer-commit-btn):active:not(:disabled):not(.disabled) {
+    .diff-tool-btn, .sb-terminal-toggle, .repo-tab-new, .composer-commit-btn):active:not(:disabled):not(.disabled):where(:not([aria-disabled="true"])) {
   transform: scale(0.97);
 }
 
@@ -175,8 +176,9 @@
 .conflict-file-row, .palette-option, .author-filter-row {
   transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
-/* Settings: the newly shown page eases in. */
-.settings-content > .settings-section { animation: g-rise var(--dur-base) var(--ease-emphasized) backwards; }
+/* Settings: the newly shown page eases in. Every tab renders different roots (section, accounts, shortcuts…),
+   so everything under the tab title rises, never only some tabs. Reduced motion is handled globally. */
+.settings-content > :not(.settings-tab-title) { animation: g-rise var(--dur-base) var(--ease-emphasized) backwards; }
 
 /* Graph rows are recycled by the virtualizer while scrolling: no transition on the row itself,
    only the hover tint eases in (selection lands on the hovered row when clicked). */
@@ -193,7 +195,6 @@
 .gr-sk-row {
   display: flex; align-items: center; gap: var(--space-lg);
   height: var(--row-h); padding: 0 var(--space-xl);
-  border-bottom: 1px solid var(--border);
 }
 .gr-sk-row .sk-dot { width: 10px; height: 10px; border-radius: var(--radius-full); flex-shrink: 0; }
 .gr-sk-row .sk-line { height: 8px; border-radius: var(--radius-full); }
@@ -251,17 +252,19 @@ input[type="radio"]:hover:not(:disabled) {
   border-color: var(--control-border-hover);
   background-color: var(--control-bg-hover);
 }
+/* Checked selection controls are ink, not the brand colour: the accent stays for primary actions and switches. */
 input[type="checkbox"]:checked,
 input[type="checkbox"]:indeterminate,
 input[type="radio"]:checked {
-  border-color: var(--accent);
-  background-color: var(--accent);
+  border-color: var(--fg);
+  background-color: var(--fg);
+  color: var(--bg);
 }
 input[type="checkbox"]:checked:hover:not(:disabled),
 input[type="checkbox"]:indeterminate:hover:not(:disabled),
 input[type="radio"]:checked:hover:not(:disabled) {
-  border-color: var(--accent-2);
-  background-color: var(--accent-2);
+  border-color: color-mix(in oklch, var(--fg) 82%, var(--bg));
+  background-color: color-mix(in oklch, var(--fg) 82%, var(--bg));
 }
 input[type="checkbox"]:checked::before,
 input[type="checkbox"]:indeterminate::before,
@@ -285,18 +288,22 @@ input[type="radio"]:disabled {
 .wt-check-spacer { width: var(--control-size); }
 
 /* ── Switches: on/off settings ─────────────────────────────────────────── */
+/* The sidebar section list is on/off settings too, so it uses the same switches. */
 .settings-content .form-checkbox > input[type="checkbox"],
-.repo-settings .form-checkbox > input[type="checkbox"] {
+.repo-settings .form-checkbox > input[type="checkbox"],
+.sidebar-sections .form-checkbox > input[type="checkbox"] {
   width: 28px;
   height: 16px;
   padding: 1px;
   place-content: center start;
-  border-color: transparent;
+  /* The track alone is under 3:1 against the page: the border carries the off state's boundary. */
+  border-color: var(--control-border);
   border-radius: var(--radius-full);
   background: var(--switch-track);
 }
 .settings-content .form-checkbox > input[type="checkbox"]::before,
-.repo-settings .form-checkbox > input[type="checkbox"]::before {
+.repo-settings .form-checkbox > input[type="checkbox"]::before,
+.sidebar-sections .form-checkbox > input[type="checkbox"]::before {
   -webkit-mask: none; mask: none;
   width: 12px; height: 12px;
   border-radius: var(--radius-full);
@@ -307,25 +314,43 @@ input[type="radio"]:disabled {
   transition: transform var(--dur-base) var(--ease-emphasized);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:hover:not(:disabled),
-.repo-settings .form-checkbox > input[type="checkbox"]:hover:not(:disabled) {
-  border-color: transparent;
+.repo-settings .form-checkbox > input[type="checkbox"]:hover:not(:disabled),
+.sidebar-sections .form-checkbox > input[type="checkbox"]:hover:not(:disabled) {
+  border-color: var(--control-border-hover);
   background: var(--switch-track-hover);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:checked,
-.repo-settings .form-checkbox > input[type="checkbox"]:checked {
-  border-color: transparent;
+.repo-settings .form-checkbox > input[type="checkbox"]:checked,
+.sidebar-sections .form-checkbox > input[type="checkbox"]:checked {
+  border-color: var(--accent);
   background: var(--accent);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
-.repo-settings .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) {
+.repo-settings .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
+.sidebar-sections .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) {
+  border-color: var(--accent-2);
   background: var(--accent-2);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:checked::before,
-.repo-settings .form-checkbox > input[type="checkbox"]:checked::before { transform: translateX(12px); }
+.repo-settings .form-checkbox > input[type="checkbox"]:checked::before,
+.sidebar-sections .form-checkbox > input[type="checkbox"]:checked::before {
+  transform: translateX(12px);
+  /* The on knob takes the accent's own text colour: the shared knob fell to 1.24-2.48:1 on the accent in dark palettes. */
+  background: var(--accent-fg);
+}
 .settings-content .form-checkbox > input[type="checkbox"]:active:not(:disabled),
-.repo-settings .form-checkbox > input[type="checkbox"]:active:not(:disabled) { transform: none; }
+.repo-settings .form-checkbox > input[type="checkbox"]:active:not(:disabled),
+.sidebar-sections .form-checkbox > input[type="checkbox"]:active:not(:disabled) { transform: none; }
+/* The white off knob is 1.5-1.9:1 on the light track: a ring draws its edge. */
+:root[data-theme="light"] :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:not(:checked)::before {
+  box-shadow: 0 0 0 1px var(--control-border), 0 1px 2px oklch(0 0 0 / 0.2);
+}
 .settings-content .form-checkbox,
-.repo-settings .form-checkbox { gap: 10px; line-height: var(--lh-normal); }
+.repo-settings .form-checkbox,
+.sidebar-sections .form-checkbox { gap: 10px; font-size: var(--fs-md); line-height: var(--lh-normal); }
+/* A label wrapped in one span keeps its inline <code> in the text flow instead of becoming flex columns. */
+.settings-content .form-checkbox > span,
+.repo-settings .form-checkbox > span { min-width: 0; }
 
 /* ── App version in the status bar ─────────────────────────────────────── */
 .sb-version {
@@ -343,18 +368,23 @@ input[type="radio"]:disabled {
 
 /* ── Graph audit fixes ────────────────────────────────────────────────────── */
 /* Selection is neutral blue: distinct from hover (grey), HEAD pills (lane fill) and the salmon accent. */
-.gr-row.selected { background: color-mix(in srgb, var(--focus-ring) 16%, var(--bg)); }
-.gr-row.selected:hover { background: color-mix(in srgb, var(--focus-ring) 22%, var(--bg)); }
+.gr-row.selected { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); }
+.gr-row.selected:hover { background: var(--selection-bg-hover, color-mix(in srgb, var(--focus-ring) 22%, var(--bg))); }
 .gr-row.selected::before { background: var(--focus-ring); }
-.gr-row.dimmed > .gr-refs,
+/* Search non-matches recede by colour, not opacity: opacity took their text below 4.5:1. */
 .gr-row.dimmed > .gr-msg,
 .gr-row.dimmed > .gr-author,
 .gr-row.dimmed > .gr-sha,
 .gr-row.dimmed > .gr-time,
-.gr-row.dimmed > .gr-changes { opacity: 0.55; }
+.gr-row.dimmed > .gr-changes { color: var(--fg-3); }
+.gr-row.dimmed > .gr-refs { opacity: 0.7; }
+/* Inner spans set their own colour, so the row colour alone did not reach them. The badge colour comes from an
+   inline style; receding by colour keeps 4.5:1 where opacity fell to 1.6-1.9:1. */
+.gr-row:is(.dimmed, .hl-off) :is(.gr-subject, .gr-subject-muted, .gr-scope, .gr-author-name, .gr-wip-label) { color: var(--fg-3); }
+.gr-row:is(.dimmed, .hl-off) .type-badge { color: var(--fg-3) !important; }
 .graph-node.dimmed { opacity: 0.5; }
 .gr-row.wip { background: transparent; }
-.gr-row.wip.selected { background: color-mix(in srgb, var(--focus-ring) 16%, var(--bg)); }
+.gr-row.wip.selected { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); }
 .gr-wip-label {
   padding: 1px 6px; border: 1px dashed var(--border-strong); border-radius: var(--radius-sm);
   font-family: var(--font-sans, inherit); font-size: 10.5px; font-style: normal; font-weight: 600;
@@ -362,11 +392,6 @@ input[type="radio"]:disabled {
 }
 .gr-avatar { box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) 22%, transparent); }
 .gr-skeleton .sk { background: color-mix(in srgb, var(--fg) 12%, var(--bg)); }
-.gr-empty-error {
-  max-width: 480px; max-height: 120px; overflow: auto; padding: 8px 10px; text-align: left; user-select: text;
-  font-family: var(--font-mono); font-size: 11.5px; color: var(--fg-2);
-  background: var(--bg-2); border: 1px solid var(--border-strong); border-left: 3px solid var(--removed); border-radius: var(--radius-sm);
-}
 /* Multi-selection bar docked under the rows instead of floating over them. */
 .gr-multi-bar {
   position: static; transform: none; flex-shrink: 0; flex-wrap: wrap; row-gap: 4px;
@@ -376,20 +401,76 @@ input[type="radio"]:disabled {
 /* A configured provider reads as ready (green), never as the red error accent. */
 .provider-dot { background: var(--added); }
 
-/* Drag and drop: say plainly when the pointer is over a target that cannot take the dragged item. */
-.gitsu-drop-target-accept { outline-color: var(--fg-4); }
-.gitsu-drop-target-accept.gitsu-drop-target-invalid {
-  outline: 2px solid var(--removed); background-color: color-mix(in srgb, var(--removed) 10%, transparent);
-}
-body.dnd-invalid .dnd-ghost { border-color: var(--removed); color: var(--fg-2); }
-body.dnd-invalid .dnd-ghost::before { content: "\2298\00a0"; color: var(--removed); }
+/* Only the target under the pointer is outlined (the -hover rule): outlining every accepting row made a stack of boxes. */
+.gitsu-drop-target-accept { outline: none; }
+/* Drag and drop: say plainly when the pointer is over a target that cannot take the dragged item. A refused drop is
+   not an error (nothing failed, nothing is lost): neutral frame and glyph, the reason and the no-drop cursor say why. */
+.gitsu-drop-target-accept.gitsu-drop-target-invalid { outline: 2px solid var(--border-strong); }
+body.dnd-invalid .dnd-ghost { border-color: var(--border-strong); color: var(--fg-2); }
+/* The ghost says why the drop is refused; the cursor says it too wherever the pointer sits. */
+body.dnd-invalid, body.dnd-invalid * { cursor: no-drop !important; }
+body.dnd-invalid .dnd-ghost::before { content: "\2298\00a0"; color: var(--fg-3); }
 body.dnd-invalid .dnd-ghost { max-width: 360px; white-space: normal; text-overflow: clip; }
 body.dnd-invalid .dnd-ghost[data-reason]::after { content: attr(data-reason); display: block; color: var(--fg-3); }
 .dnd-ghost { background: var(--bg-3); opacity: 0.95; }
 
 /* Several branches selected in the sidebar: the selection stays readable under a context menu. */
-.sidebar-branch-row.multi-selected, .sidebar-branch-row.multi-selected:hover {
-  background: color-mix(in srgb, var(--focus-ring) 22%, var(--bg)); box-shadow: inset 2px 0 0 var(--focus-ring);
+.sidebar-branch-row.multi-selected { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); box-shadow: inset 2px 0 0 var(--focus-ring); }
+.sidebar-branch-row.multi-selected:hover { background: var(--selection-bg-hover, color-mix(in srgb, var(--focus-ring) 22%, var(--bg))); }
+
+/* Quiet filter and search fields still need a boundary of at least 3:1 (WCAG 1.4.11); focus rules keep winning. */
+.sidebar-filter, .filter-search, .composer-subject-row, .composer-body, .file-list-filter, .file-list-sort,
+.cm-search input.cm-textfield { border-color: var(--control-border); }
+.dv-file:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.file-list-filter:focus-visible { outline: none; border-color: var(--focus-ring); box-shadow: 0 0 0 2px var(--focus-halo); }
+
+/* Slide-overs leave like the other floating surfaces once exitMotion keeps their ghost. */
+@keyframes g-slide-out { to { opacity: 0; transform: translateX(24px); } }
+.motion-ghost.pr-slideover, .motion-ghost .pr-slideover { animation: g-slide-out var(--dur-fast) var(--ease-exit) forwards; }
+
+/* 24px minimum hit areas (WCAG 2.5.8) without changing the drawn size: the pseudo-element takes the clicks. */
+.sidebar-add-btn, .repo-tab-close, .gr-multi-close, .sb-eye, .toast-close, .rm-fav, .rm-swatch,
+.gr-h-btn, .sb-sync-btn, .repo-tab-new { position: relative; }
+.sidebar-add-btn::after, .repo-tab-close::after, .gr-multi-close::after { content: ""; position: absolute; inset: -4px; }
+.sb-eye::after, .rm-swatch::after, .gr-h-btn::after { content: ""; position: absolute; inset: -3px; }
+.sb-sync-btn::after { content: ""; position: absolute; inset: -4px -3px; }
+.toast-close::after, .rm-fav::after { content: ""; position: absolute; inset: -2px; }
+.repo-tab-new::after { content: ""; position: absolute; inset: -1px; }
+.sb-eye { flex-shrink: 0; }
+/* Same idea for controls of varying size: a centred target of at least 24x24, never smaller than the control. */
+.staging-action-btn, .sidebar-filter-clear, .wt-icon-btn, .diff-stage-hunk, .diff-tool-btn, .icon-btn-sm, .coauthor-add,
+.sidebar-add-btn-text, .fv-rev-reset, .toolbar-more-btn, .composer-breaking-btn, .ruler-body-toggle, .filter-nav,
+.sb-terminal-toggle, .sidebar-lfs-btn, .terminal-tab-close, .dv-sha, .dv-parent, .conflict-resolve-btn,
+.sb-version, .sb-predict, .gr-action, .sig-badge, .sig-raw-toggle, .palette-crumb, .rm-ws-main, .sidebar-restore-btn,
+.composer-emoji-btn, .cp-btn, .ai-accept, .coauthor-chip button, .bisect-sha-link { position: relative; }
+.staging-action-btn::after, .sidebar-filter-clear::after, .wt-icon-btn::after, .diff-stage-hunk::after, .diff-tool-btn::after,
+.icon-btn-sm::after, .coauthor-add::after, .sidebar-add-btn-text::after, .fv-rev-reset::after, .toolbar-more-btn::after,
+.composer-breaking-btn::after, .ruler-body-toggle::after, .filter-nav::after, .sb-terminal-toggle::after, .sidebar-lfs-btn::after,
+.terminal-tab-close::after, .dv-sha::after, .dv-parent::after, .conflict-resolve-btn::after,
+.sb-version::after, .sb-predict::after, .gr-action::after, .sig-badge::after, .sig-raw-toggle::after, .palette-crumb::after,
+.rm-ws-main::after, .sidebar-restore-btn::after, .composer-emoji-btn::after, .cp-btn::after, .ai-accept::after,
+.coauthor-chip button::after, .bisect-sha-link::after {
+  content: ""; position: absolute; inset: 50% auto auto 50%;
+  width: max(100%, 24px); height: max(100%, 24px); transform: translate(-50%, -50%);
 }
-.gr-empty-details { max-width: 480px; font-size: 12px; color: var(--fg-3); }
-.gr-empty-details > summary { cursor: pointer; margin-bottom: 6px; }
+/* The horizontally scrolling diff toolbar would otherwise gain a pixel of vertical scroll from those targets. */
+.diff-toolbar-right { overflow-y: hidden; }
+/* Hover on a selected row keeps the selected tint (contrast) and shows a hairline instead. */
+:is(.gr-row.selected, .wt-row.selected, .dv-file.active, .fv-commit.active, .hx-issue-row.active):hover { box-shadow: inset 0 0 0 1px var(--border-strong); }
+/* While dragging, row hover actions and the pane focus ring would compete with the drop target. */
+body.dnd-dragging .gr-row:hover .gr-actions, body.dnd-dragging .gr-actions { display: none; }
+body.dnd-dragging .gr-scroll:focus-visible { outline-color: transparent; }
+/* An open graph menu (the drop menu included) owns the focus cue. */
+body:has(.gmenu) .gr-scroll:focus-visible { outline-color: transparent; }
+body.dnd-dragging .gr-scroll:focus-visible .gr-row.selected { box-shadow: none; }
+/* Fields cannot take a ::after hit area: they get the 24px (WCAG 2.5.8) directly, each row has the room. */
+.composer-prefix > :is(.composer-type-select, .composer-scope-input), .file-list-sort, .file-list-filter,
+.sidebar-filter input, .filter-search .filter-input, .bsw-input { min-height: 24px; }
+/* Inline-flex summaries: a min-height, not display: flex, so the target stays as wide as its text (WCAG 2.5.8). */
+:is(.toast-detail, .welcome-tips, .load-error-details) > summary { min-height: 24px; }
+/* That one stays a list-item (inline-flex would drop its disclosure marker): its line box centres the text instead. */
+.load-error-details > summary { line-height: 24px; }
+/* Resizers: 12px of grab area without covering the neighbouring scrollbars (the repository list resizer is in layout.css,
+   which outranks shell.css). */
+.splitter::before, .gr-col-resize::before { content: ""; position: absolute; inset: 0 -4px; }
+.splitter-y::before { inset: -4px 0; }

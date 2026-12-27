@@ -43,12 +43,42 @@ describe('settled', () => {
 });
 
 describe('LoadError', () => {
-  it('shows the message and retries on click', () => {
+  it('shows the message as a sentence and retries on click', () => {
     const retry = vi.fn();
     const { host } = mount(() => <LoadError error="disk gone" fallback="Could not read" onRetry={retry} />);
-    expect(host.querySelector('[role=alert]')?.textContent).toContain('disk gone');
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('Disk gone');
     host.querySelector<HTMLButtonElement>('button')!.click();
     expect(retry).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the case of a leading path, identifier or command name', () => {
+    const { host } = mount(() => (
+      <>
+        <LoadError error="src/a.ts: denied" fallback="x" />
+        <LoadError error="index.lock exists" fallback="x" />
+        <LoadError error="ssh-add failed" fallback="x" />
+      </>
+    ));
+    const texts = [...host.querySelectorAll('.load-error-text')].map(e => e.textContent);
+    expect(texts).toEqual(['src/a.ts: denied.', 'index.lock exists.', 'ssh-add failed.']);
+  });
+
+  it('closes the line with a period only when the message lacks end punctuation', () => {
+    const { host } = mount(() => (
+      <>
+        <LoadError error="disk gone" fallback="x" />
+        <LoadError error="Access denied." fallback="x" />
+        <LoadError error="Is the server up?" fallback="x" />
+        <LoadError error="Exit code (128)" fallback="x" />
+      </>
+    ));
+    const texts = [...host.querySelectorAll('.load-error-text')].map(e => e.textContent);
+    expect(texts).toEqual(['Disk gone.', 'Access denied.', 'Is the server up?', 'Exit code (128)']);
+  });
+
+  it('puts Retry under the message when the error is titled', () => {
+    const { host } = mount(() => <LoadError title="Could not read the file" error="denied" fallback="x" onRetry={() => {}} />);
+    expect(host.querySelector('.load-error-body .load-error-btn')?.textContent).toBe('Retry');
   });
 });
 
@@ -58,7 +88,7 @@ describe('dialogs whose data fails to load', () => {
     const { host, onBoundary } = mount(() => <TagMessage repoId="r" name="v1" />);
     await flush();
     expect(onBoundary).not.toHaveBeenCalled();
-    expect(host.textContent).toContain('tag lookup failed');
+    expect(host.textContent).toContain('Tag lookup failed');
     expect(host.textContent).toContain('Retry');
   });
 
@@ -67,7 +97,7 @@ describe('dialogs whose data fails to load', () => {
     const { host, onBoundary } = mount(() => <PushDialog repoId="r" branch={null} />);
     await flush();
     expect(onBoundary).not.toHaveBeenCalled();
-    expect(host.textContent).toContain('branches unavailable');
+    expect(host.textContent).toContain('Branches unavailable');
     expect(host.textContent).toContain('Retry');
   });
 });

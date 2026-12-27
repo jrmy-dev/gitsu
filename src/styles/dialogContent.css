@@ -3,43 +3,70 @@
    ============================================================ */
 
 /* ── Composer ──────────────────────────────────────────────────────────── */
-.composer-prefix { gap: 0; }
-.composer-prefix .composer-type-select { margin-right: 4px; }
-.composer-prefix .composer-punct { padding: 0 1px; }
-.composer-prefix .composer-scope-input { padding: 0 2px; }
+.composer-prefix { gap: 2px; }
+.composer-prefix .composer-type-select { margin-right: 2px; }
+.composer-prefix .composer-punct { padding: 0; }
+/* The scope field is as wide as its text, so "(" stays next to ") ! :" instead of across the row. */
+.composer-prefix .composer-scope-input { padding: 0 2px; flex: 0 1 auto; field-sizing: content; min-width: 6ch; max-width: 18ch; }
 .composer-breaking-btn { margin-left: 4px; }
+/* Pressed is a neutral toggle like a pressed Amend (raised fill, doubled border): "breaking" is a choice, not an alarm. */
 .composer-breaking-btn.active {
-  color: var(--fix);
-  border-color: color-mix(in oklch, var(--fix) 55%, transparent);
-  background: var(--fix-soft);
+  background: var(--bg-3); color: var(--fg); border-color: var(--border-strong); box-shadow: inset 0 0 0 1px var(--border-strong);
 }
-.composer-breaking-note { margin-left: 8px; font-size: var(--fs-xs); color: var(--fix); white-space: nowrap; }
-.composer-amend-note { margin: 0 10px 6px; font-size: var(--fs-xs); color: var(--fix); }
+/* A mode note, not a warning: ink. The over-limit note takes the count's warn hue (one hue for one state), never the error red. */
+.composer-amend-note { margin: 0 10px 6px; font-size: var(--fs-xs); color: var(--fg-2); }
 .composer-limit-note { padding: 0 10px 4px; font-size: var(--fs-xs); color: var(--fg-3); }
-.composer-limit-note.is-over { color: var(--removed); }
+.composer-limit-note.is-over { color: var(--warn); }
 .composer-hint { font-size: var(--fs-xs); color: var(--fg-3); margin-top: 0; padding-bottom: 6px; }
 .composer-footer { position: sticky; bottom: 0; z-index: 3; background: var(--bg-2); padding-top: 6px; box-shadow: 0 -8px 8px -8px color-mix(in oklch, var(--fg) 25%, transparent); }
 .composer-footer .composer-commit-row { position: static; padding-top: 0; }
-.composer-ai-btn.is-generating:disabled { opacity: 1; cursor: progress; color: var(--focus-ring); }
+.composer-ai-btn.is-generating:disabled { opacity: 1; cursor: progress; color: var(--fg-2); }
+/* Ink text, only the icon carries the danger hue. Two rows: the sentence takes the whole width beside the icon and the
+   close button, "Try again" starts under it; the sentence wraps (keyboard users have no hover title) up to three lines. */
+.composer-ai-error {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "icon text close" ". retry retry";
+  align-items: start; column-gap: 6px; row-gap: 2px;
+  margin: 0 10px 6px; font-size: var(--fs-xs); color: var(--fg-2);
+}
+.composer-ai-error-icon { grid-area: icon; display: inline-flex; margin-top: 2px; color: var(--danger); }
+.composer-ai-error-text {
+  grid-area: text; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden;
+}
+.composer-ai-error .staging-action-btn { flex-shrink: 0; color: var(--fg-2); }
+.composer-ai-error .staging-action-btn:not(.composer-ai-error-close) { grid-area: retry; justify-self: start; }
+.composer-ai-error .composer-ai-error-close { grid-area: close; }
+.composer-ai-error .composer-ai-error-close { display: inline-flex; align-items: center; justify-content: center; min-width: 24px; min-height: 24px; padding: 0; }
+/* Amend is a labelled toggle: the old diagonal-arrow icon read as "open externally". */
+.composer-amend-btn { width: auto; padding: 0 10px; font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+.composer-amend-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
+.stash-ai-btn, .composer-ai-btn { display: inline-flex; align-items: center; gap: 6px; }
 .coauthor-chip { font-size: var(--fs-sm); padding: 2px 4px 2px 8px; }
 .coauthor-add { font-size: var(--fs-sm); padding: 2px 10px; }
 .coauthor-hint { font-size: var(--fs-xs); }
+.coauthor-popover > .form-input { width: 100%; box-sizing: border-box; }
 
 /* ── Interactive rebase ────────────────────────────────────────────────── */
+/* Notices are plain boxes: no side stripe, no generated "Warning:" text; the error keeps its colour on the text only. */
 .rebase-error {
-  padding: 8px 12px; border-radius: var(--radius-md); font-size: var(--fs-sm); color: var(--fg);
-  background: color-mix(in oklch, var(--removed) 16%, transparent);
-  border-left: 3px solid var(--removed);
+  padding: 8px 10px; border-radius: var(--radius-md); font-size: var(--fs-sm); color: var(--fg-2);
+  background: var(--bg-2); border: 1px solid var(--border);
 }
-.rebase-warning {
-  padding: 8px 12px; border-radius: var(--radius-md); font-size: var(--fs-sm); color: var(--fg);
-  background: color-mix(in oklch, var(--fix) 16%, transparent);
-  border-left: 3px solid var(--fix);
-}
-.rebase-warning::before { content: "Warning: "; font-weight: 600; color: var(--fix); }
-.rebase-group { padding: 10px 12px; border-radius: var(--radius-md); }
-.rebase-group.is-drop { background: color-mix(in oklch, var(--removed) 12%, transparent); border-left: 3px solid var(--removed); }
-.rebase-group.is-squash { background: color-mix(in oklch, var(--chore) 12%, transparent); border-left: 3px solid var(--chore); }
+.rebase-error { color: var(--danger); }
+/* The action select keeps its resting border, so it reads as a control at a glance; the value is in ink. */
+select.form-input.rebase-action-select { color: var(--fg); }
+select.form-input.rebase-action-select:focus-visible { border-color: var(--focus-ring); }
+/* 16px above the options: they sat right under the last group. */
+.rebase-preview > .rebase-options { margin-top: 4px; }
+.rebase-preview { display: flex; flex-direction: column; gap: 12px; overflow-y: auto; flex: 1; }
+.rebase-summary { margin: 0; font-size: var(--fs-md); color: var(--fg); font-variant-numeric: tabular-nums; }
+.rebase-group { display: flex; flex-direction: column; gap: 2px; }
+.rebase-group-title { margin-bottom: 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--fg-3); }
+.rebase-group-row { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: var(--fs-sm); color: var(--fg-2); }
+.rebase-group-sha { flex-shrink: 0; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-3); }
+.rebase-group-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Right after the subject it qualifies, not at the far end of the row. */
+.rebase-group-note { flex-shrink: 0; font-size: var(--fs-xs); color: var(--fg-3); }
 .rebase-legend {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
   margin-top: 6px; padding-top: 8px; border-top: 1px solid var(--border);
@@ -57,37 +84,54 @@
 .cp-row .icon-btn-sm { color: var(--fg-2); }
 .bisect-codes { margin: 0 0 8px; padding-left: 18px; }
 .bisect-codes code { font-family: var(--font-mono); color: var(--fg-2); }
-.bisect-banner .bisect-meta { color: var(--fg-2); }
-.bisect-banner :is(.btn-feat, .btn-bad, .bisect-small-btn) { height: 26px; padding: 0 10px; border-radius: var(--radius-md); font-size: var(--fs-sm); white-space: nowrap; }
-.bisect-banner .bisect-abort { color: var(--removed); }
+/* Flat banners like the operation banner: no decorative gradient; prose in the UI font, SHAs stay mono. */
+.bisect-banner, .bisect-banner.bisect-done { background: var(--bg-2); border-bottom: 1px solid var(--border); }
+.bisect-banner .bisect-title { color: var(--fg); }
+.bisect-banner .bisect-icon { display: inline-flex; flex-shrink: 0; color: var(--fg-3); }
+.bisect-banner .bisect-meta { color: var(--fg-2); font-family: var(--font-ui); font-size: var(--fs-sm); }
+.bisect-banner .bisect-meta code, .bisect-banner .bisect-sha-link { font-family: var(--font-mono); }
+/* Height and padding come from layout.css, one size for every banner action. */
+.bisect-banner > button { display: inline-flex; align-items: center; border-radius: var(--radius-md); font-size: var(--fs-sm); white-space: nowrap; }
+/* Abort is not final: its confirm carries the danger, so it is ink at rest. */
+.bisect-banner .bisect-abort { color: inherit; }
 .bisect-progress { background: var(--bg-3); box-shadow: inset 0 0 0 1px var(--border); min-width: 60px; }
-.bisect-progress-fill { background: var(--accent); }
+.bisect-progress-fill { background: var(--fg-3); }
+.bisect-progress.is-empty { visibility: hidden; }
+.bisect-banner .bisect-culprit .prose-sha, .repo-state-meta .prose-sha { font-family: var(--font-mono); }
+/* Interactive cherry-pick: the panel is as tall as its list; a fixed 200px floor left a void under a short one. */
+.cp-panel { min-height: 0; }
 
 /* ── Stash dialog, confirmation details ────────────────────────────────── */
 .modal-footer-spacer { flex: 1; }
-.stash-help { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0 0 12px; font-size: var(--fs-sm); color: var(--fg-2); }
-.stash-help dt { font-weight: 600; color: var(--fg); }
-.stash-help dd { margin: 0; }
-.is-destructive { color: var(--removed); border-color: color-mix(in oklch, var(--removed) 45%, transparent); }
-.is-destructive:hover:not(:disabled) { background: color-mix(in oklch, var(--removed) 14%, transparent); }
+.stash-message-row { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; min-width: 0; }
+.stash-message { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-sm); color: var(--fg-2); }
+.stash-message-row .icon-btn-sm { flex-shrink: 0; color: var(--fg-2); }
+.is-destructive { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 45%, transparent); }
+/* Ink on the tint: danger text on a 14% danger wash fell under 4.5:1 in Nord; the border keeps the hue. */
+.is-destructive:hover:not(:disabled) { background: color-mix(in oklch, var(--danger) 14%, transparent); color: var(--fg); }
 .upstream-current { margin: 0 0 2px; color: var(--fg-2); }
 .upstream-help { margin: 0 0 10px; }
-.confirm-detail { word-break: normal; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--fg); }
-.confirm-detail-label { margin: 0 0 4px; font-size: var(--fs-sm); font-weight: 600; color: var(--fg); }
+/* Values to read, not the headline: the same grey as the body text beside them. */
+.confirm-detail { word-break: normal; overflow-wrap: anywhere; font-size: var(--fs-sm); color: var(--fg-2); }
+.confirm-detail-label { margin: 0 0 4px; font-size: var(--fs-xs); font-weight: 600; color: var(--fg-3); }
 .confirm-detail-label + .confirm-detail { margin-top: 0; }
-.confirm-warning { margin: 0 0 10px; font-size: 12.5px; line-height: 1.5; font-weight: 600; color: var(--fix); }
+/* Not a third danger signal: plain text, only the small icon carries the warning hue. */
+.confirm-warning { display: flex; align-items: flex-start; gap: 6px; margin: 0 0 10px; font-size: var(--fs-md); line-height: 1.5; font-weight: 500; color: var(--fg); }
+.confirm-warning-icon { display: inline-flex; flex-shrink: 0; margin-top: 4px; color: var(--warn); }
 .confirm-note { margin: 0 0 4px; font-size: var(--fs-sm); line-height: 1.5; color: var(--fg-3); }
-.form-checkbox-note { color: var(--fg-3); margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* One step smaller than its label, so the reason of a disabled row never reads louder than the option. */
+.form-checkbox-note { font-size: var(--fs-sm); color: var(--fg-3); margin-left: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+/* A checkbox's helper starts under its label text, not under the box. */
+.form-checkbox-help { padding-left: calc(var(--control-size) + 8px); }
 
 /* ── Credential / trust prompts ────────────────────────────────────────── */
-.cred-dialog .cred-mono { overflow-wrap: anywhere; word-break: normal; min-width: 0; flex: 1; font-size: var(--fs-sm); color: var(--fg); }
-.cred-dialog.cred-warn { border-top: 3px solid var(--fix); }
-.cred-dialog.cred-warn .confirm-title { color: var(--fix); }
-.cred-dialog.cred-warn .cred-ok { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 1px var(--border-strong); }
-.cred-dialog.cred-warn .cred-ok:hover:not(:disabled) { background: var(--bg-3); }
-.cred-dialog.cred-danger { border-top: 3px solid var(--removed); }
-.cred-dialog.cred-danger .confirm-title { color: var(--removed); }
+.cred-dialog .cred-mono { overflow-wrap: anywhere; word-break: normal; min-width: 0; flex: 1; font-size: var(--fs-sm); color: var(--fg-2); }
+/* Danger and warn confirms: the icon and the button carry the signal; no top stripe, neutral title (decision D5). */
+.cred-dialog.cred-warn, .cred-dialog.cred-danger { border-top: 0; }
+.cred-dialog.cred-warn .confirm-title, .cred-dialog.cred-danger .confirm-title { color: var(--fg); }
 .cred-dialog .cred-toggle { min-width: 56px; height: var(--btn-h); }
+/* Copy is a quiet icon next to the value it copies, aligned to the first line of the mono box. */
+.cred-dialog .cred-copy { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; color: var(--fg-2); }
 
 /* ── Apply patch ───────────────────────────────────────────────────────── */
 .patch-modes { border: 0; padding: 0; margin: 12px 0 0; display: flex; flex-direction: column; gap: 8px; }
@@ -99,12 +143,56 @@
 .modal-subtitle { overflow-wrap: anywhere; }
 
 /* ── Operation banners (merge / rebase / cherry-pick / revert) ─────────── */
-.repo-state-banner {
-  background: color-mix(in oklch, var(--fix) 13%, var(--bg));
-  border-bottom: 1px solid color-mix(in oklch, var(--fix) 35%, transparent);
-  color: var(--fix);
+/* Neutral while the operation only waits for the user; the warning tint and triangle only when files conflict. */
+.repo-state-banner { background: var(--bg-2); border-bottom: 1px solid var(--border); color: var(--fg); }
+.repo-state-banner.is-conflicted {
+  background: color-mix(in oklch, var(--warn, var(--fix)) 13%, var(--bg));
+  border-bottom-color: color-mix(in oklch, var(--warn, var(--fix)) 35%, transparent);
 }
-.repo-state-banner .repo-state-meta { color: var(--fg); }
-.repo-state-banner :is(.btn-feat, .repo-state-abort) { height: 26px; padding: 0 10px; font-size: var(--fs-sm); border-radius: var(--radius-md); }
-.conflict-status-bad { color: var(--removed); font-weight: 600; }
-.conflict-status-ok { color: var(--feat); font-weight: 600; }
+.repo-state-banner .repo-state-title { color: var(--fg); }
+.repo-state-banner .repo-state-meta { color: var(--fg-2); font-family: var(--font-ui); font-size: var(--fs-sm); }
+.repo-state-banner > button { display: inline-flex; align-items: center; font-size: var(--fs-sm); border-radius: var(--radius-md); }
+/* Work left and work done are states, not error or success: ink, the small warning icon carries the hue. */
+.conflict-status-bad { display: inline-flex; align-items: center; gap: 4px; color: var(--fg-2); font-weight: 500; }
+.conflict-status-ok { color: var(--fg-2); font-weight: 500; }
+
+/* ── Merge dialog ──────────────────────────────────────────────────────── */
+/* A sentence, not a box: the grey fill read as a disabled input. How the merge lands is the quieter suffix. */
+.merge-preview { background: none; padding: 0; font-size: var(--fs-sm); color: var(--fg-2); }
+.merge-preview-kind { color: var(--fg-3); }
+/* Likely conflicts are a state, not a commit type: ink text led by the warning glyph (App.css drew it in --fix, 12px). */
+.merge-predict { display: flex; align-items: flex-start; gap: 6px; font-size: var(--fs-sm); }
+.merge-predict.bad { color: var(--fg-2); }
+.merge-predict-icon { display: inline-flex; flex-shrink: 0; margin-top: 2px; color: var(--warn); }
+
+/* ── Load errors (LoadError): one quiet inline pattern, only the icon carries the danger colour ── */
+.load-error { display: flex; align-items: center; gap: 8px; padding: 8px 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--fg); }
+.load-error-icon { display: inline-flex; flex-shrink: 0; margin-top: 0; color: var(--danger); }
+/* The repository picker's errors take the same block look (App.css still draws the older tinted box). */
+.repo-picker-error { justify-content: flex-start; background: none; border: 0; padding: 4px 0; color: var(--fg); gap: 8px; }
+.repo-picker-error > .repo-picker-error-text { flex: 1; min-width: 0; }
+/* Each tab's panel keeps the picker's column rhythm. */
+.repo-picker-panel { display: flex; flex-direction: column; gap: 10px; }
+.load-error-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.load-error-btn { flex-shrink: 0; height: 24px; padding: 0 10px; font-size: var(--fs-sm); }
+/* Titled block (a pane's whole content failed): centred, no icon, the raw message folded under "Technical details".
+   Two classes, and this sheet loads after fileviews.css and workfiles.css, whose left-aligned rules it replaces. */
+.load-error.load-error-block { flex-direction: column; align-items: center; text-align: center; max-width: 480px; margin-inline: auto; }
+.load-error-block .load-error-body { align-items: center; gap: 4px; }
+.load-error-block .load-error-hint { color: var(--fg-3); }
+.load-error-block .load-error-btn { align-self: center; margin-top: 8px; }
+.load-error-details { align-self: stretch; margin-top: 4px; font-size: var(--fs-xs); color: var(--fg-3); }
+/* A disclosure like the toast's "Show output": its own chevron, which turns when open, instead of the browser triangle. */
+.load-error-details > summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 4px; }
+.load-error-details > summary::-webkit-details-marker { display: none; }
+.load-error-chev { display: inline-flex; transition: transform var(--dur-fast); }
+/* Optional explanation under a form field: a quiet disclosure, the field's one-line hint stays visible above it. */
+/* An inline link to a settings page inside dialog prose (the tokens.css link style is scoped to the settings panes). */
+.lc-dim .link-btn { background: none; border: none; padding: 0; color: var(--fg-2); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--fg-4); }
+.lc-dim .link-btn:hover { color: var(--fg); }
+.form-more { margin-top: 2px; font-size: var(--fs-xs); color: var(--fg-3); }
+.form-more > summary { cursor: pointer; width: fit-content; }
+.form-more > summary:hover { color: var(--fg); }
+.form-more > .settings-hint { margin-top: 4px; }
+.load-error-details[open] .load-error-chev { transform: rotate(90deg); }
+.load-error-details > .load-error-text { margin: 6px 0 0; text-align: left; white-space: pre-wrap; font: var(--fs-xs)/1.5 var(--font-mono); color: var(--fg-2); }

@@ -2,6 +2,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { openModal, setPrPanelOpen } from '../stores/appStore';
 import { activeRepoId } from '../stores/repoStore';
+import { activeRemotes } from '../stores/remotesStore';
+import { linkUnavailableReason } from '../utils/remotes';
 import { findHostedRemote } from '../stores/hostingStore';
 import { showToast } from '../components/Toast';
 import { accountArgs, type RemoteRepoRef } from '../utils/shellUtils';
@@ -20,7 +22,10 @@ export interface IssuesViewProps {
 export async function connectedRemote(repoId: string): Promise<RemoteRepoRef | null> {
   const remote = await findHostedRemote(repoId);
   if (!remote) {
-    showToast('No GitHub, GitLab or Bitbucket remote', 'info', 'Add a remote on a hosting service (or connect a self-hosted server in Settings › Accounts).');
+    // The same wording as the disabled palette rows and menu notes ("origin is not on GitHub, GitLab or Bitbucket").
+    const remotes = repoId === activeRepoId() ? activeRemotes() : null;
+    if (remotes?.length === 0) showToast('This repository has no remote', 'info', 'Add a remote on a hosting service.');
+    else showToast((remotes && linkUnavailableReason(remotes, null)) || 'No GitHub, GitLab or Bitbucket remote', 'info', 'Connect a self-hosted server in Settings › Accounts.');
     return null;
   }
   const authed = await invoke<boolean>('cmd_is_provider_authenticated', accountArgs(remote)).catch(() => false);
