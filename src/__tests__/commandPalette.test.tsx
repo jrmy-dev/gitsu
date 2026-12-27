@@ -5,14 +5,18 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve(nul
 
 import { fuzzyMatch, highlightSegments, rankFuzzy } from '../utils/fuzzy';
 import {
-  actionForKey, actionState, allConflicts, bindingProblem, bindingsOf, conflictsFor, getAction, registerActions,
-  withBinding, withoutOverride, type AppAction,
+  actionForKey, actionState, allConflicts, bindingProblem, bindingsOf, conflictsFor, getAction, isHidden, registerActions,
+  registerPicker, withBinding, withoutOverride, type AppAction, type PaletteProps,
 } from '../actions/registry';
 import { APP_ACTIONS } from '../actions/appActions';
-import { findShortcut } from '../shortcuts';
+import { REPO_TOOL_ACTIONS } from '../actions/repoToolActions';
+import { findShortcut, shortcutRows } from '../shortcuts';
+import { setActiveRepoId, setOpenRepos, type ManagedRepo } from '../stores/repoStore';
 import { formatShortcut, matchShortcut, normalizeSpec, specFromEvent } from '../keys';
-import { orderActions, rankActions, CommandPalette } from '../components/CommandPalette';
+import { groupByReason, orderActions, rankActions, CommandPalette } from '../components/CommandPalette';
 import { activeModal, closeModal, openModal } from '../stores/appStore';
+import { HOSTING_ACTIONS } from '../actions/hostingActions';
+import { invoke } from '@tauri-apps/api/core';
 
 const key = (k: string, mods: Partial<KeyboardEvent> = {}) => ({
   key: k, code: '', ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods,
@@ -176,6 +180,30 @@ describe('global shortcut rules', () => {
   });
 });
 
+describe('palette availability', () => {
+  const repo = (o: Partial<ManagedRepo>): ManagedRepo => ({
+    id: 's1', path: 'C:/src/s', name: 's', branch: 'main', is_dirty: false, staged_count: 0, unstaged_count: 0,
+    ahead: 0, behind: 0, last_fetch: null, opened_at: 0, last_accessed_at: 0, ...o,
+  });
+  afterEach(() => { setActiveRepoId(null); setOpenRepos([]); });
+
+  it('refuses to stash with conflicted files, as the toolbar does', () => {
+    setOpenRepos([repo({ conflicted_count: 2, unstaged_count: 1 })]);
+    setActiveRepoId('s1');
+    expect(actionState(getAction('stash')!)).toEqual({ enabled: false, reason: 'Resolve the conflicted files first' });
+    setOpenRepos([repo({})]);
+    expect(actionState(getAction('stash')!).reason).toBe('Nothing to stash');
+    setOpenRepos([repo({ unstaged_count: 1 })]);
+    expect(actionState(getAction('stash')!).enabled).toBe(true);
+  });
+
+  it('lists built-in keys with their context in the shortcut list', () => {
+    const rows = shortcutRows();
+    expect(rows.find(r => r.id === 'commit')).toMatchObject({ action: 'Commit (in the commit message)', kbd: formatShortcut('Mod+Enter') });
+    expect(rows.find(r => r.id === 'findInView')).toMatchObject({ action: 'Find in file or diff (when a file or diff is open)', kbd: formatShortcut('Mod+F') });
+  });
+});
+
 describe('palette ordering', () => {
   const acts = APP_ACTIONS.filter(a => !a.hidden);
 
@@ -184,10 +212,30 @@ describe('palette ordering', () => {
     expect(ordered.slice(0, 2).map(a => a.id)).toEqual(['push', 'fetch']);
   });
 
+  it('matches categories and keywords on word prefixes only, not as scattered letters', () => {
+    // "gitflow" used to find "Git LFS: …" rows through letters spread over the category and keywords.
+    const hits = rankActions([...acts, ...REPO_TOOL_ACTIONS], 'gitflow', []);
+    expect(hits.length).toBeGreaterThan(0);
+    expect(hits.some(r => /LFS/.test(r.item.title))).toBe(false);
+    const secondary = (a: AppAction) => `${a.category} ${(a.keywords ?? []).join(' ')}`;
+    expect(rankFuzzy([...acts, ...REPO_TOOL_ACTIONS], 'gitflow', a => a.title, secondary).some(r => /LFS/.test(r.item.title))).toBe(true);
+    const words = (a: AppAction) => `${a.category} ${(a.keywords ?? []).join(' ')}`.toLowerCase().split(/[\s/\\\-_.:()[\]@]+/);
+    for (const r of hits) expect(r.indices.length > 0 || words(r.item).some(w => w.startsWith('gitflow')), r.item.title).toBe(true);
+    // Pickers keep the subsequence match on their secondary text (paths).
+    expect(rankFuzzy([{ t: 'index.ts', p: 'src/search/index.ts' }], 'srch', i => i.t, i => i.p)).toHaveLength(1);
+  });
+
   it('boosts recent actions among fuzzy matches', () => {
     const plain = rankActions(acts, 'pu', []).map(r => r.item.id);
     const boosted = rankActions(acts, 'pu', ['forcePush']).map(r => r.item.id);
     expect(boosted.indexOf('forcePush')).toBeLessThan(plain.indexOf('forcePush'));
+  });
+
+  it('puts disabled rows last, grouped by reason in first-appearance order', () => {
+    const rows = [{ id: 'a', r: 'x' }, { id: 'b', r: null }, { id: 'c', r: 'y' }, { id: 'd', r: 'x' }, { id: 'e', r: null }];
+    expect(groupByReason(rows, row => row.r).map(row => row.id)).toEqual(['b', 'e', 'a', 'd', 'c']);
+    const usable = [{ id: 'a', r: null }];
+    expect(groupByReason(usable, row => row.r)).toBe(usable);
   });
 });
 
@@ -206,8 +254,8 @@ describe('CommandPalette', () => {
     closeModal();
   });
 
-  function mount() {
-    openModal('palette', {});
+  function mount(props: PaletteProps = {}) {
+    openModal('palette', props);
     dispose = render(() => <CommandPalette />, host);
     return host.querySelector<HTMLInputElement>('.palette-input')!;
   }
@@ -217,30 +265,54 @@ describe('CommandPalette', () => {
     input.value = 'fetch';
     input.dispatchEvent(new InputEvent('input', { bubbles: true }));
     const options = [...host.querySelectorAll('.palette-option')];
-    const first = options[0];
     const fetchRow = options.find(o => o.textContent?.includes('Fetch') && o.getAttribute('aria-disabled') === 'true')!;
-    expect(fetchRow.querySelector('mark')).not.toBeNull();
+    expect(fetchRow.querySelector('.palette-hit')).not.toBeNull();
     expect(fetchRow.textContent).toContain('Open a repository first');
-    // Unavailable rows sort after the usable ones, and the default selection is the first row.
-    const flags = options.map(o => o.getAttribute('aria-disabled') === 'true');
+    // Rows found by category only follow the title hits, under their own header and without a category tag.
+    const header = [...host.querySelectorAll('.palette-section')].find(h => h.textContent === 'Matches “fetch” by category');
+    const split = header ? options.indexOf(header.nextElementSibling as Element) : options.length;
+    for (const o of options.slice(split)) expect(o.querySelector('.palette-category')).toBeNull();
+    // Inside the title hits, unavailable rows sort after the usable ones; the default selection is the first usable row.
+    const flags = options.slice(0, split).map(o => o.getAttribute('aria-disabled') === 'true');
     expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
-    expect(input.getAttribute('aria-activedescendant')).toBe(first.id);
+    const firstUsable = options.find(o => o.getAttribute('aria-disabled') !== 'true') ?? options[0];
+    expect(input.getAttribute('aria-activedescendant')).toBe(firstUsable.id);
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-    const second = host.querySelectorAll('.palette-option')[1];
+    const second = host.querySelectorAll('.palette-option')[options.indexOf(firstUsable) + 1];
     if (second) expect(input.getAttribute('aria-activedescendant')).toBe(second.id);
 
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(activeModal()).toBeNull();
   });
 
-  it('opens on a usable row when no query is typed', () => {
+  it('keeps category matches to a few rows, and says a category only when the title hits differ', () => {
+    const input = mount();
+    for (const q of ['branch', 'fetch', 'stash', 'theme']) {
+      input.value = q;
+      input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      const options = [...host.querySelectorAll('.palette-option')];
+      const header = [...host.querySelectorAll('.palette-section')].find(h => h.textContent === `Matches “${q}” by category`);
+      const split = header ? options.indexOf(header.nextElementSibling as Element) : options.length;
+      if (header) {
+        expect(split, q).toBeLessThan(5);
+        expect(options.length - split, q).toBeLessThanOrEqual(3);
+      }
+      const cats = new Set(options.slice(0, split).map(o => o.querySelector('.palette-category')?.textContent).filter(Boolean));
+      expect(cats.size === 0 || cats.size > 1, q).toBe(true);
+    }
+  });
+
+  it('opens on a usable row when no query is typed, grouped under one header per category', () => {
     const input = mount();
     const options = [...host.querySelectorAll('.palette-option')];
-    const flags = options.map(o => o.getAttribute('aria-disabled') === 'true');
-    expect(flags).toEqual([...flags].sort((a, b) => Number(a) - Number(b)));
-    if (flags.includes(false)) expect(options[0].getAttribute('aria-disabled')).not.toBe('true');
-    expect(input.getAttribute('aria-activedescendant')).toBe(options[0].id);
+    const usable = options.find(o => o.getAttribute('aria-disabled') !== 'true');
+    if (usable) expect(input.getAttribute('aria-activedescendant')).toBe(usable.id);
+    const headers = [...host.querySelectorAll('.palette-section')].map(s => s.textContent);
+    expect(headers).toContain('Application');
+    expect(new Set(headers).size).toBe(headers.length);
+    // The header says the category: no row repeats it.
+    expect(host.querySelector('.palette-category')).toBeNull();
   });
 
   it('enters a picker and goes back with Backspace', async () => {
@@ -258,6 +330,80 @@ describe('CommandPalette', () => {
     input.dispatchEvent(new InputEvent('input', { bubbles: true }));
     input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
     expect(host.querySelector('.palette-crumb')).toBeNull();
+  });
+
+  it('says the reason on every disabled picker row, and tells "no match" from "nothing to list"', async () => {
+    registerPicker({
+      id: 'test-reasons', title: 'Test', placeholder: 'Item…', noun: 'thing', emptyText: 'No thing',
+      load: () => [{ id: 'a', label: 'Alpha' }, { id: 'b', label: 'Beta', disabledReason: 'No upstream' }, { id: 'c', label: 'Gamma', disabledReason: 'No upstream' }],
+      pick: () => {},
+    });
+    const input = mount({ picker: 'test-reasons' });
+    await new Promise(r => setTimeout(r, 0));
+    const reasons = [...host.querySelectorAll('.palette-option')].map(o => o.querySelector('.palette-reason')?.textContent ?? null);
+    expect(reasons).toEqual([null, 'No upstream', 'No upstream']);
+    input.value = 'zzz';
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    expect(host.querySelector('.palette-empty')?.textContent).toBe('No thing matches “zzz”');
+  });
+
+  it('says a shared reason once per run of commands, and always on the active row', () => {
+    const input = mount();
+    input.value = 'pu';
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    const options = [...host.querySelectorAll<HTMLElement>('.palette-option')];
+    // A row under a disabled row with the same reason (no repository is open, so most rows share one).
+    const quiet = options.findIndex((o, i) => i > 0 && o.getAttribute('aria-disabled') === 'true'
+      && options[i - 1].getAttribute('aria-disabled') === 'true' && !o.querySelector('.palette-reason'));
+    expect(quiet).toBeGreaterThan(0);
+    options[quiet].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    expect(options[quiet].querySelector('.palette-reason')?.textContent).toBeTruthy();
+  });
+
+  it('says one line instead of listing a picker whose rows are all disabled', async () => {
+    registerPicker({
+      id: 'test-all-blocked', title: 'Test', placeholder: 'Item…', allBlockedText: 'Nothing can be picked',
+      load: () => [{ id: 'a', label: 'Alpha', disabledReason: 'No upstream' }, { id: 'b', label: 'Beta', disabledReason: 'Ahead of upstream' }],
+      pick: () => {},
+    });
+    mount({ picker: 'test-all-blocked' });
+    await new Promise(r => setTimeout(r, 0));
+    expect(host.querySelectorAll('.palette-option')).toHaveLength(0);
+    expect(host.querySelector('.palette-empty')?.textContent).toBe('Nothing can be picked');
+  });
+
+  it('says the shared reason when every picker row is blocked by it', async () => {
+    registerPicker({
+      id: 'test-all-shared', title: 'Test', placeholder: 'Item…',
+      load: () => [{ id: 'a', label: 'Alpha', disabledReason: 'No upstream' }, { id: 'b', label: 'Beta', disabledReason: 'No upstream' }],
+      pick: () => {},
+    });
+    mount({ picker: 'test-all-shared' });
+    await new Promise(r => setTimeout(r, 0));
+    expect(host.querySelector('.palette-empty')?.textContent).toBe('No upstream');
+  });
+
+  it('shows no shortcut on a disabled row', () => {
+    const input = mount();
+    input.value = 'fetch';
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    for (const o of host.querySelectorAll('.palette-option[aria-disabled="true"]')) expect(o.querySelector('.palette-kbd')).toBeNull();
+  });
+
+  it('lists the themes with a chip, System first, then Light and Dark sections', async () => {
+    mount({ picker: 'theme' });
+    await new Promise(r => setTimeout(r, 0));
+    const labels = [...host.querySelectorAll('.palette-option .palette-label')].map(l => l.textContent);
+    expect(labels[0]).toContain('System');
+    expect([...host.querySelectorAll('.palette-section')].map(s => s.textContent)).toEqual(['Light', 'Dark']);
+    expect(host.querySelectorAll('.palette-option .palette-swatch')).toHaveLength(labels.length);
+  });
+
+  it('names the query when no command matches', () => {
+    const input = mount();
+    input.value = 'zzqqxxjj';
+    input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    expect(host.querySelector('.palette-empty')?.textContent).toBe('No command matches “zzqqxxjj”');
   });
 });
 
@@ -280,5 +426,25 @@ describe('ShortcutSettings', () => {
     expect(host.textContent).toContain('custom');
     dispose();
     host.remove();
+  });
+});
+
+describe('hosting commands without an API remote', () => {
+  const repo: ManagedRepo = {
+    id: 'h1', path: 'C:/src/h', name: 'h', branch: 'main', is_dirty: false, staged_count: 0, unstaged_count: 0,
+    ahead: 0, behind: 0, last_fetch: null, opened_at: 0, last_accessed_at: 0,
+  };
+  afterEach(() => { setActiveRepoId(null); setOpenRepos([]); vi.mocked(invoke).mockImplementation(() => Promise.resolve(null)); });
+
+  it('keeps Issues… listed while the remotes are unknown, and hides it when no remote is on a hosting service', async () => {
+    const issues = HOSTING_ACTIONS.find(a => a.id === 'hosting.issues')!;
+    const pipelines = HOSTING_ACTIONS.find(a => a.id === 'hosting.pipelines')!;
+    expect(isHidden(issues)).toBe(false);
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => (cmd === 'cmd_get_remotes'
+      ? [{ name: 'origin', url: 'ssh://git@build.local/app.git', push_url: null, hosted: false }] : null));
+    setOpenRepos([repo]);
+    setActiveRepoId('h1');
+    await vi.waitFor(() => expect(isHidden(issues)).toBe(true));
+    expect(isHidden(pipelines)).toBe(true);
   });
 });

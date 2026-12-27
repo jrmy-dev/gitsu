@@ -344,14 +344,40 @@ export function sideRoles(operation: string): SideRoles {
     : { current: 'Current', incoming: 'Incoming' };
 }
 
-/** The part of a side label that adds to its role name: "Current branch 'main'" becomes "'main'". */
+/**
+ * The part of a side label that adds to its role name, for display: "Current branch 'main'" becomes "“main”".
+ * Display only: marker lines keep the backend's raw label, so the saved file stays ASCII.
+ */
 export function sideDetail(label: string): string {
-  return label.replace(/^(?:Current branch|Current|Incoming|Upstream|Your commit)(?=\s|$)\s*/i, '').trim();
+  const rest = sideRest(label).replace(SIDE_NOTE, '');
+  // The backend quotes only the value right after the role: anchored, so quotes inside a commit subject are left alone,
+  // and greedy up to the quote that ends the value, so an apostrophe inside it does not split it.
+  // Curly quotes set off a name; a "sha subject" value already reads as one unit and drops them.
+  return rest.replace(/^'(.*)'$/, (_, value: string) => (/\s/.test(value) ? value : `“${value}”`));
+}
+
+/**
+ * The backend's note after a quoted value ("(with the commits already rebased)"), without its parentheses, or ''.
+ * It goes to the pane title's tooltip: in the header it pushed the commit subject out of view. Only a parenthetical
+ * right after the closing quote is a note: a subject's own "(#24)" stays in the value.
+ */
+export function sideNote(label: string): string {
+  return SIDE_NOTE.exec(sideRest(label))?.[1] ?? '';
+}
+
+const SIDE_NOTE = /(?<=')\s+\(([^()]+)\)$/;
+const sideRest = (label: string) => label.replace(/^(?:Current branch|Current|Incoming|Upstream|Your commit)(?=\s|$)\s*/i, '').trim();
+
+/** A side detail split into its leading commit id (set as code) and the rest, or no id. */
+export function splitSideSha(detail: string): { sha: string | null; rest: string } {
+  // A digit is required, as in the dialogs' SHA rule, so a word like "defaced" stays text.
+  const m = /^((?=[0-9a-f]*\d)[0-9a-f]{7,40})(?=\s|$)(.*)$/.exec(detail);
+  return m ? { sha: m[1], rest: m[2] } : { sha: null, rest: detail };
 }
 
 /** One-line key to the markers of a conflicted file, in the names the rest of the resolver uses. */
 export function editLegend(roles: SideRoles): string {
-  return `Lines between <<<<<<< and ======= are ${roles.current}; lines between ======= and >>>>>>> are ${roles.incoming}. Keep what you want and delete the three marker lines.`;
+  return `<<<<<<< to ======= is ${roles.current}, ======= to >>>>>>> is ${roles.incoming}. Delete the marker lines.`;
 }
 
 export type MarkerLineKind = 'marker' | 'current' | 'incoming' | 'base' | null;

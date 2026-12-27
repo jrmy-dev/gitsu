@@ -4,11 +4,20 @@ import { ModalFrame } from './ModalFrame';
 import { closeModal } from '../../stores/appStore';
 import { parseUnifiedDiff, splitPath, type FileDiff } from '../../utils/diffParser';
 import { errorMessage } from '../../utils/errorHandler';
+import { statusClass, statusCode, statusTitle, type WorkdirStatus } from '../../utils/fileStatus';
 import { DiffBody } from '../Diff';
+import { createDiffHighlighter } from '../fileview/shared';
+import type { CommitInfo } from '../../types';
 
 export interface CompareRefsProps { base: string; target: string }
 
 const NO_LINES = new Set<string>();
+
+/** The diff's status in the working-tree vocabulary, so the rows share the list badge. */
+function fileStatus(f: FileDiff): WorkdirStatus {
+  if (f.status === 'renamed') return { Renamed: f.oldPath ?? '' } as WorkdirStatus;
+  return f.status === 'added' ? 'Added' : f.status === 'deleted' ? 'Deleted' : 'Modified';
+}
 
 /** Short label of a compared side: abbreviated SHA, "working copy" for WIP, else the ref name. */
 export function compareLabel(ref: string): string {
@@ -16,10 +25,23 @@ export function compareLabel(ref: string): string {
   return /^[0-9a-f]{40}$/i.test(ref) ? ref.slice(0, 7) : ref;
 }
 
+const COMMIT_LIMIT = 500;
+
+/** "3 commits by Maya and Leo", "12 commits by Maya, Leo and 3 others"; capped lists read "500+ commits". */
+export function commitSpan(list: Pick<CommitInfo, 'author'>[]): string {
+  if (!list.length) return 'No commits between them';
+  const n = list.length > COMMIT_LIMIT ? `${COMMIT_LIMIT}+ commits` : `${list.length} commit${list.length === 1 ? '' : 's'}`;
+  const authors = [...new Set(list.map(c => c.author))];
+  const named = authors.length <= 3 ? authors : [...authors.slice(0, 2), `${authors.length - 2} others`];
+  const by = named.length === 1 ? named[0] : `${named.slice(0, -1).join(', ')} and ${named[named.length - 1]}`;
+  return `${n} by ${by}`;
+}
+
 /** Read-only diff between two refs (branch drag & drop "Compare"): what `target` adds over `base`. */
 export function CompareRefs(props: { repoId: string; refs: CompareRefsProps }) {
   const [active, setActive] = createSignal<string | null>(null);
   const [forceLarge, setForceLarge] = createSignal(false);
+  const [split, setSplit] = createSignal(false);
 
   const [diff] = createResource(
     () => ({ repoId: props.repoId, ...props.refs }),
@@ -38,10 +60,31 @@ export function CompareRefs(props: { repoId: string; refs: CompareRefsProps }) {
   const files = () => diff()?.files ?? [];
   const current = () => files().find(f => f.path === active()) ?? null;
 
+  // The title already names both sides: the subtitle says what lies between them.
+  const [commits] = createResource(
+    () => ({ repoId: props.repoId, ...props.refs }),
+    ({ repoId, base, target }) => invoke<CommitInfo[]>('cmd_commits_between', { repoId, base, head: target, limit: COMMIT_LIMIT + 1 }).catch(() => null),
+  );
+  const subtitle = () => {
+    const list = commits();
+    if (!list) return `Changes in ${compareLabel(props.refs.target)} relative to ${compareLabel(props.refs.base)}`;
+    return commitSpan(list);
+  };
+
+  const highlight = createDiffHighlighter(() => {
+    const f = current();
+    if (!f) return null;
+    return {
+      repoId: props.repoId, file: f,
+      old: f.status !== 'added' ? { rev: props.refs.base, path: f.oldPath ?? f.path } : null,
+      new: f.status !== 'deleted' ? { rev: props.refs.target, path: f.path } : null,
+    };
+  });
+
   return (
     <ModalFrame
       title={`Compare ${compareLabel(props.refs.base)} … ${compareLabel(props.refs.target)}`}
-      subtitle={`Changes in ${compareLabel(props.refs.target)} relative to ${compareLabel(props.refs.base)}`}
+      subtitle={subtitle()}
       width="1100px"
       footer={<button class="btn-secondary" onClick={closeModal}>Close</button>}
     >
@@ -55,9 +98,10 @@ export function CompareRefs(props: { repoId: string; refs: CompareRefsProps }) {
                     <button
                       class="dv-file"
                       classList={{ active: active() === f.path }}
-                      title={f.oldPath && f.oldPath !== f.path ? `${f.oldPath} → ${f.path}` : f.path}
+                      title={`${f.oldPath && f.oldPath !== f.path ? `${f.oldPath} → ${f.path}` : f.path} · ${statusTitle(fileStatus(f))}`}
                       onClick={() => { setActive(f.path); setForceLarge(false); }}
                     >
+                      <span class={`file-status-badge wt-stat-${statusClass(fileStatus(f))}`}>{statusCode(fileStatus(f))}</span>
                       <span class="dv-file-name">
                         <span class="wt-name">{splitPath(f.path).name}</span>
                         <Show when={splitPath(f.path).dir}><span class="wt-dir"> {splitPath(f.path).dir}</span></Show>
@@ -70,21 +114,40 @@ export function CompareRefs(props: { repoId: string; refs: CompareRefsProps }) {
                   )}
                 </For>
               </div>
-              <div class="compare-body dv-body">
-                <DiffBody
-                  file={current()}
-                  loading={false}
-                  error={null}
-                  forceLarge={forceLarge()}
-                  onForceLarge={() => setForceLarge(true)}
-                  split={false}
-                  canStageHunks={false}
-                  busy={false}
-                  onStageHunk={() => {}}
-                  selected={NO_LINES}
-                  onLineClick={() => {}}
-                  blame={null}
-                />
+              {/* The same file header as the commit diff: which file is shown, and its layout. */}
+              <div class="compare-pane">
+                <Show when={active()}>
+                  {(path) => (
+                    <div class="dv-toolbar">
+                      <span class="dv-file-path" title={path()}>
+                        <span class="wt-dir">{splitPath(path()).dir}</span>{splitPath(path()).name}
+                      </span>
+                      <div class="diff-toolbar-right">
+                        <div class="diff-seg" role="group" aria-label="Diff layout">
+                          <button class="diff-seg-btn" classList={{ active: !split() }} aria-pressed={!split()} onClick={() => setSplit(false)}>Inline</button>
+                          <button class="diff-seg-btn" classList={{ active: split() }} aria-pressed={split()} onClick={() => setSplit(true)}>Split</button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </Show>
+                <div class="compare-body dv-body">
+                  <DiffBody
+                    file={current()}
+                    loading={false}
+                    error={null}
+                    forceLarge={forceLarge()}
+                    onForceLarge={() => setForceLarge(true)}
+                    split={split()}
+                    canStageHunks={false}
+                    busy={false}
+                    onStageHunk={() => {}}
+                    selected={NO_LINES}
+                    onLineClick={() => {}}
+                    blame={null}
+                    highlight={highlight}
+                  />
+                </div>
               </div>
             </div>
           </Show>

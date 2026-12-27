@@ -149,9 +149,9 @@ export function prActionPhrase(state: PR['state']): string {
 type MergeFacts = { mergeable: boolean | null; has_conflicts?: boolean; merge_blocker?: string | null };
 
 /** Why Merge is unavailable (null when it can be attempted): drafts and real conflicts only. */
-export function mergeBlockReason(pr: { state: PR['state'] }, detail: MergeFacts): string | null {
-  if (pr.state === 'Draft') return 'Mark it ready for review before merging.';
-  if (detail.has_conflicts) return 'It has merge conflicts: resolve them first.';
+export function mergeBlockReason(pr: { state: PR['state'] }, detail: MergeFacts, noun = 'pull request'): string | null {
+  if (pr.state === 'Draft') return `Mark this ${noun} ready for review before merging.`;
+  if (detail.has_conflicts) return `This ${noun} has merge conflicts: resolve them first.`;
   return null;
 }
 
@@ -174,9 +174,10 @@ export function isBranchPushed(branches: Pick<BranchInfo, 'name' | 'is_local'>[]
   return !!name && branches.some(b => !b.is_local && withoutRemote(b.name) === name);
 }
 
-/** Warning shown next to the Merge button; merging stays possible. */
+/** Warning shown next to the Merge button; merging stays possible. Not shown beside a blocker notice, which already says it. */
 export function mergeChecksWarning(state: StatusState | null | undefined): string | null {
-  if (state === 'Failure') return 'Checks failed on this pull request. You can still merge, but the result is untested.';
+  // Only the consequence: the header status and the Checks list already say the checks failed.
+  if (state === 'Failure') return 'You can still merge: the changes that failed the checks land in the base branch.';
   if (state === 'Pending') return 'Checks are still running.';
   return null;
 }
@@ -418,7 +419,9 @@ export function canDeleteBranch(d: Pick<PrDetail, 'is_fork' | 'head_clone_url'>)
   return !d.is_fork && !!d.head_clone_url;
 }
 
-export interface FriendlyError { title: string; hint: string; detail: string; reauth: boolean }
+/** `wait`: the request will work again by itself (rate limit), so the notice is a warning, not an error. */
+/** `gone`: the resource no longer exists, so retrying cannot help. */
+export interface FriendlyError { title: string; hint: string; detail: string; reauth: boolean; wait?: boolean; gone?: boolean }
 
 /** Turns a provider or AI error into a short message with the raw text kept as secondary detail. */
 export function friendlyError(raw: string): FriendlyError {
@@ -429,16 +432,22 @@ export function friendlyError(raw: string): FriendlyError {
     return { title: 'Your account needs to be reconnected', hint: 'The saved token was rejected or has expired.', detail, reauth: true };
   }
   if (code === '429' || has(/rate limit|too many requests/i)) {
-    return { title: 'Rate limit reached', hint: 'Too many requests were sent. Wait a moment, then try again.', detail, reauth: false };
+    // The reset time, when the provider gives one, becomes the hint: the raw line would only repeat it.
+    const m = /\bresets? (in|at) ([^)]+)/i.exec(detail);
+    return { title: 'Rate limit reached', hint: m ? `Requests resume ${m[1]} ${m[2].trim()}.` : 'Try again in a few minutes.', detail: m ? '' : detail, reauth: false, wait: true };
   }
   if (code === '403') {
     return { title: 'Access denied', hint: 'The account may lack access to this resource, or the token is missing a permission.', detail, reauth: true };
   }
   if (code === '404') {
-    return { title: 'Not found', hint: 'It may have been deleted, or your account cannot see it.', detail, reauth: false };
+    return { title: 'Not found', hint: 'It may have been deleted, or your account cannot see it.', detail, reauth: false, gone: true };
   }
   if (code && code.startsWith('5')) {
     return { title: 'The service is having problems', hint: 'This is not caused by Gitsu. Try again in a few minutes.', detail, reauth: false };
+  }
+  if (has(/locked by another process|index\.lock|another git process/i)) {
+    // Title and hint say all of it: the raw lock message only repeated them in Git's words.
+    return { title: 'The repository is busy', hint: 'Another Git process is using it. Retry when it finishes.', detail: '', reauth: false, wait: true };
   }
   if (has(/could not reach|did not answer|timed? ?out|network|connection/i)) {
     return { title: 'Could not reach the server', hint: 'Check your connection, then try again.', detail, reauth: false };

@@ -24,7 +24,7 @@ export function GitFlowSection(props: { filter: string }) {
   };
 
   const menu = (b: FlowBranch): MenuItem[] => [
-    { label: `Checkout ${b.branch}`, onClick: () => checkout(b), disabled: status()?.current?.branch === b.branch },
+    { label: `Check out ${b.branch}`, onClick: () => checkout(b), disabled: status()?.current?.branch === b.branch },
     ...(b.kind === 'support' ? [] : [{ label: `Finish ${b.kind} ${b.name}…`, onClick: () => requestGitflowFinish(b.kind, b.name) }]),
     'sep',
     { label: `Start ${b.kind}…`, onClick: () => requestGitflowStart(b.kind) },
@@ -70,7 +70,7 @@ export function GitFlowSection(props: { filter: string }) {
                       <TreeRow
                         class="sidebar-flow-row"
                         classList={{ current: st().current?.branch === b.branch }}
-                        title={`${b.branch} — double-click to check out, right-click to finish`}
+                        title={`${b.branch}: double-click to check out, right-click to finish`}
                         icon={Icon.branch(13)}
                         name={b.name}
                         mono
@@ -87,9 +87,9 @@ export function GitFlowSection(props: { filter: string }) {
               <EmptyRow text={filtering() ? 'No match' : 'No feature, release or hotfix branch'} />
             </Show>
             <div class="sidebar-footer-action flow-actions">
-              <button class="sidebar-add-btn-text" onClick={() => requestGitflowStart('feature')}>+ Feature</button>
-              <button class="sidebar-add-btn-text" onClick={() => requestGitflowStart('release')}>+ Release</button>
-              <button class="sidebar-add-btn-text" onClick={() => requestGitflowStart('hotfix')}>+ Hotfix</button>
+              <button class="sidebar-add-btn-text" onClick={() => requestGitflowStart('feature')} title="Start a feature branch">Feature…</button>
+              <button class="sidebar-add-btn-text" onClick={() => requestGitflowStart('release')} title="Start a release branch">Release…</button>
+              <button class="sidebar-add-btn-text" onClick={() => requestGitflowStart('hotfix')} title="Start a hotfix branch">Hotfix…</button>
               <button class="sidebar-add-btn-text" onClick={requestGitflowInit} title="Branch names and prefixes">Settings…</button>
             </div>
           </Show>

@@ -1,0 +1,119 @@
+/* Windows contrast themes (forced colours). A sheet of its own, imported after every other one, with a :root
+   prefix on each selector: inside polish.css these rules lost to later sheets of equal specificity
+   (layout.css segment `border: 0`, the forms.css select chevron), so the system colours never showed. */
+
+/* The custom controls draw their state with exactly the backgrounds and shadows these themes replace:
+   restore it. Leaf controls keep their own drawing (forced-color-adjust: none); containers never do,
+   since the property is inherited by their text. */
+@media (forced-colors: active) {
+  :root input[type="checkbox"], :root input[type="radio"] {
+    forced-color-adjust: none;
+    background: Canvas;
+    border-color: CanvasText;
+    color: Canvas;
+  }
+  :root input[type="checkbox"]:hover:not(:disabled), :root input[type="radio"]:hover:not(:disabled) { background: Canvas; border-color: Highlight; }
+  :root input[type="checkbox"]:checked, :root input[type="checkbox"]:indeterminate, :root input[type="radio"]:checked,
+  :root input[type="checkbox"]:checked:hover:not(:disabled), :root input[type="checkbox"]:indeterminate:hover:not(:disabled),
+  :root input[type="radio"]:checked:hover:not(:disabled) {
+    background: Highlight;
+    border-color: Highlight;
+    color: HighlightText;
+  }
+  :root input[type="checkbox"]:disabled, :root input[type="radio"]:disabled { border-color: GrayText; opacity: 1; }
+  :root input[type="checkbox"]:checked:disabled, :root input[type="radio"]:checked:disabled { background: GrayText; border-color: GrayText; }
+  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"],
+  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:hover:not(:disabled) { background: Canvas; border-color: CanvasText; }
+  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]::before { background: CanvasText; box-shadow: none; }
+  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked,
+  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) { background: Highlight; border-color: Highlight; }
+  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked::before { background: HighlightText; }
+  /* The light theme's off-knob ring (polish.css) outranks the reset above and would keep a non-system colour. */
+  :root[data-theme="light"] :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:not(:checked)::before { box-shadow: none; }
+
+  /* Swatches, status dots and lane dots are information, not decoration. */
+  :root .theme-card-preview, :root .pr-state-dot, :root .hx-status, :root .hx-issue-dot, :root .pl-dot, :root .agent-status-dot, :root .provider-dot,
+  :root .provider-card-dot, :root .repo-tab-dot, :root .branch-dot, :root .dv-dot, :root .mt-dot, :root .rm-ws-dot, :root .rm-swatch, :root .lane-dot,
+  :root .conflict-dot, :root .confirm-icon { forced-color-adjust: none; }
+  /* Their palette fills can sit near 3:1 on a contrast Canvas: a system frame keeps each dot visible (outline, so no size change). */
+  :root :is(.repo-tab-dot, .pr-state-dot, .agent-status-dot, .conflict-dot, .provider-dot, .hx-status, .pl-dot) { outline: 1px solid CanvasText; outline-offset: 0; }
+
+  :root :is(.scope-btn.active, .diff-seg-btn.active, .composer-tab.active, .fv-tab.active, .dv-file.active, .file-row.selected,
+      .wt-row.selected, .gr-row.selected, .sb-row[aria-selected="true"], .settings-nav-item.active,
+      .theme-card.active, .hx-segment > button.active, .conflict-chip.active, .palette-option.active,
+      .sidebar-branch-row.multi-selected, .lc-chip.selected, [role="tab"][aria-selected="true"], [role="option"][aria-selected="true"],
+      [aria-pressed="true"], [aria-current]:not([aria-current="false"])) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  /* Picked lines and the plan's current row were a tint or an inset shadow, both dropped here. Solid = picked; focus
+     stays dashed (the focus rules below are 0,4,0 and outrank these). */
+  :root .dv-row.selected { outline: 2px solid Highlight; outline-offset: -2px; }
+  :root .rebase-row.focused { outline: 1px solid CanvasText; outline-offset: -1px; }
+  /* The checked-out branch is marked by its check: only the keyboard-active row gets the frame. */
+  :root .bsw-item[aria-current]:not([aria-selected="true"]) { outline: none; }
+  /* The active repository tab shows a bottom bar, so a full frame on a tab always means keyboard focus. Its
+     role="tab" still matches the list above: this reset ties it and wins by order, and loses to the focus rule below.
+     The bar is a leaf pseudo-element: forced-color-adjust on the tab itself would leave its text in author colours. */
+  :root body .repo-tab.active { outline: none; position: relative; }
+  :root .repo-tab.active::after {
+    content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 3px;
+    background: Highlight; forced-color-adjust: none; pointer-events: none;
+  }
+  /* Focus drawn only with a background or an inset shadow disappears here. Dashed, so a focused tab differs
+     from the active one (solid, same inset) without moving the ring outside clipped rows. */
+  :root :is(.splitter, .gmenu-item, .sb-ctx-item, .wt-menu-item, .terminal-icon-btn, .terminal-tab, .repo-tab, .dv-row.selectable, .rebase-row):focus-visible,
+  :root :is(.composer-subject-row, .sidebar-filter, .filter-search):focus-within,
+  :root :is(.form-input, .input, .select, .file-list-filter):focus-visible {
+    outline: 2px dashed Highlight;
+    outline-offset: -2px;
+  }
+  /* Tabs, segments and cards also take the solid active frame above (0,3,1): focus must outrank it, so a focused
+     active control still reads as focused. */
+  :root body :is(.settings-nav-item, .scope-btn, .diff-seg-btn, .theme-card, .ai-provider-card, [role="tab"], [role="radio"],
+      .hx-segment > button, [aria-pressed="true"], .palette-option, .sb-row, .toolbar-btn, [role="option"]):focus-visible {
+    outline: 2px dashed Highlight;
+    outline-offset: -2px;
+  }
+  /* A chip's focus is on its hidden checkbox, so the list above never matches it; (0,3,2) outranks the selected frame. */
+  :root body .lc-chip:has(input:focus-visible) { outline: 2px dashed Highlight; outline-offset: -2px; }
+  /* The generic ring (forms.css) turns into the same solid Highlight frame as an active state: dash it, so a solid
+     frame always means active or selected. Only the style changes; quiet first focus (D14) keeps no ring. */
+  :root :where(button, a[href], summary, [role="button"], [tabindex]:not([tabindex="-1"])):focus-visible:not([data-focus-quiet]) {
+    outline-style: dashed;
+  }
+  /* The shortcut list takes focus to scroll: its inset ring is a shadow, which this mode drops. */
+  :root .shortcut-overlay:focus-visible { outline: 2px dashed Highlight; outline-offset: -2px; }
+  /* The graph draws its focused row with an inset shadow, which this mode drops. */
+  :root .gr-scroll:focus-visible .gr-row.selected { outline: 2px dashed Highlight; outline-offset: -2px; }
+  :root .btn-primary, :root .btn-primary.confirm-danger, :root .btn-primary.is-danger, :root .btn-danger, :root .scope-btn, :root .diff-seg-btn,
+  :root .hx-segment > button, :root .hx-launch-btn, :root .theme-card { border: 1px solid ButtonText; }
+  :root :is(.btn-primary, .btn-secondary, .btn-danger, .scope-btn, .diff-seg-btn):is(:disabled, [aria-disabled="true"]) { color: GrayText; border-color: GrayText; }
+  /* The ink fill is dropped here, so a neutral primary looked exactly like Cancel: a heavier frame and weight mark it. */
+  :root .btn-primary:not(:disabled):not([aria-disabled="true"]):not(.confirm-danger):not(.is-danger) { border: 2px solid ButtonText; font-weight: 600; }
+  /* The current theme keeps its mark on the border while the dashed focus outline takes the outline; 1px less
+     padding absorbs the 2px border, so the card does not shift. */
+  :root .theme-card:is(.active, [aria-pressed="true"]) { border: 2px solid Highlight; padding: 5px 5px 7px; }
+  /* The red fill is dropped: the destructive button keeps a heavier frame so it still differs from Cancel. */
+  :root .confirm-dialog.is-danger .confirm-ok { border: 2px solid Highlight; font-weight: 700; }
+  /* The custom chevron is a background image, which forced colours remove: show the system arrow instead.
+     Its 28px padding would only widen the select next to the native arrow and wrap the saved-filter cluster. */
+  :root select.form-input { appearance: auto; background-image: none; padding-right: 8px; }
+  /* The chevron is a mask over the background colour, which this mode repaints as Canvas. */
+  :root .lc-details > summary::before { forced-color-adjust: none; background: CanvasText; }
+  /* The skeleton bars are fills: draw them in GrayText, without the shimmer, so loading stays visible. */
+  :root .sk { forced-color-adjust: none; background: GrayText; animation: none; }
+  :root .sk::after { display: none; }
+  /* The graph's skeleton fills its whole pane with bars: GrayText outlines read as placeholders, solid GrayText rows as content. */
+  :root .gr-skeleton .sk { background: transparent; border: 1px solid GrayText; }
+
+  /* Fills and tints that carried these controls' edges or states are dropped here: a system-colour frame replaces them. */
+  :root .composer-commit-btn { border: 1px solid ButtonText; }
+  :root .mt-block.mt-conflict { border: 1px solid CanvasText; border-inline-start-width: 3px; }
+  :root .mt-takes button { border: 1px solid ButtonText; }
+  :root .ai-provider-card { border: 1px solid ButtonText; }
+  :root .ai-provider-card.active { outline: 2px solid Highlight; outline-offset: -2px; }
+  :root .hx-box, :root .hx-callout, :root .hx-state, :root .hx-thread { border: 1px solid CanvasText; }
+  /* The bubble's edge was its fill and shadow, both dropped here. */
+  :root .toolbar-tooltip { border: 1px solid CanvasText; }
+}

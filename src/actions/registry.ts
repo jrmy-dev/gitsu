@@ -33,10 +33,14 @@ export interface AppAction {
   needsRepo?: boolean;
   /** true when the action can run now; false, or the reason shown to the user, when not. */
   enabled?: () => boolean | string;
-  /** Not listed in the palette (still bindable and shown with the shortcuts). */
-  hidden?: boolean;
+  /** Not listed in the palette (still bindable and shown with the shortcuts); a function when it depends on the repository. */
+  hidden?: boolean | (() => boolean);
   /** Opens this palette picker instead of running directly. */
   picker?: string;
+  /** Current state of an on/off action, shown in the palette (a toggle that hides its state reads as a guess). */
+  checked?: () => boolean;
+  /** A key that triggers it outside the binding system (e.g. inside one text field), shown where no binding exists: `keys` already formatted, `note` the context. */
+  fixedHint?: { keys: string; note?: string };
   run: () => unknown;
 }
 
@@ -51,6 +55,11 @@ export function registerActions(list: AppAction[]): void {
 
 export function unregisterAction(id: string): void {
   if (actions.delete(id)) setRegistryVersion(v => v + 1);
+}
+
+/** Whether the palette leaves the action out; every reader of `hidden` goes through here. */
+export function isHidden(a: AppAction): boolean {
+  return typeof a.hidden === 'function' ? a.hidden() : !!a.hidden;
 }
 
 export function getAction(id: string): AppAction | undefined {
@@ -195,6 +204,14 @@ export interface PickerItem {
   hint?: string;
   /** Set when the item can't be picked; shown in place of running it. */
   disabledReason?: string;
+  /** The label is a ref name (branch, tag, remote): shown in the mono face it has everywhere else. */
+  mono?: boolean;
+  /** The hint is a ref name (a commit's branch or tag): shown in the mono face too. */
+  hintMono?: boolean;
+  /** Theme colours (background, text, accent) shown as a small chip before the label. */
+  swatch?: [bg: string, fg: string, accent: string];
+  /** Group heading above the first row of a run of items with the same value. */
+  section?: string;
 }
 
 export interface PickerResult { items: PickerItem[]; note?: string }
@@ -211,7 +228,12 @@ export interface Picker {
   needsRepo?: boolean;
   load: () => Promise<PickerItem[] | PickerResult> | PickerItem[] | PickerResult;
   pick: (item: PickerItem) => void | Promise<unknown>;
+  /** Shown when the list is empty before any filtering. */
   emptyText?: string;
+  /** What a row is ("branch", "file"…), for "No branch matches “q”" when a query filters every row out. */
+  noun?: string;
+  /** Said instead of the rows when every row is disabled for different reasons (one shared reason is said as is). */
+  allBlockedText?: string;
 }
 
 const pickers = new Map<string, Picker>();
@@ -232,7 +254,7 @@ export function openPalette(props: PaletteProps = {}): void {
 
 /** Runs an action from the palette or a key binding and remembers it for the palette. */
 export function runAction(a: AppAction): void {
-  if (!a.hidden) noteRecentAction(a.id);
+  if (!isHidden(a)) noteRecentAction(a.id);
   if (a.picker) { openPalette({ picker: a.picker }); return; }
   void a.run();
 }

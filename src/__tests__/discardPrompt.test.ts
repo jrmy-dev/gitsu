@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { discardPrompt, discardUndoNote } from '../utils/fileStatus';
+import { discardPrompt, discardUndoNote, discardUndoParts } from '../utils/fileStatus';
 
 describe('discardPrompt', () => {
   it('names the file in the title', () => {
@@ -25,27 +25,44 @@ describe('discardPrompt', () => {
     expect(staged.title).toBe('Discard all changes to x.ts?');
     expect(staged.confirmLabel).toBe('Discard');
     const unstaged = discardPrompt('src/x.ts', 'Modified', false);
-    expect(unstaged.message).toBe('Unstaged changes to src/x.ts will be lost.\nUndo can bring it back until you quit Gitsu.');
+    expect(unstaged.message).toBe('Unstaged changes to src/x.ts are lost.\nUndo can bring them back until you quit Gitsu.');
+    expect(staged.message).toContain('Undo can bring them back');
   });
 });
 
 describe('discard undo wording', () => {
   it('promises Undo only for this session when everything is covered', () => {
     expect(discardUndoNote([])).toBe('Undo can bring it back until you quit Gitsu.');
+    expect(discardUndoNote([], 3)).toBe('Undo can bring them back until you quit Gitsu.');
+    expect(discardUndoNote([], 1, true)).toBe('Undo can bring them back until you quit Gitsu.');
     expect(discardPrompt('m.txt', 'Modified', false).message).toContain('until you quit Gitsu');
   });
 
-  it('lists what Undo cannot restore, one path per line without nested parentheses', () => {
-    expect(discardUndoNote(['link.txt (symbolic link or folder)'])).toBe('This cannot be undone:\n• link.txt — symbolic link or folder');
+  it('gives only the reason for the one file the message already names', () => {
+    expect(discardUndoNote(['link.txt (symbolic link or folder)'])).toBe('This cannot be undone (symbolic link or folder).');
+    expect(discardUndoNote(['big.bin (not restorable: the file is too large to back up)'])).toBe('This cannot be undone (the file is too large to back up).');
+    expect(discardUndoNote(['docs/report (copy).pdf (too large to back up)'])).toBe('This cannot be undone (too large to back up).');
     const p = discardPrompt('big.bin', 'Untracked', false, ['big.bin (too large to back up)']);
     expect(p.message).toContain('This cannot be undone');
+    expect(p.message.match(/big\.bin/g)).toHaveLength(1);
     expect(p.message).not.toContain('Undo can bring it back');
   });
 
-  it('names the files a mixed batch cannot restore and keeps the rest covered', () => {
+  it('names the files a mixed batch cannot restore, one per line without bullets, and keeps the rest covered', () => {
     const note = discardUndoNote(['big.bin (too large to back up)'], 3);
-    expect(note).toBe('Cannot be restored by Undo:\n• big.bin — too large to back up\nThe other files can be restored until you quit Gitsu.');
-    expect(discardUndoNote(['a (x)', 'b (y)'], 2)).toBe('This cannot be undone:\n• a — x\n• b — y');
-    expect(discardUndoNote(['docs/report (copy).pdf (too large to back up)'])).toBe('This cannot be undone:\n• docs/report (copy).pdf — too large to back up');
+    expect(note).toBe('Cannot be restored by Undo:\nbig.bin · too large to back up\nThe other files can be restored until you quit Gitsu.');
+    expect(discardUndoNote(['a (x)', 'b (y)'], 2)).toBe('This cannot be undone:\na · x\nb · y');
+    expect(discardUndoNote(['docs/report (copy).pdf (too large to back up)', 'c'], 2)).toBe('This cannot be undone:\ndocs/report (copy).pdf · too large to back up\nc');
+    // Discard all counts files instead of naming them, so even one uncovered file is listed with its path.
+    expect(discardUndoNote(['a (symbolic link or folder)'], 1, true, false)).toContain('a · symbolic link or folder');
+  });
+
+  it('splits the ending into the lead sentence, the mono path list and the Undo note paragraph', () => {
+    expect(discardUndoParts([], 3, true, false)).toEqual({ note: 'Undo can bring them back until you quit Gitsu.' });
+    expect(discardUndoParts(['a (symbolic link or folder)', 'b (unreadable)'], 2, true, false))
+      .toEqual({ lead: 'This cannot be undone:', detail: 'a · symbolic link or folder\nb · unreadable' });
+    expect(discardUndoParts(['big.bin (too large to back up)'], 3, true, false)).toEqual({
+      lead: 'Cannot be restored by Undo:', detail: 'big.bin · too large to back up', note: 'The other files can be restored until you quit Gitsu.',
+    });
   });
 });

@@ -94,6 +94,8 @@ export function stackMergeNotice(merged: PR, dependents: PR[], targetBranch: str
  * backend found to be ancestors of `head`, nearest first), as a default base for a new pull request.
  */
 export function stackParentFor(prs: PR[], head: string, ancestors: string[]): PR | null {
+  // A long-lived branch is the base of stacks, never stacked itself: a `main` pull request is not built on a feature.
+  if (LONG_LIVED.test(head)) return null;
   const open = candidates(prs);
   for (const name of ancestors) {
     if (LONG_LIVED.test(name)) continue;
@@ -105,9 +107,10 @@ export function stackParentFor(prs: PR[], head: string, ancestors: string[]): PR
 
 /** Branch names of open pull requests that `head` could be stacked on. */
 export function stackCandidates(prs: PR[], head: string): string[] {
+  if (LONG_LIVED.test(head)) return [];
   return [...new Set(candidates(prs).map(p => p.head_branch).filter(b => b && b !== head))];
 }
 
 export function stackedOnHint(parent: PR, targetBranch: string): string {
-  return `Stacked on #${parent.number} (${parent.head_branch}). Merge #${parent.number} first, then change the base to ${targetBranch}.`;
+  return `Stacked on #${parent.number} (${parent.head_branch}): merge #${parent.number} first, then change the base to ${targetBranch}.`;
 }

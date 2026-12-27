@@ -664,7 +664,7 @@ fn plan_of(repo: &Repository, op: &Op) -> Validity {
             plan(
                 "discard",
                 format!("Discard changes to {}", what),
-                format!("Restore the discarded changes to {}; refused if the files changed since", list_paths(&names)),
+                format!("Restore the discarded changes to {}; refused if the files have changed since the discard", list_paths(&names)),
                 None,
             )
         }
@@ -672,14 +672,15 @@ fn plan_of(repo: &Repository, op: &Op) -> Validity {
             if repo.find_branch(name, git2::BranchType::Local).is_ok() || repo.find_commit(*tip).is_err() {
                 return Validity::Stale;
             }
+            // The period only separates the sentence from a following note.
             let note = remote_deleted
                 .as_ref()
-                .map(|r| format!(" The copy on '{}' stays deleted: push the branch to publish it again.", r))
+                .map(|r| format!(". The copy on “{}” stays deleted: push the branch to publish it again.", r))
                 .unwrap_or_default();
             plan(
                 "delete-branch",
-                format!("Delete branch '{}'", name),
-                format!("Recreate branch '{}' at {}.{}", name, &tip.to_string()[..7], note),
+                format!("Delete branch “{}”", name),
+                format!("Recreate branch “{}” at {}{}", name, &tip.to_string()[..7], note),
                 Some(*tip),
             )
         }
@@ -690,8 +691,8 @@ fn plan_of(repo: &Repository, op: &Op) -> Validity {
             let url = entries.iter().find(|(k, _)| k.ends_with(".url")).map(|(_, v)| v.as_str()).unwrap_or("");
             plan(
                 "remove-remote",
-                format!("Remove remote '{}'", name),
-                format!("Add remote '{}' ({}) back with its URLs, refspecs and remote-tracking branches", name, url),
+                format!("Remove remote “{}”", name),
+                format!("Add remote “{}” ({}) back with its URLs, refspecs and remote-tracking branches", name, url),
                 None,
             )
         }
@@ -1026,7 +1027,7 @@ mod tests {
         GitEngine::delete_remote_branch(&p, "origin", "feature").unwrap();
         let plan = GitEngine::describe_undo(&p).unwrap();
         assert_eq!(plan.kind, "delete-branch");
-        assert!(plan.description.contains("'origin' stays deleted"), "{}", plan.description);
+        assert!(plan.description.contains("“origin” stays deleted"), "{}", plan.description);
         GitEngine::undo_last_operation(&p).unwrap();
         assert_eq!(git(&p, &["rev-parse", "feature"]), tip);
         assert_ne!(GitEngine::describe_undo(&p).unwrap().kind, "delete-branch", "one record for both deletions");

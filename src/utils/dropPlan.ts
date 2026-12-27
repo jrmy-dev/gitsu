@@ -134,9 +134,9 @@ export function planDrop(source: DragSubject, target: DragSubject, state: DropSt
       onto = target.name;
       if (!target.current) checkout = target.name;
     }
-    const already = state.sourceOnly === 0 ? `Already in ${onto}` : undefined;
+    const already = state.sourceOnly === 0 ? `${onto} already contains this commit` : undefined;
     const item: DropItem = checkout
-      ? { label: `Checkout ${checkout} and cherry-pick ${shortSha(source.sha)}`, action: { kind: 'cherry-pick', sha: source.sha, checkout },
+      ? { label: `Check out ${checkout} and cherry-pick ${shortSha(source.sha)}`, action: { kind: 'cherry-pick', sha: source.sha, checkout },
           disabled: already ?? (state.clean ? undefined : 'Commit or stash your changes first') }
       : { label: `Cherry-pick ${shortSha(source.sha)}`, hint: `onto ${onto}`, action: { kind: 'cherry-pick', sha: source.sha, checkout: null }, disabled: already };
     return { title: subject, sub: `onto ${onto}`, groups: [[item]] };
@@ -146,12 +146,12 @@ export function planDrop(source: DragSubject, target: DragSubject, state: DropSt
     if (!canDropOn(source, target)) return empty(source.name);
     const short = shortSha(target.sha);
     const rebase: DropItem = {
-      label: `Rebase ${source.name} onto ${short}`,
+      label: `Rebase ${source.name} onto ${short}…`,
       hint: state.sourceOnly > 0 ? `${replayCountLabel(state.sourceOnly)} replayed` : undefined,
       action: { kind: 'rebase', branch: source.name, onto: target.sha },
       disabled: state.sourceOnly === 0
         ? `${source.name} has no commits of its own to replay`
-        : state.targetOnly === 0 ? `${source.name} already contains ${short}` : undefined,
+        : state.targetOnly === 0 ? `${source.name} already contains this commit` : undefined,
     };
     return { title: source.name, sub: `onto ${short}`, groups: [[rebase], resetItems(source.name, target.sha, short)] };
   }
@@ -177,12 +177,12 @@ export function planDrop(source: DragSubject, target: DragSubject, state: DropSt
   if (b.local && bOnly === 0 && aOnly > 0) primary.push({ label: `Fast-forward ${b.name} to ${a.name}`, action: { kind: 'fast-forward', branch: b.name, to: a.name } });
   if (a.local && aOnly === 0 && bOnly > 0) primary.push({ label: `Fast-forward ${a.name} to ${b.name}`, action: { kind: 'fast-forward', branch: a.name, to: b.name } });
   if (diverged && b.current) {
-    primary.push({ label: `Merge ${a.name} into ${b.name}`, action: { kind: 'merge', from: a.name, into: b.name } });
-    primary.push({ label: `Rebase ${b.name} onto ${a.name}`, action: { kind: 'rebase', branch: b.name, onto: a.name } });
+    primary.push({ label: `Merge ${a.name} into ${b.name}…`, action: { kind: 'merge', from: a.name, into: b.name } });
+    primary.push({ label: `Rebase ${b.name} onto ${a.name}…`, action: { kind: 'rebase', branch: b.name, onto: a.name } });
   }
   if (diverged && a.current) {
-    primary.push({ label: `Merge ${b.name} into ${a.name}`, action: { kind: 'merge', from: b.name, into: a.name } });
-    primary.push({ label: `Rebase ${a.name} onto ${b.name}`, action: { kind: 'rebase', branch: a.name, onto: b.name } });
+    primary.push({ label: `Merge ${b.name} into ${a.name}…`, action: { kind: 'merge', from: b.name, into: a.name } });
+    primary.push({ label: `Rebase ${a.name} onto ${b.name}…`, action: { kind: 'rebase', branch: a.name, onto: b.name } });
   }
 
   const rewrite: DropItem[] = [];

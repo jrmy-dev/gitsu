@@ -12,6 +12,7 @@
 // Everything runs on throwaway repositories under <drive>:\gitsu-shots. The user's own tabs are
 // hidden, never touched; app settings, the active tab and localStorage are restored at the end.
 // Network-only views (hosting, AI) answer from canned data injected in the page only.
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,6 +24,7 @@ import { buildShowcase, AUTHORS } from './showcase.mjs';
 const OUT = path.resolve(process.env.AUDIT_OUT ?? path.join(os.tmpdir(), 'gitsu-audit'));
 const ROOT = path.join(path.parse(os.tmpdir()).root, 'gitsu-shots');
 const conf = JSON.parse(fs.readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8')).app.windows[0];
+const APP_VERSION = JSON.parse(fs.readFileSync(new URL('../src-tauri/tauri.conf.json', import.meta.url), 'utf8')).version;
 const SIZES = {
   default: { width: conf.width, height: conf.height },
   min: { width: conf.minWidth, height: conf.minHeight },
@@ -43,6 +45,22 @@ const ONLY = process.env.AUDIT_ONLY ? new RegExp(process.env.AUDIT_ONLY) : null;
 const slash = (p) => p.split(path.sep).join('/');
 const now = Math.floor(Date.now() / 1000);
 const hours = (h) => now - h * 3600;
+// The update banner offers the next minor version over the one running.
+const NEXT_VERSION = APP_VERSION.replace(/^(\d+)\.(\d+)\..*$/, (_, major, minor) => `${major}.${Number(minor) + 1}.0`);
+
+// Neutral Git identity for the fixture commands and for an app this script launches itself (the
+// user's global config never reaches a capture); the folder is also the clone destination shown.
+const AUDIT_HOME = path.join(path.parse(os.tmpdir()).root, 'gitsu-audit');
+fs.mkdirSync(AUDIT_HOME, { recursive: true });
+const FIXTURE_GITCONFIG = `[user]\n\tname = ${AUTHORS.alex[0]}\n\temail = ${AUTHORS.alex[1]}\n[commit]\n\tgpgsign = false\n[tag]\n\tgpgsign = false\n[init]\n\tdefaultBranch = main\n`;
+fs.writeFileSync(path.join(AUDIT_HOME, 'gitconfig'), FIXTURE_GITCONFIG);
+process.env.GIT_CONFIG_GLOBAL = path.join(AUDIT_HOME, 'gitconfig');
+// libgit2 (the app) ignores GIT_CONFIG_GLOBAL and finds ~/.gitconfig through HOME: the app must be
+// started with HOME here (start-app.ps1 does it; an app this script launches inherits it).
+const AUDIT_GIT_HOME = path.join(AUDIT_HOME, 'home');
+fs.mkdirSync(AUDIT_GIT_HOME, { recursive: true });
+fs.writeFileSync(path.join(AUDIT_GIT_HOME, '.gitconfig'), FIXTURE_GITCONFIG);
+process.env.HOME = AUDIT_GIT_HOME;
 
 // ── Fixtures ────────────────────────────────────────────────────────────────
 
@@ -121,6 +139,14 @@ function png(w, h, [r, g, b]) {
 const fx = buildFixtures();
 const app = await launchApp();
 const { page, invoke } = app;
+// A capture must never show the user's real Git identity: refuse an app that reads another global config.
+{
+  const cfg = await invoke('cmd_get_git_config', { repoId: null, section: null }).catch(() => []);
+  if (cfg.find(c => c.key === 'user.name')?.global !== AUTHORS.alex[0]) {
+    await app.close();
+    throw new Error('app was not started by the audit (global Git identity is not the fixture): start it with HOME set to the audit folder');
+  }
+}
 const cdp = await page.context().newCDPSession(page);
 page.setDefaultTimeout(8000);
 
@@ -139,9 +165,82 @@ let ownerRepoPaths = [];
 
 async function applyVariant(v) {
   variant = v;
+  // The real window only has to be at least the emulated viewport: the default size covers both (one resize per run).
+  await sizeRealWindow({ size: 'default' });
   await cdp.send('Emulation.setDeviceMetricsOverride', { ...SIZES[v.size], deviceScaleFactor: 1, mobile: false });
+  // Explicit values: a capture never inherits the OS motion or contrast preference.
+  await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }, { name: 'forced-colors', value: 'none' }] });
+  // Through the setting, so the theme picker and Settings mark the theme captured (art-sh 22); a palette pass sets its own.
+  if (!v.palette) {
+    const current = await page.evaluate(async (url) => (await window.__appImport(url)).appSettings().theme, '/src/stores/appStore.ts').catch(() => null);
+    if (current !== v.theme) await page.evaluate(async ([url, t]) => (await window.__appImport(url)).updateAppSettings({ theme: t }), ['/src/stores/appStore.ts', v.theme]).catch(() => {});
+  }
   await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, v.theme);
   await settle(250);
+}
+
+/**
+ * Sizes the real app window (logical px). An emulated 1400x900 viewport inside a smaller real
+ * window puts the pointer outside the window: tooltips get a null mouseout and vanish.
+ * The app grants no window-size permission, so the native window is resized through user32.
+ */
+async function resizeAppWindow(width, height) {
+  const dpr = saved.window?.dpr ?? 1;
+  const w = Math.round(width * dpr);
+  const h = Math.round(height * dpr);
+  // DPI-aware first: otherwise Windows scales the physical sizes once more on a scaled display.
+  const ps = `Add-Type -Namespace AuditWin -Name U -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int cx, int cy, uint f);';`
+    + ` [void][AuditWin.U]::SetProcessDPIAware();`
+    + ` $p = Get-Process gitsu-app -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1;`
+    + ` if (-not $p) { exit 2 }; [void][AuditWin.U]::SetWindowPos($p.MainWindowHandle, [IntPtr]::Zero, 0, 0, ${w}, ${h}, 0x0016)`;
+  const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 20_000 });
+  if (r.status !== 0) log.failures.push({ id: currentScene || 'setup', variant: 'window', error: `resize to ${width}x${height} failed: ${(r.stderr || r.error?.message || '').trim().split('\n')[0]}` });
+  await settle(400);
+}
+let realWindowSize = null;
+// WebView2 reports outer = inner, so the measured frame is 0: the Windows borders and title bar as measured (logical px).
+const FRAME = { w: 14, h: 37 };
+/** Real window whose page is at least the variant's emulated viewport (title bar and frame added), resized only when the size changes. */
+async function sizeRealWindow(v) {
+  if (realWindowSize === v.size) return;
+  realWindowSize = v.size;
+  await resizeAppWindow(SIZES[v.size].width + Math.max(FRAME.w, saved.window?.frameW ?? 0), SIZES[v.size].height + Math.max(FRAME.h, saved.window?.frameH ?? 0));
+}
+/** Zoom scenes: the layout must see the zoomed CSS viewport, so the override is cleared and the real window carries the size. */
+async function zoomRealWindow(v, percent) {
+  await sizeRealWindow(v);
+  await cdp.send('Emulation.clearDeviceMetricsOverride');
+  await settle(300);
+  let real = await page.evaluate(() => [window.innerWidth, window.innerHeight]);
+  // WebView2 reports outer = inner, so the measured frame can miss the title bar and borders: correct it once from the result.
+  if (saved.window && (real[0] !== SIZES[v.size].width || real[1] !== SIZES[v.size].height)) {
+    saved.window.frameW = Math.max(0, saved.window.frameW ?? 0) + SIZES[v.size].width - real[0];
+    saved.window.frameH = Math.max(0, saved.window.frameH ?? 0) + SIZES[v.size].height - real[1];
+    realWindowSize = null;
+    await sizeRealWindow(v);
+    await settle(300);
+    real = await page.evaluate(() => [window.innerWidth, window.innerHeight]);
+  }
+  if (Math.abs(real[0] - SIZES[v.size].width) > 4 || Math.abs(real[1] - SIZES[v.size].height) > 4) {
+    throw new Error(`real window is ${real[0]}x${real[1]}, expected ${SIZES[v.size].width}x${SIZES[v.size].height}`);
+  }
+  if (percent !== null) await call('stores/zoomStore.ts', 'setZoom', percent);
+  await settle(800);
+}
+/** Fails the scene unless a tooltip bubble is the topmost element at its own centre. */
+async function assertTooltipOnTop() {
+  const ok = await page.evaluate(() => {
+    const tip = [...document.querySelectorAll('.app-tooltip, .toolbar-tooltip')].find(t => t.getBoundingClientRect().width > 0 && getComputedStyle(t).visibility !== 'hidden');
+    if (!tip) return false;
+    const r = tip.getBoundingClientRect();
+    // A bubble that ignores the pointer would be skipped by elementFromPoint: count it for this probe.
+    const prev = tip.style.pointerEvents;
+    tip.style.pointerEvents = 'auto';
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    tip.style.pointerEvents = prev;
+    return !!hit && tip.contains(hit);
+  });
+  if (!ok) throw new Error('tooltip not on top at its own centre');
 }
 
 /** Hides the user's own tabs (and their entries in the tab list menu). */
@@ -150,7 +249,7 @@ async function hideOwnerTabs() {
     const norm = (s) => s.replace(/\\/g, '/').toLowerCase();
     const own = paths.map(norm);
     for (const tab of document.querySelectorAll('.repo-tab')) {
-      const t = norm(tab.getAttribute('title') ?? '');
+      const t = norm(tab.getAttribute('title') ?? tab.getAttribute('data-tip') ?? '');
       tab.classList.remove('audit-hidden');
       if (own.some(p => t.includes(p))) tab.classList.add('audit-hidden');
     }
@@ -192,17 +291,57 @@ async function toolbarAction(name, menuName = name) {
   const btn = bar.getByRole('button', name?.name !== undefined ? name : { name }).first();
   if (await btn.isVisible().catch(() => false)) { await btn.click(); return; }
   await bar.getByRole('button', { name: 'More actions' }).click();
-  await page.getByRole('menu').getByRole(/^(Ignore|Wrap|Inline)/.test(String(menuName)) ? 'menuitemcheckbox' : 'menuitem', { name: menuName }).click();
+  await page.getByRole('menu').getByRole(/^(Ignore|Wrap|Inline|Split)/.test(String(menuName)) ? 'menuitemcheckbox' : 'menuitem', { name: menuName }).click();
 }
 
+/** Split or inline diff: the Inline / Split buttons on a wide pane, the checkable "Split view" item of "…" on a narrow one. */
+async function setDiffSplit(on) {
+  await page.waitForTimeout(250);
+  const bar = page.locator('.dv-toolbar');
+  const btn = bar.getByRole('button', { name: on ? 'Split' : 'Inline', exact: true }).first();
+  if (await btn.isVisible().catch(() => false)) { await btn.click(); return; }
+  await bar.getByRole('button', { name: 'More actions' }).click();
+  const item = page.getByRole('menu').getByRole('menuitemcheckbox', { name: 'Split view' });
+  // A pane under 720px refuses Split: the open menu with the disabled item is the state to capture.
+  if (on && ((await item.isDisabled().catch(() => false)) || (await item.getAttribute('aria-disabled')) === 'true')) return;
+  if ((await item.getAttribute('aria-checked')) === String(on)) await page.keyboard.press('Escape');
+  else await item.click();
+}
+
+// Below 1100px the resolver swaps its view chips for one "Resolution" select (layout.css).
+async function pickResolution(label) {
+  const chip = page.locator('.conflict-hunk-header .conflict-chip').filter({ hasText: new RegExp(`^${label}$`) }).first();
+  if (await chip.isVisible().catch(() => false)) return chip.click();
+  await page.locator('.conflict-hunk-header select.conflict-view-select').first().selectOption({ label });
+}
 async function closeOverlays() {
   for (let i = 0; i < 6; i++) {
     const open = await page.locator('[role=dialog], [role=alertdialog], .gmenu, .pr-slideover, .popover, [role=menu], [role=listbox]').count();
     if (!open) break;
+    // A form with unsaved edits asks before closing; Escape would only cancel that question and leave the form open.
+    const discard = page.locator('[role=alertdialog]').getByRole('button', { name: 'Discard changes', exact: true });
+    if (await discard.isVisible().catch(() => false)) { await discard.click(); await settle(150); continue; }
     await page.keyboard.press('Escape');
     await settle(150);
   }
 }
+
+/** Leaves no modal behind: answers a form's "Discard changes", then Escape until no [aria-modal] remains. */
+async function clearModals() {
+  for (let i = 0; i < 8; i++) {
+    const discard = page.locator('[role=alertdialog]').getByRole('button', { name: 'Discard changes', exact: true });
+    if (await discard.isVisible().catch(() => false)) { await discard.click(); await settle(150); continue; }
+    if (!(await page.locator('[aria-modal="true"]').count().catch(() => 0))) break;
+    await page.keyboard.press('Escape');
+    await settle(150);
+  }
+}
+/** Width and height of a PNG file (IHDR). */
+function pngSize(file) {
+  const b = fs.readFileSync(file);
+  return [b.readUInt32BE(16), b.readUInt32BE(20)];
+}
+const tooltipShown = () => page.evaluate(() => [...document.querySelectorAll('.app-tooltip, .toolbar-tooltip')].some(t => t.getBoundingClientRect().width > 0 && getComputedStyle(t).visibility !== 'hidden')).catch(() => false);
 
 async function recordToasts() {
   const texts = await page.locator('.toast').allInnerTexts().catch(() => []);
@@ -266,13 +405,32 @@ async function mock(m) {
     sessionStorage.setItem('__auditMocks', JSON.stringify(window.__auditMocks));
   }, m);
 }
+/**
+ * Answers kept for the whole run (installed by setup): no real update banner, and no personal key
+ * paths in the signing views. unmock() puts these back instead of reaching the real command.
+ */
+const BASE_MOCKS = {
+  cmd_check_for_update: null,
+  cmd_claude_hooks_state: { installed: false, settings_path: 'C:/Users/alex/.claude/settings.json', backup_path: null, error: null },
+  cmd_allowed_signers_info: { configured: null, default_path: 'C:/Users/alex/.config/git/allowed_signers', email: 'alex@example.com', entries: 0 },
+  cmd_suggest_ssh_key_path: 'C:/Users/alex/.ssh/id_ed25519',
+  cmd_list_signing_keys: {
+    gpg: [], gpg_error: null, x509: [], x509_error: null,
+    ssh_files: [{ key_type: 'ssh-ed25519', comment: 'alex@example.com', fingerprint: 'SHA256:6Hk2q3m1Zp7Yt0vXcB9nLwRj4aSdFgEhUiOkPlMnQrs', public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq8Xc1Ftq3x1n0y2YcJ8rZbWl6pM0eV7hKtR4uS9dNa alex@example.com', path: 'C:/Users/alex/.ssh/id_ed25519.pub', has_private_key: true }],
+    ssh_agent: [], ssh_agent_error: null, ssh_dir: 'C:/Users/alex/.ssh',
+  },
+};
+let baseMocks = {};
 async function unmock(...cmds) {
   if (!(await page.evaluate(() => !!window.__auditMocks))) await page.evaluate(MOCK_BOOT);
-  await page.evaluate((cmds) => {
-    if (!cmds.length) window.__auditMocks = {};
-    for (const c of cmds) delete window.__auditMocks[c];
+  await page.evaluate(([cmds, base]) => {
+    if (!cmds.length) window.__auditMocks = { ...base };
+    for (const c of cmds) {
+      if (Object.prototype.hasOwnProperty.call(base, c)) window.__auditMocks[c] = base[c];
+      else delete window.__auditMocks[c];
+    }
     sessionStorage.setItem('__auditMocks', JSON.stringify(window.__auditMocks));
-  }, cmds);
+  }, [cmds, baseMocks]);
 }
 
 /** Terminal shells outlive a page reload: end the ones opened in the demo repositories first. */
@@ -340,12 +498,28 @@ async function runScene(s) {
       await dismissToasts();
       if (s.toasts) await page.evaluate(() => document.documentElement.classList.remove('audit-no-toasts'));
       await page.evaluate(() => window.getSelection()?.removeAllRanges());
+      // A question left by the previous scene (or a modal it kept) would be captured as this scene's state.
+      await clearModals();
+      if (await page.locator('[role=alertdialog]').count()) throw new Error('an alert dialog was still open before the scene');
+      // A focus left by the previous scene draws a ring and steals hover tooltips.
+      await page.evaluate(() => document.activeElement?.blur?.());
       await s.open(v);
       await hideOwnerTabs();
       if (!s.keepPointer) await page.mouse.move(SIZES[v.size].width - 2, SIZES[v.size].height - 2);
       await settle(s.settle ?? 350);
       await recordToasts();
-      await page.screenshot({ path: file, scale: s.shotScale ?? 'css' });
+      // Toasts stay hidden unless the scene revealed them (s.toasts or showToasts() in open).
+      if (await page.evaluate(() => document.documentElement.classList.contains('audit-no-toasts')).catch(() => false)) { await dismissToasts(); await settle(150); }
+      // Attached over CDP, Playwright's 'device' scale still returns CSS pixels: ask the target for its real device pixels.
+      if (s.shotScale === 'device') fs.writeFileSync(file, Buffer.from((await cdp.send('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      else await page.screenshot({ path: file, scale: 'css' });
+      // A tooltip that vanished during the shot would pass as a plain view.
+      if (s.tooltip && !(await tooltipShown())) throw new Error('tooltip gone after the screenshot');
+      if (s.shotScale === 'device') {
+        const [w, h] = pngSize(file);
+        const [ew, eh] = await page.evaluate(() => [Math.round(innerWidth * devicePixelRatio), Math.round(innerHeight * devicePixelRatio)]);
+        if (Math.abs(w - ew) > 1 || Math.abs(h - eh) > 1) throw new Error(`device shot is ${w}x${h}, the window is ${ew}x${eh}`);
+      }
       log.scenes.push({ id, file: path.relative(OUT, file) });
       console.log(`ok   ${id} ${variantKey(v)}`);
       // Long content: one more capture per scrolled page of the scroll container.
@@ -365,6 +539,11 @@ async function runScene(s) {
       try {
         if (s.close) await s.close(v);
         else await closeOverlays();
+        // AI forms ask before discarding: nothing of Settings may survive into the next scene.
+        if (/^\d+-ai-/.test(s.name)) {
+          await clearModals().catch(() => {});
+          if (await page.locator('.settings-layout').count().catch(() => 0)) log.failures.push({ id, variant: variantKey(v), error: 'close: Settings still open after an AI scene' });
+        }
       } catch (e) {
         log.failures.push({ id, variant: variantKey(v), error: `close: ${String(e.message ?? e).split('\n')[0]}` });
         await closeOverlays().catch(() => {});
@@ -391,6 +570,10 @@ async function setup() {
   saved.active = await invoke('cmd_get_active_repo').then(r => r.id).catch(() => null);
   saved.storage = await page.evaluate(() => Object.fromEntries(Object.keys(localStorage).map(k => [k, localStorage.getItem(k)])));
   saved.zoom = await page.evaluate(() => document.documentElement.style.zoom || '');
+  // Before any device-metrics override: the real outer size and the screen scale.
+  saved.window = await page.evaluate(() => ({ width: window.outerWidth, height: window.outerHeight, frameW: window.outerWidth - window.innerWidth, frameH: window.outerHeight - window.innerHeight, dpr: window.devicePixelRatio }));
+  saved.window.frameW = Math.max(FRAME.w, saved.window.frameW);
+  saved.window.frameH = Math.max(FRAME.h, saved.window.frameH);
 
   await cdp.send('Page.enable');
   saved.importScript = (await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: APP_IMPORT_BOOT })).identifier;
@@ -398,18 +581,24 @@ async function setup() {
   saved.mockScript = (await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: MOCK_BOOT })).identifier;
   await page.evaluate(() => sessionStorage.removeItem('__auditMocks'));
   await page.evaluate(MOCK_BOOT);
+  baseMocks = BASE_MOCKS;
+  await mock(BASE_MOCKS);
   // A fresh document records every module it loads (see APP_IMPORT_BOOT).
   await reloadApp();
+  // The startup check ran before the reload on the real command: drop its banner.
+  await call('stores/updateStore.ts', 'setAvailableUpdate', null).catch(() => {});
 
   // Recent / favorite lists show the demo repositories, not the user's.
   const lib = [fx.repo, fx.ops, fx.empty, path.join(ROOT, 'ui-kit')].map(p => ({ path: slash(p), name: path.basename(p) }));
-  await page.evaluate((lib) => {
+  await page.evaluate(([lib, cloneDir]) => {
     localStorage.setItem('gitsu_recent_repos', JSON.stringify(lib));
     localStorage.setItem('gitsu_favorite_repos', JSON.stringify(lib.slice(0, 2)));
     localStorage.removeItem('gitsu_project_folders');
     localStorage.removeItem('gitsu_project_scans');
     localStorage.removeItem('gitsu_recently_closed_tabs');
-  }, lib);
+    // A neutral clone destination instead of the user's last one.
+    localStorage.setItem('gitsu_last_clone_dir', cloneDir);
+  }, [lib, slash(AUDIT_HOME)]);
 
   for (const [key, p] of [['gone', fx.gone], ['empty', fx.empty], ['ops', fx.ops]]) {
     repoIds[key] = (await invoke('cmd_register_repo', { path: slash(p) })).id;
@@ -421,6 +610,7 @@ async function setup() {
 
 async function restore() {
   await closeTerminals();
+  baseMocks = {};
   await unmock().catch(() => {});
   if (saved.mockScript) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: saved.mockScript }).catch(() => {});
   if (saved.importScript) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: saved.importScript }).catch(() => {});
@@ -432,6 +622,7 @@ async function restore() {
     if (JSON.stringify(current) !== JSON.stringify(saved.settings)) await invoke('cmd_save_settings', { settings: saved.settings }).catch(e => console.log('settings restore failed', e));
   }
   await cdp.send('Emulation.clearDeviceMetricsOverride').catch(() => {});
+  if (saved.window) await resizeAppWindow(saved.window.width, saved.window.height);
   const writeStorage = (s) => page.evaluate((s) => { localStorage.clear(); for (const [k, v] of Object.entries(s)) localStorage.setItem(k, v); }, s);
   if (saved.storage) {
     await writeStorage(saved.storage).catch(() => {});
@@ -567,7 +758,7 @@ const githubOnly = (yes, no) => ({ __byArg: 'provider', map: { github: yes }, fa
 async function mockHosting(extra = {}) {
   await mock({
     cmd_list_remotes: [['origin', GH_REMOTE]],
-    cmd_get_remotes: [{ name: 'origin', url: GH_REMOTE, push_url: null }],
+    cmd_get_remotes: [{ name: 'origin', url: GH_REMOTE, push_url: null, hosted: true, api: true }],
     cmd_is_provider_authenticated: githubOnly(true, false),
     cmd_get_provider_user: githubOnly(USER, null),
     cmd_list_prs: PRS,
@@ -586,6 +777,21 @@ async function mockHosting(extra = {}) {
     ], has_more: false },
     ...extra,
   });
+}
+/**
+ * The demo repository's real origin is a local folder, so Issues and Pipelines are hidden. Scenes that open
+ * them give the active repository a GitHub origin for their duration (the remotes store refetches on a change).
+ */
+async function withHostedOrigin(extra = {}) {
+  await mockHosting(extra);
+  await call('stores/repoStore.ts', 'notifyRepoChanged');
+  await settle(600);
+}
+async function leaveHostedOrigin() {
+  await closeOverlays();
+  await unmockHosting();
+  await call('stores/repoStore.ts', 'notifyRepoChanged');
+  await settle(400);
 }
 const HOSTING_MOCKS = ['cmd_list_remotes', 'cmd_get_remotes', 'cmd_is_provider_authenticated', 'cmd_get_provider_user', 'cmd_list_prs', 'cmd_branch_prs', 'cmd_pr_detail', 'cmd_pr_files', 'cmd_pr_metadata', 'cmd_pr_templates', 'cmd_list_issues', 'cmd_issue_detail', 'cmd_launchpad', 'cmd_remotes_by_path', 'cmd_list_provider_repos'];
 async function unmockHosting() { await unmock(...HOSTING_MOCKS); }
@@ -674,9 +880,11 @@ scene('shell', 'tab-rename-prompt', async () => {
   await page.getByRole('menuitem', { name: /^Rename/ }).click();
   await settle(400);
 });
-scene('shell', 'tab-tooltip', async () => { await page.locator('.repo-tab.active').hover(); await settle(1500); }, { keepPointer: true });
-scene('shell', 'toolbar-tooltip', async () => { await toolbar('Push').hover(); await settle(900); }, { keepPointer: true });
-scene('shell', 'toolbar-tooltip-disabled', async () => { await toolbar('No conflicts to resolve').hover({ force: true }); await settle(900); }, { keepPointer: true });
+scene('shell', 'tab-tooltip', async () => { await page.locator('.repo-tab.active').hover(); await settle(1500); await assertTooltipOnTop(); }, { keepPointer: true, tooltip: true });
+// A missing tooltip fails the scene instead of passing as a plain toolbar (it was once lost at 1400x900 while the node existed).
+scene('shell', 'toolbar-tooltip', async () => { await toolbar('Push').hover(); await page.waitForSelector('.toolbar-tooltip', { timeout: 2000 }); await settle(900); await assertTooltipOnTop(); }, { keepPointer: true, tooltip: true });
+// Redo is soft-disabled in the fixture ("Nothing to redo"): the disabled-button tooltip.
+scene('shell', 'toolbar-tooltip-disabled', async () => { await toolbar('Redo').hover({ force: true }); await settle(900); await assertTooltipOnTop(); }, { keepPointer: true, tooltip: true });
 scene('shell', 'toolbar-more-sync-menu', async () => { await toolbar('More sync options').click(); await settle(300); });
 scene('shell', 'branch-switcher', async () => { await page.locator('.branch-pill').click(); await settle(500); });
 scene('shell', 'branch-switcher-no-match', async () => {
@@ -696,7 +904,18 @@ scene('shell', 'activity-panel', async () => {
   await page.locator('.sb-terminal-toggle', { hasText: 'Activity' }).click();
   await settle(600);
 }, { before: seedActivity, close: async () => { await page.locator('.sb-terminal-toggle', { hasText: 'Activity' }).click(); } });
+// Only entries with output expand: emit one (a `git log -z` style output) through the backend's own event.
+const seedActivityOutput = () => page.evaluate(async (url) => {
+  const repo = (await window.__appImport(url)).getActiveRepo();
+  const started = Date.now() - 2000;
+  await window.__TAURI_INTERNALS__.invoke('plugin:event|emit', { event: 'activity', payload: {
+    id: 900000001, repo_path: repo.path, repo_key: repo.path.replace(/\\/g, '/').toLowerCase(), kind: 'git', name: 'log',
+    command: 'git log -z -3 --format=%h%x1f%s%x1e', started, duration_ms: 38, success: true, exit_code: 0,
+    output: '4dd97ab\x1ffeat(search): fuzzy matching\x1e\n9745ecf\x1ffix(pricing): round euro prices\x1e\nc81f2d0\x1fdocs: search options\x1e',
+  } });
+}, appModule('stores/repoStore.ts'));
 scene('shell', 'activity-panel-expanded', async () => {
+  await seedActivityOutput();
   await page.locator('.sb-terminal-toggle', { hasText: 'Activity' }).click();
   await settle(500);
   await page.locator('.activity-row button.activity-line').first().waitFor({ timeout: 10_000 });
@@ -711,9 +930,10 @@ scene('shell', 'activity-panel-no-match', async () => {
 }, { close: async () => { await page.locator('.activity-search').fill(''); await page.locator('.sb-terminal-toggle', { hasText: 'Activity' }).click(); } });
 scene('shell', 'command-palette', async () => { await page.keyboard.press('Control+p'); await settle(400); });
 scene('shell', 'command-palette-query', async () => { await page.keyboard.press('Control+p'); await page.locator('[role=dialog] input').first().fill('branch'); await settle(400); });
-scene('shell', 'command-palette-disabled-items', async () => { await page.keyboard.press('Control+p'); await page.locator('[role=dialog] input').first().fill('gitflow'); await settle(400); });
+// Rows that cannot serve are hidden: before GitFlow is initialised the query shows only its Initialize row.
+scene('shell', 'command-palette-gitflow-not-initialized', async () => { await page.keyboard.press('Control+p'); await page.locator('[role=dialog] input').first().fill('gitflow'); await settle(400); });
 scene('shell', 'command-palette-no-results', async () => { await page.keyboard.press('Control+p'); await page.locator('[role=dialog] input').first().fill('zzqqxx'); await settle(400); });
-scene('shell', 'command-palette-picker-checkout', async () => { await palette('Checkout branch…'); });
+scene('shell', 'command-palette-picker-checkout', async () => { await palette('Check out branch…'); });
 scene('shell', 'command-palette-picker-theme', async () => { await palette('Switch theme…'); });
 scene('shell', 'command-palette-picker-file', async () => { await palette('File history…'); });
 scene('shell', 'command-palette-picker-commit', async () => { await palette('Go to commit…'); });
@@ -723,10 +943,10 @@ scene('shell', 'toasts-all-kinds', async () => {
   await showToasts();
   await page.evaluate(async (url) => {
     const { showToast } = await window.__appImport(url);
-    showToast('Pushed main to origin', 'success', 'aurora · 2 commits', undefined, 60000);
-    showToast('Fetch failed', 'error', 'origin · could not resolve host github.com', 'fatal: unable to access \'https://github.com/aurora-dev/aurora.git/\': Could not resolve host: github.com', 60000);
-    showToast('Live refresh unavailable', 'warn', 'aurora · checked every 5 s instead', undefined, 60000);
-    showToast('Copied 4dd97ab', 'info', undefined, undefined, 60000);
+    showToast('Pushed main to origin/main', 'success', undefined, undefined, 60000);
+    showToast('Fetch failed', 'error', 'origin · could not resolve host github.com', 'fatal: unable to access \'https://github.com/aurora-dev/aurora.git/\': Could not resolve host: github.com', 60000, { action: { label: 'Retry', run: () => {} } });
+    showToast('Live refresh unavailable', 'warn', 'aurora · checked every 5 s while it is the active tab', undefined, 60000);
+    showToast('Copied', 'success', '4dd97ab', undefined, 60000, { metaMono: true });
     showToast('The pre-commit hook failed with a very long title that goes on and on to test wrapping', 'warn', 'aurora · exit code 1', 'lint-staged: 3 problems\nsrc/search/index.ts:12  error  Unexpected any', 60000);
   }, appModule('components/Toast.tsx'));
   await settle(500);
@@ -741,23 +961,23 @@ scene('shell', 'toast-output-open', async () => {
   await settle(300);
 }, { toasts: true, close: async () => { await page.evaluate(() => document.querySelectorAll('.toast').forEach(t => t.remove())); } });
 scene('shell', 'update-banner-available', async () => {
-  await call('stores/updateStore.ts', 'setAvailableUpdate', { version: '1.0.0', current: '0.2.0', notes: 'Fixes', date: null, url: 'https://github.com/jrmy-dev/gitsu/releases', can_install: true });
+  await call('stores/updateStore.ts', 'setAvailableUpdate', { version: NEXT_VERSION, current: APP_VERSION, notes: 'Fixes', date: null, url: 'https://github.com/jrmy-dev/gitsu/releases', can_install: true });
   await settle(300);
 }, { close: async () => { await call('stores/updateStore.ts', 'setAvailableUpdate', null); } });
 scene('shell', 'update-banner-downloading', async () => {
-  await call('stores/updateStore.ts', 'setAvailableUpdate', { version: '1.0.0', current: '0.2.0', notes: 'Fixes', date: null, url: 'https://github.com/jrmy-dev/gitsu/releases', can_install: true });
+  await call('stores/updateStore.ts', 'setAvailableUpdate', { version: NEXT_VERSION, current: APP_VERSION, notes: 'Fixes', date: null, url: 'https://github.com/jrmy-dev/gitsu/releases', can_install: true });
   await call('stores/updateStore.ts', 'setInstallPhase', 'downloading');
   await call('stores/updateStore.ts', 'setInstallProgress', 0.42);
   await settle(300);
 }, { close: async () => { await call('stores/updateStore.ts', 'setInstallPhase', 'idle'); await call('stores/updateStore.ts', 'setAvailableUpdate', null); } });
 scene('shell', 'update-banner-error', async () => {
-  await call('stores/updateStore.ts', 'setAvailableUpdate', { version: '1.0.0', current: '0.2.0', notes: 'Fixes', date: null, url: 'https://github.com/jrmy-dev/gitsu/releases', can_install: true });
+  await call('stores/updateStore.ts', 'setAvailableUpdate', { version: NEXT_VERSION, current: APP_VERSION, notes: 'Fixes', date: null, url: 'https://github.com/jrmy-dev/gitsu/releases', can_install: true });
   await call('stores/updateStore.ts', 'setInstallPhase', 'error');
   await call('stores/updateStore.ts', 'setInstallError', 'signature verification failed: the update is not signed by the expected key');
   await settle(300);
 }, { close: async () => { await call('stores/updateStore.ts', 'setInstallPhase', 'idle'); await call('stores/updateStore.ts', 'setInstallError', null); await call('stores/updateStore.ts', 'setAvailableUpdate', null); } });
 scene('shell', 'update-banner-ready', async () => {
-  await call('stores/updateStore.ts', 'setAvailableUpdate', { version: '1.0.0', current: '0.2.0', notes: 'Fixes', date: null, url: 'https://github.com/jrmy-dev/gitsu/releases', can_install: true });
+  await call('stores/updateStore.ts', 'setAvailableUpdate', { version: NEXT_VERSION, current: APP_VERSION, notes: 'Fixes', date: null, url: 'https://github.com/jrmy-dev/gitsu/releases', can_install: true });
   await call('stores/updateStore.ts', 'setInstallPhase', 'ready');
   await settle(300);
 }, { close: async () => { await call('stores/updateStore.ts', 'setInstallPhase', 'idle'); await call('stores/updateStore.ts', 'setAvailableUpdate', null); } });
@@ -782,9 +1002,11 @@ scene('shell', 'welcome-no-tabs-no-recents', async () => {
   await call('stores/repoStore.ts', 'setActiveRepoId', repoIds.aurora); await settle(800);
 } });
 scene('shell', 'missing-repo', async () => { await switchTo('gone'); }, { close: toAurora });
-scene('shell', 'missing-repo-toolbar-tooltip', async () => { await switchTo('gone'); await toolbar('Fetch').hover({ force: true }); await settle(900); }, { keepPointer: true, close: toAurora });
+// The toolbar is hidden on a missing repository: the screen's own action, hovered.
+scene('shell', 'missing-repo-locate-hover', async () => { await switchTo('gone'); await page.locator('.missing-repo').getByRole('button', { name: 'Locate…' }).hover(); await settle(900); }, { keepPointer: true, close: toAurora });
 scene('shell', 'empty-repo', async () => { await switchTo('empty'); }, { close: toAurora });
-scene('shell', 'empty-repo-sidebar-expanded', async () => { await switchTo('empty'); await expandSidebar(); }, { close: async () => { await expandSidebar(false); await call('stores/repoStore.ts', 'setSidebarSections', { local: true, remotes: true, prs: false, tags: false, stash: false, worktrees: false, submodules: false, lfs: false }); await toAurora(); } });
+// shell/39 "empty-repo-sidebar-expanded" is gone: an unborn repository hides its empty sections, so it equalled shell/38. Its number stays taken.
+counters.shell = (counters.shell ?? 0) + 1;
 scene('shell', 'sidebar-all-sections', async () => { await expandSidebar(); }, { scroll: '.sidebar-scroll' });
 scene('shell', 'sidebar-filter', async () => { await expandSidebar(); await page.locator('input[aria-label="Filter sidebar"]').fill('feat'); await settle(400); },
   { close: async () => { await page.locator('input[aria-label="Filter sidebar"]').fill(''); } });
@@ -810,10 +1032,10 @@ scene('shell', 'repo-management-project-folder', async () => {
   await settle(2000);
 }, { scroll: '.rm-view', close: async () => { await call('stores/repoLibrary.ts', 'setManagementOpen', false); await call('stores/repoLibrary.ts', 'removeProjectFolder', slash(ROOT)); } });
 const WORKSPACES = () => [
-  { id: 'ws1', name: 'Aurora', color: '#e5484d', icon: null, created_at: hours(500), updated_at: hours(4), repos: [
-    { path: slash(fx.repo), name: 'aurora', color: '#e5484d', added_at: hours(500) },
-    { path: slash(fx.ops), name: 'ops', color: '#3e63dd', added_at: hours(400) },
-    { path: slash(path.join(ROOT, 'ui-kit')), name: 'ui-kit', color: '#30a46c', added_at: hours(300) },
+  { id: 'ws1', name: 'Aurora', color: '#0090ff', icon: null, created_at: hours(500), updated_at: hours(4), repos: [
+    { path: slash(fx.repo), name: 'aurora', color: '#0090ff', added_at: hours(500) },
+    { path: slash(fx.ops), name: 'ops', color: '#46a758', added_at: hours(400) },
+    { path: slash(path.join(ROOT, 'ui-kit')), name: 'ui-kit', color: '#46a758', added_at: hours(300) },
   ] },
   { id: 'ws2', name: 'Empty workspace', color: null, icon: null, created_at: hours(50), updated_at: hours(50), repos: [] },
 ];
@@ -849,11 +1071,8 @@ scene('shell', 'drop-overlay', async () => {
     document.querySelector('.app-shell').appendChild(d);
   });
 }, { close: async () => { await page.evaluate(() => document.getElementById('audit-drop')?.remove()); } });
-scene('shell', 'zoomed-in-125', async () => {
-  await page.keyboard.press('Control+=');
-  await page.keyboard.press('Control+=');
-  await settle(800);
-}, { shotScale: 'device', close: async () => { await page.keyboard.press('Control+0'); await settle(500); } });
+scene('shell', 'zoomed-in-125', async (v) => { await zoomRealWindow(v, null); await page.keyboard.press('Control+='); await page.keyboard.press('Control+='); await settle(800); },
+  { shotScale: 'device', close: async () => { await page.keyboard.press('Control+0'); await settle(500); } });
 scene('shell', 'focus-titlebar-toolbar', async () => { await tabThrough(4); }, { keepPointer: false });
 scene('shell', 'focus-toolbar-deep', async () => { await tabThrough(12); });
 scene('shell', 'focus-sidebar', async () => { await tabThrough(3, '.sidebar'); });
@@ -972,9 +1191,9 @@ scene('graph', 'diff-inline', async () => {
 }, { close: closeAll });
 scene('graph', 'diff-split', async () => {
   await selectCommit('euro prices');
-  await page.locator('.dv-toolbar').getByRole('button', { name: 'Split', exact: true }).click();
+  await setDiffSplit(true);
   await settle(700);
-}, { close: async () => { await page.locator('.dv-toolbar').getByRole('button', { name: 'Inline', exact: true }).click().catch(() => {}); await closeAll(); } });
+}, { close: async () => { await setDiffSplit(false).catch(() => {}); await closeAll(); } });
 scene('graph', 'diff-full-file', async () => {
   await selectCommit('euro prices');
   await page.locator('.dv-toolbar').getByRole('button', { name: 'Full file', exact: true }).click();
@@ -992,9 +1211,9 @@ scene('graph', 'diff-whitespace-wrap', async () => {
 } });
 scene('graph', 'diff-blame-inline', async () => {
   await selectCommit('euro prices');
-  await toolbarAction({ name: 'Blame', exact: true }, 'Inline blame');
+  await toolbarAction({ name: /^(Inline blame|Blame)$/ }, 'Inline blame');
   await settle(900);
-}, { close: async () => { await toolbarAction({ name: 'Blame', exact: true }, 'Inline blame').catch(() => {}); await closeAll(); } });
+}, { close: async () => { await toolbarAction({ name: /^(Inline blame|Blame)$/ }, 'Inline blame').catch(() => {}); await closeAll(); } });
 scene('graph', 'diff-image', async () => { await toOps(); await selectCommit('add the logo'); await page.locator('.dv-files .dv-file', { hasText: 'logo.png' }).first().click().catch(() => {}); await settle(900); }, { close: async () => { await closeAll(); await toAurora(); } });
 scene('graph', 'diff-image-overlay', async () => {
   await toOps(); await selectCommit('new logo colour');
@@ -1006,7 +1225,8 @@ scene('graph', 'diff-large', async () => { await toOps(); await selectCommit('ge
 scene('graph', 'diff-many-files', async () => { await toOps(); await selectCommit('many files'); await settle(900); }, { scroll: '.dv-files', maxPages: 2, close: async () => { await closeAll(); await toAurora(); } });
 scene('graph', 'restore-files-dialog', async () => {
   await selectCommit('filter and highlight results');
-  await toolbarAction(/^Restore/, 'Restore…');
+  // The file-level Restore… is gone: the commit header's "Restore files…" preselects the active file.
+  await page.locator('.dv-restore-btn').click();
   await settle(600);
 }, { close: closeAll });
 scene('graph', 'file-history', async () => {
@@ -1160,11 +1380,19 @@ scene('workingtree', 'staging-folder-menu', async () => {
   await page.locator('.staging-panel').getByRole('button', { name: 'Tree', exact: true }).first().click();
   await settle(300);
   await rclick(page.locator('.staging-panel .wt-folder-row').first());
+  await page.getByRole('menuitem', { name: 'Ignore', exact: true }).first().click();
+  await settle(300);
 }, { close: async () => { await closeOverlays(); await page.locator('.staging-panel').getByRole('button', { name: 'List', exact: true }).first().click(); } });
 scene('workingtree', 'staging-filter-no-match', async () => { await page.locator('input[aria-label="Filter files"]').first().fill('zzz'); await settle(300); },
   { close: async () => { await page.locator('input[aria-label="Filter files"]').first().fill(''); } });
-scene('workingtree', 'file-menu-unstaged', async () => { await rclick(fileRow('index.ts', 'unstaged')); }, { scroll: '.wt-menu' });
-scene('workingtree', 'file-menu-untracked', async () => { await rclick(fileRow('fuzzy.test.ts', 'unstaged')); }, { scroll: '.wt-menu' });
+// The Ignore and LFS rows are submenus: open one so the capture shows its rows too.
+scene('workingtree', 'file-menu-unstaged', async () => { await rclick(fileRow('index.ts', 'unstaged')); await page.getByRole('menuitem', { name: 'Ignore', exact: true }).first().click(); await settle(300); }, { scroll: '.wt-menu' });
+scene('workingtree', 'file-menu-untracked', async () => {
+  await rclick(fileRow('fuzzy.test.ts', 'unstaged'));
+  const lfs = page.getByRole('menuitem', { name: 'Track with Git LFS', exact: true }).first();
+  await ((await lfs.isVisible().catch(() => false)) ? lfs : page.getByRole('menuitem', { name: 'Ignore', exact: true }).first()).click();
+  await settle(300);
+}, { scroll: '.wt-menu' });
 scene('workingtree', 'file-menu-staged', async () => { await rclick(fileRow('README.md', 'staged')); }, { scroll: '.wt-menu' });
 scene('workingtree', 'file-row-hover', async () => { await fileRow('index.ts', 'unstaged').hover(); await settle(800); }, { keepPointer: true });
 scene('workingtree', 'workdir-diff-unstaged', async () => { await fileRow('index.ts', 'unstaged').click(); await settle(1000); }, { close: clearSelection });
@@ -1188,9 +1416,9 @@ scene('workingtree', 'workdir-diff-untracked', async () => { await fileRow('fuzz
 scene('workingtree', 'workdir-diff-split', async () => {
   await fileRow('index.ts', 'unstaged').click();
   await settle(700);
-  await page.locator('.dv-toolbar').getByRole('button', { name: 'Split', exact: true }).click();
+  await setDiffSplit(true);
   await settle(600);
-}, { close: async () => { await page.locator('.dv-toolbar').getByRole('button', { name: 'Inline', exact: true }).click().catch(() => {}); await clearSelection(); } });
+}, { close: async () => { await setDiffSplit(false).catch(() => {}); await clearSelection(); } });
 scene('workingtree', 'workdir-diff-whitespace-notice', async () => {
   await fileRow('index.ts', 'unstaged').click();
   await settle(700);
@@ -1336,7 +1564,10 @@ scene('workingtree', 'interactive-cherry-pick-with-commits', async () => {
   await row('follow the system theme').click();
   await row('theme switcher in the header').click({ modifiers: ['Control'] });
   await settle(300);
-  await page.locator('.gr-multi-bar').getByRole('button', { name: /^Pick & reorder/ }).click();
+  // The selection bar keeps its secondary actions in "More actions for the selection" when they do not fit.
+  const pick = page.locator('.gr-multi-bar').getByRole('button', { name: /^Interactive cherry-pick/ });
+  if (await pick.isVisible().catch(() => false)) await pick.click();
+  else { await page.locator('.gr-multi-bar').getByRole('button', { name: 'More actions for the selection' }).click(); await page.getByRole('menuitem', { name: /^Interactive cherry-pick/ }).click(); }
   await settle(900);
 }, { close: async () => { await closeOverlays(); await clearSelection(); } });
 scene('workingtree', 'bisect-dialog', async () => { await toolbar('Bisect').click(); await settle(500); });
@@ -1395,21 +1626,21 @@ scene('workingtree', 'merge-conflict-selected', async () => {
 scene('workingtree', 'conflict-resolver', async () => { await toolbar('Resolve').click(); await settle(1200); }, { before: conflictState(mergeConflict), after: leaveOps });
 scene('workingtree', 'conflict-resolver-ours', async () => {
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
-  await page.locator('.conflict-chip', { hasText: /^Current$/ }).click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
+  await pickResolution('Current');
   await settle(900);
 }, { before: conflictState(mergeConflict), after: leaveOps });
 scene('workingtree', 'merge-tool', async () => {
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
-  await page.locator('.conflict-chip', { hasText: 'Merge' }).click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
+  await pickResolution('3-way merge');
   await page.getByRole('button', { name: 'Current + Incoming', exact: true }).waitFor({ timeout: 15_000 });
   await settle(900);
 }, { before: conflictState(mergeConflict), after: leaveOps });
 scene('workingtree', 'merge-tool-output-edited', async () => {
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
-  await page.locator('.conflict-chip', { hasText: 'Merge' }).click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
+  await pickResolution('3-way merge');
   await page.getByRole('button', { name: 'Current + Incoming', exact: true }).waitFor({ timeout: 15_000 });
   await page.getByRole('button', { name: 'Current + Incoming', exact: true }).click();
   await settle(700);
@@ -1420,7 +1651,7 @@ scene('workingtree', 'conflict-ai-suggestions', async () => {
     suggestions: [{ index: 0, resolution: "  { id: 'business', name: 'Business', monthly: 27, seats: 50 },\n  { id: 'enterprise', name: 'Enterprise', monthly: 99, seats: 500 },\n", explanation: 'Keep the euro price from main and the new enterprise plan from the branch.', confidence: 'high' }],
   } });
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
   await settle(600);
   await page.getByRole('button', { name: /Suggest resolution with AI/ }).click();
   await settle(1200);
@@ -1455,7 +1686,7 @@ scene('workingtree', 'submodule-edit', async () => {
   await settle(600);
 }, { close: async () => { await closeOverlays(); await collapseSections(); await toAurora(); } });
 scene('workingtree', 'submodule-settings', async () => { await toOps(); await palette('Submodule settings…'); }, { close: async () => { await closeOverlays(); await toAurora(); } });
-scene('workingtree', 'gitflow-init', async () => { await toOps(); await palette('GitFlow: Initialize / settings…'); await settle(600); }, { close: async () => { await closeOverlays(); await toAurora(); } });
+scene('workingtree', 'gitflow-init', async () => { await toOps(); await palette('GitFlow: Initialize…'); await settle(600); }, { close: async () => { await closeOverlays(); await toAurora(); } });
 scene('workingtree', 'gitflow-section', async () => { await toOps(); await expandSidebar(); await page.locator('.sidebar-section[data-section=gitflow]').scrollIntoViewIfNeeded(); await settle(400); },
   { before: () => { for (const [k, v] of [['gitflow.branch.master', 'main'], ['gitflow.branch.develop', 'develop'], ['gitflow.prefix.feature', 'feature/'], ['gitflow.prefix.release', 'release/'], ['gitflow.prefix.hotfix', 'hotfix/'], ['gitflow.prefix.support', 'support/'], ['gitflow.prefix.versiontag', 'v']]) git(fx.ops, ['config', k, v]); try { git(fx.ops, ['branch', 'develop', 'main']); } catch {} },
     after: () => { try { git(fx.ops, ['config', '--remove-section', 'gitflow.branch']); git(fx.ops, ['config', '--remove-section', 'gitflow.prefix']); git(fx.ops, ['branch', '-D', 'develop']); } catch {} },
@@ -1500,7 +1731,8 @@ scene('workingtree', 'focus-staging', async () => { await page.keyboard.press('T
 scene('workingtree', 'focus-composer', async () => { await page.keyboard.press('Tab'); await page.locator('.composer-subject-input').focus(); await settle(250); });
 
 // ── settings ──
-const SETTINGS_TABS = ['appearance', 'editor', 'graph', 'terminal', 'agents', 'general', 'git', 'gitconfig', 'signing', 'tools', 'ssh', 'ai', 'accounts', 'shortcuts', 'about'];
+// Settings nav order.
+const SETTINGS_TABS = ['general', 'appearance', 'editor', 'graph', 'terminal', 'shortcuts', 'git', 'gitconfig', 'signing', 'tools', 'ssh', 'accounts', 'ai', 'agents', 'about'];
 for (const tab of SETTINGS_TABS) {
   scene('settings', `tab-${tab}`, async () => { await openModalDirect('settings', tab); await settle(900); }, { scroll: '.modal-body' });
 }
@@ -1509,8 +1741,9 @@ scene('settings', 'appearance-custom-date', async () => {
   await page.locator('[aria-label="Date format"]').selectOption('custom').catch(() => {});
   await settle(400);
 }, { scroll: '.modal-body', close: async () => { await page.locator('[aria-label="Date format"]').selectOption(saved.settings.date_format ?? 'relative').catch(() => {}); await closeOverlays(); } });
+// Auto-fetch moved to the top of the Git tab.
 scene('settings', 'general-autofetch-invalid', async () => {
-  await openModalDirect('settings', 'general');
+  await openModalDirect('settings', 'git');
   await page.locator('#settings-autofetch').fill('10');
   await settle(400);
 });
@@ -1574,12 +1807,11 @@ scene('settings', 'shortcuts-conflict', async () => {
   await settle(500);
 }, { close: async () => { await page.locator('.modal-body').getByRole('button', { name: 'Dismiss' }).click().catch(() => {}); await page.keyboard.press('Escape'); await settle(200); await closeOverlays(); } });
 scene('settings', 'about-check-result', async () => {
-  await mock({ cmd_check_for_update: null });
   await openModalDirect('settings', 'about');
   await page.locator('.modal-body').getByRole('button', { name: /^Check for updates$/ }).click();
   await page.locator('.modal-body [role=status]').waitFor();
   await settle(500);
-}, { close: async () => { await closeOverlays(); await unmock('cmd_check_for_update'); } });
+});
 scene('settings', 'reset-all-confirm', async () => {
   await openModalDirect('settings', 'appearance');
   await page.locator('.settings-reset-btn').click();
@@ -1587,20 +1819,20 @@ scene('settings', 'reset-all-confirm', async () => {
 }, { close: async () => { await page.locator('.confirm-cancel').click().catch(() => {}); await closeOverlays(); } });
 scene('settings', 'repo-settings', async () => { await palette('Repository settings…'); await settle(800); }, { scroll: '.modal-body' });
 scene('settings', 'repo-settings-from-sidebar', async () => { await page.locator('.sidebar-repo-settings').click(); await settle(800); });
-scene('settings', 'ai-provider', async () => { await mockAI(); await palette('AI provider settings…'); await settle(1000); }, { scroll: '.modal-body', close: async () => { await closeOverlays(); await unmockAI(); } });
+scene('settings', 'ai-provider', async () => { await mockAI(); await openModalDirect('settings', 'ai'); await settle(1000); }, { scroll: '.modal-body', close: async () => { await closeOverlays(); await unmockAI(); } });
 scene('settings', 'ai-provider-not-configured', async () => {
   await mockAI({ cmd_get_ai_settings: { provider: 'openai', model: '', base_url: null, template: null, has_key: false } });
-  await palette('AI provider settings…');
+  await openModalDirect('settings', 'ai');
   await settle(1000);
 }, { scroll: '.modal-body', close: async () => { await closeOverlays(); await unmockAI(); } });
 scene('settings', 'ai-provider-test-failed', async () => {
   await mockAI({ cmd_test_ai_connection: { __error: '401 Unauthorized: invalid API key' } });
-  await palette('AI provider settings…');
+  await openModalDirect('settings', 'ai');
   await settle(800);
   await page.locator('[role=dialog]').getByRole('button', { name: /Test connection/ }).click().catch(() => {});
   await settle(1000);
 }, { close: async () => { await closeOverlays(); await unmockAI(); } });
-scene('settings', 'ai-message-styles', async () => { await mockAI(); await palette('AI: Message styles and instructions…'); await settle(1000); }, { scroll: '.modal-body', close: async () => { await closeOverlays(); await unmockAI(); } });
+scene('settings', 'ai-message-styles', async () => { await mockAI(); await palette('AI: Styles and instructions…'); await settle(1000); }, { scroll: '.modal-body', close: async () => { await closeOverlays(); await unmockAI(); } });
 scene('settings', 'focus-settings-nav', async () => {
   await openModalDirect('settings', 'appearance');
   // Tab counts depend on the layout: press once so focus-visible applies, then focus the active nav tab.
@@ -1608,7 +1840,7 @@ scene('settings', 'focus-settings-nav', async () => {
   await page.locator('.settings-nav [role=tab][aria-selected=true]').focus();
   await settle(250);
 });
-scene('settings', 'focus-settings-content', async () => { await openModalDirect('settings', 'general'); await page.locator('#settings-autofetch').focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await settle(250); });
+scene('settings', 'focus-settings-content', async () => { await openModalDirect('settings', 'git'); await page.locator('#settings-autofetch').focus(); await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await settle(250); });
 
 // ── integrations ──
 scene('integrations', 'pr-panel-no-hosted-remote', async () => { await toolbar('Pull requests').click(); await settle(1200); });
@@ -1669,17 +1901,17 @@ scene('integrations', 'pr-create-form', async () => {
   await page.locator('.pr-slideover').getByRole('button', { name: /^New/ }).first().click();
   await settle(1200);
 }, { scroll: '.pr-slideover', close: async () => { await closeOverlays(); await unmockHosting(); await unmockAI(); } });
-scene('integrations', 'issues', async () => { await mockHosting(); await palette('Issues…'); await settle(1500); }, { close: async () => { await closeOverlays(); await unmockHosting(); } });
+scene('integrations', 'issues', async () => { await withHostedOrigin(); await palette('Issues…'); await settle(1500); }, { close: leaveHostedOrigin });
 scene('integrations', 'issue-detail', async () => {
-  await mockHosting();
+  await withHostedOrigin();
   await palette('Issues…');
   await settle(1200);
   await page.locator('[role=dialog]').getByText('Search should tolerate typos').first().click();
   await settle(1200);
-}, { scroll: '[role=dialog] .modal-body', close: async () => { await closeOverlays(); await unmockHosting(); } });
-scene('integrations', 'issue-new', async () => { await mockHosting(); await palette('New issue…'); await settle(1500); }, { close: async () => { await closeOverlays(); await unmockHosting(); } });
-scene('integrations', 'issues-not-connected', async () => { await mockHosting({ cmd_is_provider_authenticated: false }); await palette('Issues…'); await settle(1200); },
-  { toasts: true, close: async () => { await closeOverlays(); await unmockHosting(); } });
+}, { scroll: '[role=dialog] .modal-body', close: leaveHostedOrigin });
+scene('integrations', 'issue-new', async () => { await withHostedOrigin(); await palette('New issue…'); await settle(1500); }, { close: leaveHostedOrigin });
+scene('integrations', 'issues-not-connected', async () => { await withHostedOrigin({ cmd_is_provider_authenticated: false, cmd_get_provider_user: null }); await palette('Issues…'); await settle(1200); },
+  { toasts: true, close: leaveHostedOrigin });
 scene('integrations', 'launchpad', async () => { await mockHosting(); await palette('Launchpad…'); await settle(1500); }, { scroll: '[role=dialog] .modal-body', close: async () => { await closeOverlays(); await unmockHosting(); } });
 scene('integrations', 'launchpad-no-account', async () => { await mockHosting({ cmd_is_provider_authenticated: false }); await palette('Launchpad…'); await settle(1500); }, { close: async () => { await closeOverlays(); await unmockHosting(); } });
 scene('integrations', 'launchpad-error', async () => { await mockHosting({ cmd_launchpad: { __error: 'Bad credentials (401)' } }); await palette('Launchpad…'); await settle(1500); }, { close: async () => { await closeOverlays(); await unmockHosting(); } });
@@ -1702,7 +1934,8 @@ scene('integrations', 'ai-compose-error', async () => {
   await composeButton().click();
   await settle(1500);
 }, { close: async () => { await closeOverlays(); await unmockAI(); } });
-scene('integrations', 'ai-recompose', async () => { await mockAI(); await palette('AI: Recompose unpushed commits…'); await settle(1500); }, { close: async () => { await closeOverlays(); await unmockAI(); } });
+// The subtitle counts the draft's commits: three, as many as the proposed groups.
+scene('integrations', 'ai-recompose', async () => { await mockAI({ cmd_ai_compose_prepare: { ...composeDraft(), base: sha('HEAD~3'), commits: [sha('HEAD~2'), sha('HEAD~1'), sha('HEAD')] } }); await palette('AI: Recompose unpushed commits…'); await settle(1500); }, { close: async () => { await closeOverlays(); await unmockAI(); } });
 scene('integrations', 'terminal', async () => {
   await toolbar('Terminal').click();
   await page.locator('.xterm').waitFor();
@@ -1715,13 +1948,27 @@ scene('integrations', 'terminal-context-menu', async () => {
   await settle(600);
   await rclick(page.locator('.terminal-body').first());
 }, { close: async () => { await closeOverlays(); await toolbar('Terminal').click(); } });
+/**
+ * PSReadLine predicts from the user's real history: turn predictions and saving off and clear the
+ * session's copy before typing. The terminal setting cannot pass -NoProfile (the shell is spawned without
+ * arguments). "token" in the trailing comment makes PSReadLine's default history handler keep this line in
+ * memory only, so it never reaches the user's history file. Other shells ignore the line's error.
+ */
+const quietPowerShell = async () => {
+  await page.keyboard.type('Set-PSReadLineOption -HistorySaveStyle SaveNothing -PredictionSource None; [Microsoft.PowerShell.PSConsoleReadLine]::ClearHistory(); Clear-Host # token');
+  await page.keyboard.press('Enter');
+  await settle(1200);
+};
 scene('integrations', 'terminal-git-completion', async () => {
   await toolbar('Terminal').click();
   await page.locator('.xterm').click();
   await page.locator('.xterm-rows', { hasText: /[>$#]\s*$/m }).waitFor({ timeout: 30_000 }).catch(() => {});
+  await quietPowerShell();
   await page.keyboard.type('git che');
-  await settle(1000);
-}, { close: async () => { await page.keyboard.press('Escape'); await page.keyboard.press('Control+c'); await toolbar('Terminal').click(); } });
+  await page.locator('.terminal-complete').waitFor({ timeout: 10_000 });
+  await settle(400);
+  // No Escape on close: it remembers the dismissed line, so the next variant's identical 'git che' would show no popup.
+}, { close: async () => { await page.keyboard.press('Control+c'); await toolbar('Terminal').click(); } });
 scene('integrations', 'terminal-maximized', async () => {
   await toolbar('Terminal').click();
   await page.locator('.xterm').waitFor();
@@ -1734,7 +1981,8 @@ scene('integrations', 'agents-panel', async () => { await toolbar('Agents').clic
 scene('integrations', 'agents-new-session', async () => {
   await toolbar('Agents').click();
   await page.locator('.agents-panel').getByRole('button', { name: 'New agent session' }).click();
-  await settle(900);
+  await page.locator('.agents-panel form.agent-new #agent-pick').waitFor({ timeout: 10_000 });
+  await settle(500);
 }, { scroll: '.agents-panel', close: async () => { await closeOverlays(); } });
 scene('integrations', 'focus-pr-panel', async () => { await mockHosting(); await toolbar('Pull requests').click(); await settle(900); await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await settle(250); },
   { close: async () => { await closeOverlays(); await unmockHosting(); } });
@@ -1748,10 +1996,12 @@ scene('dialogs', 'clone-invalid-url', async () => {
   await dialog().locator('input').first().fill('not a url');
   await settle(400);
 });
-scene('dialogs', 'clone-account-browser', async () => {
-  await mockHosting();
+scene('dialogs', 'clone-account-browser-no-account', async () => {
+  await mockHosting({ cmd_is_provider_authenticated: false, cmd_get_provider_user: null });
   await palette('Clone repository…');
   await settle(1500);
+  await dialog().locator('summary', { hasText: /^Browse repositories/ }).click();
+  await settle(900);
 }, { scroll: '[role=dialog] .modal-body', close: async () => { await closeOverlays(); await unmockHosting(); } });
 scene('dialogs', 'init-repository', async () => { await palette('New repository…'); await settle(900); }, { scroll: '[role=dialog] .modal-body' });
 scene('dialogs', 'init-repository-invalid', async () => {
@@ -1787,13 +2037,17 @@ scene('dialogs', 'rename-branch', async () => {
 });
 scene('dialogs', 'delete-branch-confirm', async () => {
   await rclick(sbRow('sidebar-branch-row', 'feature/charts'));
-  await page.locator('.sb-ctx-menu').getByText(/^Delete…|^Delete$/).first().click();
+  await page.locator('.sb-ctx-menu').getByText(/^Delete branch…|^Delete…|^Delete$/).first().click();
   await settle(400);
 });
+// The row exists only for a branch with an upstream; feature/dark-mode has one but is checked out in a worktree.
 scene('dialogs', 'delete-branch-and-remote-confirm', async () => {
-  await rclick(sbRow('sidebar-branch-row', 'feature/dark-mode'));
-  await page.locator('.sb-ctx-menu').getByText(/^Delete local and /).first().click();
+  await rclick(sbRow('sidebar-branch-row', 'feature/charts'));
+  await page.locator('.sb-ctx-menu').getByText('Delete branch and its remote branch…', { exact: true }).first().click();
   await settle(400);
+}, {
+  before: async () => { git(fx.repo, ['branch', '-q', '--set-upstream-to=origin/feature/charts', 'feature/charts']); await call('stores/repoStore.ts', 'notifyRepoChanged'); await settle(1200); },
+  after: async () => { try { git(fx.repo, ['branch', '-q', '--unset-upstream', 'feature/charts']); } catch {} await call('stores/repoStore.ts', 'notifyRepoChanged'); await settle(800); },
 });
 scene('dialogs', 'delete-tag-confirm', async () => {
   await rclick(pill('v1.0.0'));
@@ -1825,7 +2079,9 @@ scene('dialogs', 'create-branch-here-prompt', async () => {
   await page.getByRole('menuitem', { name: /^Create branch here/ }).click();
   await settle(400);
 });
-scene('dialogs', 'undo-confirm', async () => { await toolbar('Undo').click(); await settle(400); });
+// The fixture's last HEAD entry is Discard all's no-op `reset --hard HEAD`, which Undo now refuses: show the
+// plan the backend writes after a local commit.
+scene('dialogs', 'undo-confirm', async () => { await withUndo(UNDO_PLANS.head); await undoButton().click(); await settle(700); }, { close: () => leaveUndo() });
 scene('dialogs', 'force-push-confirm', async () => { await palette('Force push…'); await settle(400); });
 scene('dialogs', 'push-to', async () => { await palette('Push to…'); await settle(800); });
 scene('dialogs', 'set-upstream', async () => { await palette('Set upstream of current branch…'); await settle(800); });
@@ -1878,21 +2134,21 @@ scene('dialogs', 'credential-certificate', async () => {
   await call('stores/credentialPrompts.ts', 'receiveRequest', { id: 'audit-6', notice: false, kind: 'certificate', host: 'git.corp.local', fingerprint: 'SHA256:9F:86:D0:81:88:4C:7D:65:9A:2F:EA:A0:C5:5A:D0:15:A3:BF:4F:1B:2B:0B:82:2C:D1:5D:6C:15:B0:F0:0A:08', subject: 'CN=git.corp.local', issuer: 'CN=Corp Internal CA' });
   await settle(500);
 }, { close: async () => { await call('stores/credentialPrompts.ts', 'closeRequest', 'audit-6'); } });
-scene('dialogs', 'credential-notice', async () => {
-  await call('stores/credentialPrompts.ts', 'receiveRequest', { id: 'audit-7', notice: true, kind: 'unknown_host_key', host: 'github.com', port: 22, key_type: 'ssh-ed25519', fingerprint: 'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU', other_key_types: [] });
-  await settle(500);
-}, { close: async () => { await call('stores/credentialPrompts.ts', 'closeRequest', 'audit-7'); } });
+// dialogs/38 "credential-notice" is gone (a notice nobody can answer, art-dialogs-134): its number stays taken so later scenes keep theirs.
+counters.dialogs = (counters.dialogs ?? 0) + 1;
+// Same confirm as stores/repoStore.ts trustAndRetry (not exported), for a folder outside WSL.
 scene('dialogs', 'trust-repository-confirm', async () => {
   await page.evaluate(async (url) => { (await window.__appImport(url)).confirm({
     title: 'Trust this repository?',
-    message: 'This folder belongs to another user, so Git refuses to open it until you trust it. Trusting adds it to safe.directory in your global Git config (for this folder only). Only trust repositories whose content you trust: their configuration can run commands.',
-    detail: 'D:/shared/aurora\nrepository path \'D:/shared/aurora/\' is not owned by current user',
+    message: 'This folder belongs to another user, so Git refuses to open it until you trust it. Trusting adds this folder to safe.directory in your global Git config.\nOnly trust repositories whose content you trust: their configuration can run commands.',
+    detail: 'D:/shared/aurora',
     confirmLabel: 'Trust and open',
+    warn: true,
   }); }, appModule('components/ConfirmDialog.tsx'));
   await settle(400);
 }, { close: async () => { await page.locator('.confirm-cancel').click().catch(() => {}); } });
 scene('dialogs', 'focus-dialog-new-branch', async () => { await toolbar('New branch').click(); await settle(300); await page.keyboard.press('Tab'); await page.keyboard.press('Tab'); await settle(250); });
-scene('dialogs', 'focus-confirm', async () => { await toolbar('Undo').click(); await settle(300); await page.keyboard.press('Tab'); await settle(250); });
+scene('dialogs', 'focus-confirm', async () => { await withUndo(UNDO_PLANS.head); await undoButton().click(); await settle(500); await page.keyboard.press('Tab'); await settle(250); }, { close: () => leaveUndo() });
 
 // ── extra states ──
 // Worktree tabs of one repository are grouped by default; hovering the first tab of the group reveals its label.
@@ -1946,8 +2202,16 @@ scene('dialogs', 'rewrite-published-confirm', async () => {
   await page.getByRole('menuitem', { name: /^Reword/ }).click();
   await settle(600);
 });
-scene('dialogs', 'publish-branch-confirm', async () => { await toolbar('Push').click(); await settle(600); }, {
+// The confirm follows the backend's missing-upstream refusal: answer the first push with it (nothing is pushed).
+scene('dialogs', 'publish-branch-confirm', async () => {
+  await mock({ cmd_push: { __error: "'audit/publish' has no upstream branch" } });
+  await toolbar('Push').click();
+  await page.locator('.confirm-ok', { hasText: 'Publish branch' }).waitFor({ timeout: 8000 });
+  await settle(400);
+  if (await page.locator('.toolbar-cancel-btn').count()) throw new Error('the toolbar shows a running push while the publish question is open');
+}, {
   before: async () => { opsReset(); git(fx.ops, ['checkout', '-q', '-b', 'audit/publish']); await toOps(); await refresh(); await settle(800); },
+  close: async () => { await page.locator('.confirm-cancel').click().catch(() => {}); await unmock('cmd_push'); await closeOverlays(); },
   after: async () => { await leaveOps(); try { git(fx.ops, ['branch', '-D', 'audit/publish']); } catch {} },
 });
 scene('dialogs', 'delete-workspace-confirm', async () => {
@@ -1955,7 +2219,7 @@ scene('dialogs', 'delete-workspace-confirm', async () => {
   await call('stores/repoLibrary.ts', 'loadWorkspaces');
   await page.locator('.repo-tab-new[aria-label="Repository management"]').click();
   await settle(800);
-  await page.locator('.rm-ws-card').first().getByRole('button', { name: 'Delete' }).click();
+  await page.locator('.rm-ws-card').first().locator('.rm-ws-more').click(); await page.getByRole('menuitem', { name: 'Delete…' }).click();
   await settle(400);
 }, { close: async () => { await page.locator('.confirm-cancel').click().catch(() => {}); await call('stores/repoLibrary.ts', 'setManagementOpen', false); } });
 
@@ -1965,8 +2229,10 @@ scene('dialogs', 'delete-workspace-confirm', async () => {
 // of the earlier scenes do not shift.
 const sbItem = (re) => page.locator('.sb-ctx-menu').getByText(re).first();
 const menuItem = (re) => page.getByRole('menuitem', { name: re }).first();
+/** Opens a submenu row of the open context menu (Ignore, Track with Git LFS). */
+const openSubmenu = async (name) => { await page.getByRole('menuitem', { name, exact: true }).first().click(); await settle(300); };
 // The label switches between "Compose commits" and "Compose" with the panel width: select by title.
-const composeButton = () => page.locator('.ai-working-bar button[title^="Split the working changes"]');
+const composeButton = () => page.locator('.ai-working-bar button:is([title^="Split the working changes"], [data-tip^="Split the working changes"])');
 // A plain click on a branch row drops the sidebar's Ctrl / Shift multi-selection (it is local to the component).
 // The first Ctrl+click seeds the selection with the previous anchor, so anchor on a plain click first.
 const selectTwoBranches = async () => {
@@ -1990,17 +2256,19 @@ for (const [name, title] of [
   ['blame', 'Blame file…'],
   ['fast-forward-branch', 'Fast-forward branch…'],
   ['delete-branch', 'Delete branch…'],
-  ['checkout-remote', 'Checkout remote branch…'],
+  ['checkout-remote', 'Check out remote branch…'],
   ['push-tag', 'Push tag…'],
   ['delete-remote-tag', 'Delete remote tag…'],
   ['edit-remote', 'Edit remote…'],
   ['fork-remote', 'Fork repository…'],
 ]) {
-  scene('shell', `command-palette-picker-${name}`, async () => { await palette(title); });
+  // Fork needs a hosted remote: the demo repository's own origin is a local folder.
+  if (name === 'fork-remote') scene('shell', `command-palette-picker-${name}`, async () => { await withHostedOrigin(); await palette(title); }, { close: leaveHostedOrigin });
+  else scene('shell', `command-palette-picker-${name}`, async () => { await palette(title); });
 }
 scene('shell', 'command-palette-picker-lfs-untrack', async () => { await toOps(); await palette('Git LFS: Untrack pattern…'); await page.getByText('Loading…').first().waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => {}); await settle(300); }, { close: async () => { await closeOverlays(); await toAurora(); } });
 scene('shell', 'command-palette-picker-no-match', async () => {
-  await palette('Checkout branch…');
+  await palette('Check out branch…');
   await page.locator('[role=dialog] input').first().fill('zzz-nothing');
   await settle(400);
 });
@@ -2033,7 +2301,7 @@ scene('shell', 'workspace-editor-edit', async () => {
   await call('stores/repoLibrary.ts', 'loadWorkspaces');
   await page.locator('.repo-tab-new[aria-label="Repository management"]').click();
   await settle(800);
-  await page.locator('.rm-ws-card').first().getByRole('button', { name: 'Edit' }).click();
+  await page.locator('.rm-ws-card').first().locator('.rm-ws-more').click(); await page.getByRole('menuitem', { name: 'Edit…' }).click();
   await settle(700);
 }, { close: async () => { await closeOverlays(); await call('stores/repoLibrary.ts', 'setManagementOpen', false); } });
 scene('shell', 'sidebar-tags-hidden', async () => {
@@ -2070,17 +2338,17 @@ const openHistory = async () => {
 };
 scene('graph', 'file-history-restore-this-version', async () => {
   await openHistory();
-  await page.getByRole('button', { name: 'Restore this version', exact: true }).click();
+  await toolbarAction({ name: 'Restore this version', exact: true }, 'Restore this version');
   await settle(700);
 }, { close: closeAll });
 scene('graph', 'file-history-view-file-at-commit', async () => {
   await openHistory();
-  await page.getByRole('button', { name: 'View file', exact: true }).first().click();
+  await toolbarAction({ name: 'View file', exact: true }, 'View file');
   await settle(1000);
 }, { close: closeAll });
 scene('graph', 'file-history-blame-here', async () => {
   await openHistory();
-  await page.getByRole('button', { name: 'Blame here', exact: true }).click();
+  await toolbarAction({ name: 'Blame at this commit', exact: true }, 'Blame at this commit');
   await settle(1200);
 }, { close: closeAll });
 scene('graph', 'diff-toolbar-more-menu', async () => {
@@ -2114,12 +2382,14 @@ scene('workingtree', 'staging-folder-ignore-untrack-confirm', async () => {
   await stagingView('Tree');
   await settle(300);
   await rclick(page.locator('.staging-panel .wt-folder-row').first());
-  await menuItem(/^Ignore folder and stop tracking/).click();
+  await openSubmenu('Ignore');
+  await menuItem(/^Ignore and stop tracking this folder/).click();
   await settle(500);
 }, { close: async () => { await closeOverlays(); await stagingView('List'); } });
 scene('workingtree', 'file-ignore-untrack-confirm', async () => {
   await rclick(fileRow('index.ts', 'unstaged'));
-  await menuItem(/^Stop tracking and ignore This file/).click();
+  await openSubmenu('Ignore');
+  await menuItem(/^Ignore and stop tracking This file/).click();
   await settle(500);
 });
 scene('workingtree', 'file-stash-prompt', async () => {
@@ -2129,7 +2399,7 @@ scene('workingtree', 'file-stash-prompt', async () => {
 });
 scene('workingtree', 'file-rename-prompt', async () => {
   await rclick(fileRow('index.ts', 'unstaged'));
-  await menuItem(/^Rename \/ move/).click();
+  await menuItem(/^Rename or move/).click();
   await settle(500);
 });
 scene('workingtree', 'file-delete-confirm', async () => {
@@ -2173,7 +2443,7 @@ scene('workingtree', 'workdir-diff-discard-hunk-confirm', async () => {
 scene('workingtree', 'workdir-diff-delete-untracked-confirm', async () => {
   await fileRow('fuzzy.test.ts', 'unstaged').click();
   await settle(900);
-  await page.locator('.dv-toolbar').getByRole('button', { name: 'Delete permanently…', exact: true }).click();
+  await toolbarAction({ name: 'Delete from disk…', exact: true }, 'Delete from disk…');
   await settle(400);
 }, { close: async () => { await closeOverlays(); await clearSelection(); } });
 scene('workingtree', 'workdir-diff-staged-discard-confirm', async () => {
@@ -2231,19 +2501,19 @@ scene('workingtree', 'conflict-bulk-ours-confirm', async () => {
 }, { before: conflictState(mergeConflict), after: leaveOps, close: async () => { await closeOverlays(); await page.locator('.staging-panel').getByRole('button', { name: 'Clear' }).click().catch(() => {}); } });
 scene('workingtree', 'conflict-resolver-both', async () => {
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
-  await page.locator('.conflict-chip', { hasText: 'Both' }).click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
+  await pickResolution('Both');
   await settle(900);
 }, { before: conflictState(mergeConflict), after: leaveOps });
 scene('workingtree', 'conflict-resolver-edit', async () => {
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
-  await page.locator('.conflict-chip', { hasText: 'Edit' }).click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
+  await pickResolution('Edit');
   await settle(1200);
 }, { before: conflictState(mergeConflict), after: leaveOps });
 scene('workingtree', 'conflict-resolver-markers-remain-confirm', async () => {
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
   await settle(900);
   await page.getByRole('button', { name: 'Keep file as is', exact: true }).click();
   await settle(500);
@@ -2252,10 +2522,12 @@ scene('workingtree', 'conflict-resolver-all-resolved', async () => {
   // Resolving the file ends the conflict: rebuild it for every variant, not once in `before`.
   await conflictState(mergeConflict)();
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
-  await page.locator('.conflict-chip', { hasText: /^Current$/ }).click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
+  await pickResolution('Current');
   await page.locator('.conflict-resolve-btn', { hasText: 'Mark resolved' }).click();
-  await page.locator('.conflict-commit-box').waitFor({ timeout: 15_000 });
+  // The resolver closes and the composer takes the commit, focused and prefilled with Git's message.
+  await page.locator('.conflict-resolver').waitFor({ state: 'detached', timeout: 15_000 });
+  await page.waitForFunction(() => document.activeElement?.matches('.composer-subject-input') && !!document.activeElement.value, null, { timeout: 15_000 });
   await settle(600);
 }, { after: leaveOps });
 scene('workingtree', 'conflict-resolver-abort-confirm', async () => {
@@ -2276,6 +2548,8 @@ scene('workingtree', 'revert-abort-confirm', async () => { await page.locator('.
 });
 
 // settings: account forms, Git profiles, key binding reset
+/** The field error is the subject of the invalid-form scenes: centre it, whatever the panel height. */
+const scrollFormError = async () => { await page.evaluate(() => document.querySelector('.modal-body .form-error')?.scrollIntoView({ block: 'center' })).catch(() => {}); await settle(400); };
 const notConnected = { cmd_get_provider_user: null, cmd_is_provider_authenticated: false, cmd_list_provider_hosts: [] };
 const unmockAccounts = (...extra) => unmock('cmd_get_provider_user', 'cmd_is_provider_authenticated', 'cmd_list_provider_hosts', ...extra);
 scene('settings', 'accounts-token-rejected', async () => {
@@ -2293,7 +2567,7 @@ scene('settings', 'accounts-self-hosted-insecure-url', async () => {
   await page.getByLabel('Server address').fill('http://git.example.com');
   await page.getByLabel('Personal access token').fill('glpat-example');
   await page.getByLabel('Server address').scrollIntoViewIfNeeded();
-  await settle(500);
+  await scrollFormError();
 }, { close: async () => { await closeOverlays(); await unmockAccounts(); } });
 const PROFILES = [
   { id: 'p1', name: 'Alex Rivera', email: 'alex@aurora.dev', sign_with_gpg: false, gpg_key_id: null },
@@ -2311,11 +2585,11 @@ scene('settings', 'accounts-git-profiles', openProfiles, { close: leaveProfiles 
 scene('settings', 'accounts-git-profile-editor-invalid', async () => {
   await openProfiles();
   await page.getByRole('button', { name: 'New profile', exact: true }).click();
-  await page.getByLabel('Name (user.name)').fill('Alex Rivera');
-  await page.getByLabel('Email (user.email)').fill('not-an-email');
-  await page.getByLabel('Sign commits with GPG').check();
+  await page.locator('#profile-name').fill('Alex Rivera');
+  await page.locator('#profile-email').fill('not-an-email');
+  await page.locator('.gp-editor').getByLabel('Sign commits', { exact: true }).check();
   await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await settle(500);
+  await scrollFormError();
 }, { close: leaveProfiles });
 scene('settings', 'accounts-git-profile-delete-confirm', async () => {
   await openProfiles();
@@ -2350,7 +2624,7 @@ scene('integrations', 'pr-view-merge-confirm', async () => {
 scene('integrations', 'pr-view-close-confirm', async () => {
   await mockHosting();
   await openPr();
-  await dialog().locator('button.danger', { hasText: /^Close/ }).click();
+  await dialog().getByRole('button', { name: /^Close pull request/ }).first().click();
   await settle(400);
 }, { close: leaveHosting });
 scene('integrations', 'pr-view-review-comment', async () => {
@@ -2408,37 +2682,40 @@ scene('integrations', 'pr-create-form-ai-summary', async () => {
   await settle(900);
   await page.getByPlaceholder('Short summary of the change').fill('Fuzzy search in every list');
   await page.locator('.pr-generate-btn').click();
-  await settle(1200);
+  await page.waitForFunction(() => [...document.querySelectorAll('.pr-slideover textarea')].some(t => t.value.includes('Letters of the query')), null, { timeout: 8000 });
+  await settle(600);
 }, { scroll: '.pr-slideover', close: async () => { await leaveHosting(); await unmockAI(); } });
 scene('integrations', 'issues-no-match', async () => {
-  await mockHosting();
-  await palette('Issues…');
-  await settle(1200);
+  await withHostedOrigin();
+  await toolbar('Pull requests').click();
+  await page.locator('.pr-slideover .pr-header-nav', { hasText: /^Issues$/ }).click();
+  await page.getByLabel('Search issues').waitFor();
+  await settle(800);
   await page.getByLabel('Search issues').fill('zzz-nothing');
   await settle(500);
-}, { close: leaveHosting });
-scene('integrations', 'issues-empty', async () => { await mockHosting({ cmd_list_issues: { issues: [], has_more: false, page: 1 } }); await palette('Issues…'); await settle(1200); }, { close: leaveHosting });
+}, { close: leaveHostedOrigin });
+scene('integrations', 'issues-empty', async () => { await withHostedOrigin({ cmd_list_issues: { issues: [], has_more: false, page: 1 } }); await palette('Issues…'); await settle(1200); }, { close: leaveHostedOrigin });
 scene('integrations', 'issues-error', async () => {
-  await mockHosting({ cmd_list_issues: { __error: 'GitHub API rate limit exceeded (resets in 12 minutes)' } });
+  await withHostedOrigin({ cmd_list_issues: { __error: 'GitHub API rate limit exceeded (resets in 12 minutes)' } });
   await palette('Issues…');
   await settle(1200);
-}, { close: leaveHosting });
+}, { close: leaveHostedOrigin });
 scene('integrations', 'issues-closed-filter', async () => {
-  await mockHosting();
+  await withHostedOrigin();
   await palette('Issues…');
   await settle(1200);
   await page.getByLabel('State', { exact: true }).selectOption('closed');
   await settle(800);
-}, { close: leaveHosting });
+}, { close: leaveHostedOrigin });
 scene('integrations', 'issue-create-branch', async () => {
-  await mockHosting();
+  await withHostedOrigin();
   await palette('Issues…');
   await settle(1200);
   await dialog().getByText('Search should tolerate typos').first().click();
   await settle(900);
   await dialog().getByRole('button', { name: 'Create branch…' }).click();
   await settle(500);
-}, { scroll: '[role=dialog] .modal-body', close: leaveHosting });
+}, { scroll: '[role=dialog] .modal-body', close: leaveHostedOrigin });
 scene('integrations', 'launchpad-issues', async () => {
   await mockHosting();
   await palette('Launchpad…');
@@ -2456,6 +2733,7 @@ scene('integrations', 'launchpad-no-match', async () => {
 scene('integrations', 'ai-explain-commit', async () => {
   await mockAI();
   await rclick(row('tighter spacing'));
+  await openSubmenu('AI');
   await menuItem(/^Explain with AI/).click();
   await settle(1500);
 }, { close: async () => { await closeOverlays(); await unmockAI(); await clearSelection(); } });
@@ -2496,7 +2774,7 @@ scene('integrations', 'agents-new-session-custom-command', async () => {
   await toolbar('Agents').click();
   await page.locator('.agents-panel').getByRole('button', { name: 'New agent session' }).click();
   await settle(700);
-  await page.locator('#agent-pick').selectOption({ label: 'Custom command…' });
+  await page.locator('#agent-pick').selectOption({ label: 'Custom command' });
   await page.getByLabel('Custom command').fill('aider');
   await settle(400);
 }, { scroll: '.agents-panel', close: async () => { await closeOverlays(); } });
@@ -2556,14 +2834,14 @@ scene('dialogs', 'stash-rename-prompt', async () => {
 scene('dialogs', 'stash-pop-uncommitted-choice', async () => {
   await expandSidebar();
   await rclick(page.locator('.sidebar-stash-row').first());
-  await page.locator('.sb-ctx-menu').getByText('Pop', { exact: true }).click();
+  await page.locator('.sb-ctx-menu').getByText('Pop stash', { exact: true }).click();
   await settle(700);
 }, { close: leaveSidebar });
 scene('dialogs', 'stash-actions-rename-prompt', async () => {
   await expandSidebar();
   await page.locator('.sidebar-stash-row').first().click();
   await settle(800);
-  await dialog().getByRole('button', { name: 'Rename…' }).click();
+  await dialog().getByRole('button', { name: 'Rename stash' }).click();
   await settle(500);
 }, { close: leaveSidebar });
 scene('dialogs', 'stash-actions-drop-confirm', async () => {
@@ -2597,7 +2875,7 @@ scene('dialogs', 'clone-in-progress', async () => {
   await palette('Clone repository…');
   await settle(500);
   await dialog().getByPlaceholder(/^https:\/\/github.com\/owner/).fill(GH_REMOTE);
-  await dialog().getByPlaceholder('Choose a parent folder…').fill(slash(path.join(ROOT, 'clones')));
+  await dialog().getByPlaceholder('Choose a parent folder…').fill(slash(AUDIT_HOME));
   await settle(300);
   await dialog().getByRole('button', { name: 'Clone', exact: true }).click();
   await settle(900);
@@ -2607,7 +2885,7 @@ scene('dialogs', 'clone-failed', async () => {
   await palette('Clone repository…');
   await settle(500);
   await dialog().getByPlaceholder(/^https:\/\/github.com\/owner/).fill(GH_REMOTE);
-  await dialog().getByPlaceholder('Choose a parent folder…').fill(slash(path.join(ROOT, 'clones')));
+  await dialog().getByPlaceholder('Choose a parent folder…').fill(slash(AUDIT_HOME));
   await settle(300);
   await dialog().getByRole('button', { name: 'Clone', exact: true }).click();
   await settle(1000);
@@ -2678,7 +2956,8 @@ const emptyOrErr = (message) => ({ __error: message });
 
 // graph: word-level highlights, the find bar, combined changes, rebase onto a commit, smart view
 scene('graph', 'word-diff-inline', async () => { await selectCommit('euro prices'); await settle(500); }, { close: closeAll });
-const setSplit = (on) => page.locator('.diff-seg-btn', { hasText: on ? /^Split$/ : /^Inline$/ }).first().dispatchEvent('click');
+// At a narrow diff pane Split lives in the toolbar overflow: reuse the helper that handles both.
+const setSplit = (on) => setDiffSplit(on);
 scene('graph', 'word-diff-split', async () => { await selectCommit('euro prices'); await setSplit(true); await settle(500); },
   { close: async () => { await setSplit(false).catch(() => {}); await closeAll(); } });
 scene('graph', 'word-diff-file-history', async () => { await openHistory(); }, { close: closeAll });
@@ -2768,12 +3047,13 @@ scene('graph', 'commit-menu-rebase-onto-enabled', async () => {
   await rclick(row('annual discount'));
   await settle(700);
 }, { scroll: '.gmenu', close: closeAll });
-scene('graph', 'commit-menu-rebase-onto-disabled-reason', async () => {
+scene('graph', 'commit-menu-rebase-onto-hidden', async () => {
   await rclick(row('tighter spacing'));
   await settle(700);
-  await menuItem(/^Rebase .* onto this commit/).hover({ force: true });
-  await settle(1000);
-}, { keepPointer: true, close: closeAll });
+  // Rows that cannot serve are hidden (hide vs disable): a "Rebase … onto" row here is a regression.
+  if (await page.getByRole('menuitem', { name: /^Rebase .* onto/ }).count()) throw new Error('the menu still offers Rebase … onto this commit');
+  await settle(300);
+}, { close: closeAll });
 scene('graph', 'rebase-onto-commit-confirm', async () => {
   await rclick(row('annual discount'));
   await settle(700);
@@ -2803,12 +3083,16 @@ scene('graph', 'graph-smart-view-active', async () => {
 const subDir = () => path.join(fx.ops, 'libs', 'ui-kit');
 let subBase = null;
 const SUB_ENV = { GIT_AUTHOR_NAME: 'Alex Rivera', GIT_AUTHOR_EMAIL: 'alex@example.com', GIT_COMMITTER_NAME: 'Alex Rivera', GIT_COMMITTER_EMAIL: 'alex@example.com' };
+/** Git's own message, not just "Command failed", so a refused fixture commit says why in the log. */
+const gitOrSay = (cwd, args, env) => { try { return git(cwd, args, env); } catch (e) { throw new Error(`git ${args.join(' ')}: ${String(e.stderr ?? e.stdout ?? e.message).trim()}`); } };
 const subPointerMoved = {
   before: async () => {
     opsReset();
-    subBase = git(subDir(), ['rev-parse', 'HEAD']);
+    // A submodule left empty by an earlier scene would make the commit below run in "ops" itself.
+    gitOrSay(fx.ops, ['-c', 'protocol.file.allow=always', 'submodule', 'update', '--init', '-q', 'libs/ui-kit']);
+    subBase = gitOrSay(subDir(), ['rev-parse', 'HEAD']);
     fs.appendFileSync(path.join(subDir(), 'button.ts'), 'export const Variant = 2;\n');
-    git(subDir(), ['commit', '-qam', 'feat: variant'], SUB_ENV);
+    gitOrSay(subDir(), ['-c', 'commit.gpgsign=false', 'commit', '-qam', 'feat: variant'], SUB_ENV);
     fs.writeFileSync(path.join(subDir(), 'scratch.txt'), 'local notes\n');
     await toOps(); await refresh(); await settle(1500);
   },
@@ -2843,7 +3127,7 @@ scene('dialogs', 'update-submodules-pointer-warning', async () => {
 // workingtree: merge tool, discard and undo wording
 scene('workingtree', 'conflict-resolver-same-line-word-highlights', async () => {
   await toolbar('Resolve').click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().click();
   await settle(900);
   // Conflict 2 is the yearly() line, edited on both sides.
   await page.getByRole('button', { name: 'Next conflict' }).click();
@@ -2870,24 +3154,28 @@ scene('workingtree', 'discard-all-confirm-undo-none', async () => {
   await settle(700);
 }, { close: async () => { await closeOverlays(); await unmock('cmd_discard_coverage'); } });
 const UNDO_PLANS = {
-  discard: { can_undo: true, action: 'undo', kind: 'discard', description: 'Undo discarding 2 files', operation: 'Discard of 2 files (src/search/index.ts, README.md)', target_sha: null },
-  branch: { can_undo: true, action: 'undo', kind: 'delete-branch', description: 'Undo deleting branch feature/old-ui', operation: 'Delete branch feature/old-ui', target_sha: null },
-  remote: { can_undo: true, action: 'undo', kind: 'remove-remote', description: 'Undo removing remote upstream', operation: 'Remove remote upstream', target_sha: null },
-  stash: { can_undo: true, action: 'undo', kind: 'head', description: 'Undo commit: feat: pricing page', operation: 'commit: feat: pricing page', target_sha: sha('HEAD~1'), requires_stash: true },
+  // The shapes src-tauri/src/git/undo_ops.rs (plan_of) and engine.rs (describe_undo) write.
+  discard: { can_undo: true, action: 'discard', kind: 'discard', description: 'Restore the discarded changes to src/search/index.ts, README.md; refused if the files have changed since the discard', operation: 'Discard changes to 2 files', target_sha: null, requires_stash: false },
+  branch: { can_undo: true, action: 'delete-branch', kind: 'delete-branch', description: `Recreate branch “feature/old-ui” at ${sha('HEAD~2').slice(0, 7)}`, operation: 'Delete branch “feature/old-ui”', target_sha: sha('HEAD~2'), requires_stash: false },
+  remote: { can_undo: true, action: 'remove-remote', kind: 'remove-remote', description: 'Add remote “upstream” (https://github.com/aurora-dev/aurora.git) back with its URLs, refspecs and remote-tracking branches', operation: 'Remove remote “upstream”', target_sha: null, requires_stash: false },
+  head: { can_undo: true, action: 'reset-soft', kind: 'head', description: `Undo commit ${sha('HEAD').slice(0, 7)} chore: bump to 1.3.0-dev · move “main” back to ${sha('HEAD~1').slice(0, 7)}; its changes stay staged`, operation: 'commit: chore: bump to 1.3.0-dev', target_sha: sha('HEAD~1'), requires_stash: false },
+  stash: { can_undo: true, action: 'reset-soft', kind: 'head', description: `Undo commit ${sha('HEAD').slice(0, 7)} feat: pricing page · move “main” back to ${sha('HEAD~1').slice(0, 7)}; its changes stay staged`, operation: 'commit: feat: pricing page', target_sha: sha('HEAD~1'), requires_stash: true },
 };
+// The toolbar names Undo after the plan (the backend description, e.g. "Restore the discarded changes…"): find it by its caption.
+const undoButton = () => page.locator('.toolbar .toolbar-btn').filter({ hasText: /^\s*Undo\s*$/ }).first();
 const withUndo = async (plan) => { await mock({ cmd_describe_undo: plan }); await call('stores/repoStore.ts', 'notifyRepoChanged'); await settle(900); };
 const leaveUndo = async () => { await closeOverlays(); await unmock('cmd_describe_undo'); await call('stores/repoStore.ts', 'notifyRepoChanged'); await settle(500); };
 for (const [name, plan] of [['discard', UNDO_PLANS.discard], ['delete-branch', UNDO_PLANS.branch], ['remove-remote', UNDO_PLANS.remote]]) {
   scene('workingtree', `toolbar-undo-tooltip-after-${name}`, async () => {
     await withUndo(plan);
-    await toolbar('Undo').hover();
+    await undoButton().hover({ force: true });
     await settle(1100);
   }, { keepPointer: true, close: leaveUndo });
 }
-scene('dialogs', 'undo-confirm-discard', async () => { await withUndo(UNDO_PLANS.discard); await toolbar('Undo').click(); await settle(700); }, { close: leaveUndo });
-scene('dialogs', 'undo-confirm-delete-branch', async () => { await withUndo(UNDO_PLANS.branch); await toolbar('Undo').click(); await settle(700); }, { close: leaveUndo });
-scene('dialogs', 'undo-confirm-remove-remote', async () => { await withUndo(UNDO_PLANS.remote); await toolbar('Undo').click(); await settle(700); }, { close: leaveUndo });
-scene('dialogs', 'undo-confirm-stash-first', async () => { await withUndo(UNDO_PLANS.stash); await toolbar('Undo').click(); await settle(700); }, { close: leaveUndo });
+scene('dialogs', 'undo-confirm-discard', async () => { await withUndo(UNDO_PLANS.discard); await undoButton().click(); await settle(700); }, { close: leaveUndo });
+scene('dialogs', 'undo-confirm-delete-branch', async () => { await withUndo(UNDO_PLANS.branch); await undoButton().click(); await settle(700); }, { close: leaveUndo });
+scene('dialogs', 'undo-confirm-remove-remote', async () => { await withUndo(UNDO_PLANS.remote); await undoButton().click(); await settle(700); }, { close: leaveUndo });
+scene('dialogs', 'undo-confirm-stash-first', async () => { await withUndo(UNDO_PLANS.stash); await undoButton().click(); await settle(700); }, { close: leaveUndo });
 
 // dialogs: tags, hooks, clone options, sidebar sections, deep links, logs, commit template
 scene('dialogs', 'move-tag-dialog', async () => { await openModalDirect('move-tag', { name: 'v1.1.0', target: sha('HEAD') }); });
@@ -2922,7 +3210,7 @@ scene('dialogs', 'repo-settings-hooks-directory', async () => {
 }, { scroll: '[role=dialog] .modal-body' });
 scene('dialogs', 'commit-template-dialog', async () => { await openModalDirect('commit-template', repoIds.aurora); await settle(500); });
 const LOG_LINES = [
-  '2026-12-01T09:12:44Z  INFO gitsu: started 0.3.0',
+  `2026-12-01T09:12:44Z  INFO gitsu: started ${APP_VERSION}`,
   '2026-12-01T09:12:51Z  WARN git::auth: credential helper timed out after 10s, retrying without it',
   '2026-12-01T09:14:03Z ERROR providers::github: GET /repos/aurora-dev/aurora/pulls returned 403 (rate limit exceeded)',
   '2026-12-01T10:31:18Z  WARN workspace: folder moved or deleted: C:/old/aurora-legacy',
@@ -3043,12 +3331,13 @@ scene('settings', 'accounts-bitbucket-invalid-email', async () => {
   await page.getByLabel('Atlassian account e-mail').fill('not-an-email');
   await page.getByPlaceholder('Paste an API token or access token…').fill('ATATT3xFfGF0');
   await page.getByLabel('Bitbucket token type').scrollIntoViewIfNeeded();
+  await scrollFormError();
   await page.locator('.provider-btn', { hasText: /^Connect$/ }).last().hover({ force: true });
   await settle(1300);
 }, { keepPointer: true, close: async () => { await closeOverlays(); await unmockAccounts(); } });
 const openAiForm = async (provider) => {
   await mockAI({ cmd_get_ai_settings: { provider: 'openrouter', model: 'openrouter/auto', base_url: null, template: 'conventional', has_key: true } });
-  await palette('AI provider settings…');
+  await openModalDirect('settings', 'ai');
   await settle(900);
   await page.locator('.ai-provider-card', { hasText: provider }).click();
   await settle(600);
@@ -3062,10 +3351,12 @@ scene('settings', 'ai-provider-azure-openai-missing-endpoint', async () => {
   await settle(700);
 }, { scroll: '.modal-body', close: leaveAiForm });
 const INTEGRATIONS = [
-  { agent: 'codex', supported: true, installed: true, path: 'C:/Users/alex/.codex/config.toml', backup_path: null, error: null, note: 'Reports through the notify command of Codex.' },
-  { agent: 'copilot', supported: true, installed: false, path: 'C:/Users/alex/.copilot/hooks.json', backup_path: null, error: null, note: 'Adds Gitsu hooks to the Copilot CLI settings.' },
-  { agent: 'opencode', supported: true, installed: true, path: 'C:/Users/alex/.config/opencode/plugin/gitsu.js', backup_path: null, error: 'Could not read the OpenCode configuration: invalid JSON at line 4', note: 'Installs a small plugin.' },
-  { agent: 'gemini', supported: false, installed: false, path: null, backup_path: null, error: null, note: 'No hook mechanism: the card shows whether the session runs.' },
+  // Paths and notes as src-tauri/src/agents/integrations.rs writes them.
+  { agent: 'codex', supported: true, installed: true, path: 'C:/Users/alex/.codex/hooks.json', backup_path: null, error: null, note: 'Codex asks you to review new hooks: run `/hooks` in Codex once and trust them. Restart running Codex sessions. Hooks are on by default; they do nothing if `[features] hooks = false` is set in `config.toml`.' },
+  { agent: 'copilot', supported: true, installed: false, path: 'C:/Users/alex/.copilot/hooks/gitsu-agent-status.json', backup_path: null, error: null, note: "Status comes from Copilot's hook events: working, tools and the end of a turn are reported. Waiting and permission prompts show only when Copilot sends a notification for them. Restart running Copilot CLI sessions to load the hooks." },
+  { agent: 'opencode', supported: true, installed: true, path: 'C:/Users/alex/.config/opencode/plugins/gitsu-agent-status.js', backup_path: null, error: 'Cannot read C:/Users/alex/.config/opencode/plugins/gitsu-agent-status.js: Access is denied. (os error 5)', note: 'Restart running OpenCode sessions to load the plugin.' },
+  { agent: 'gemini', supported: false, installed: false, path: null, backup_path: null, error: null, note: 'No hook or plugin API.' },
+  { agent: 'cursor', supported: false, installed: false, path: null, backup_path: null, error: null, note: 'No hook or notification API.' },
 ];
 scene('settings', 'agents-live-status-integrations', async () => {
   await mock({ cmd_agent_integrations: INTEGRATIONS });
@@ -3161,7 +3452,8 @@ scene('integrations', 'launchpad-snoozed-item', async () => {
   await openLaunchpad();
   await dialog().locator('select.hx-snooze').first().selectOption('4h');
   await settle(500);
-  await dialog().getByLabel('Snoozed', { exact: false }).last().check().catch(() => {});
+  // The filter is a toggle button now (INT9-4).
+  await dialog().getByRole('button', { name: 'Snoozed', exact: true }).click().catch(() => {});
   await settle(500);
 }, { close: async () => { await resetLaunchState(); await leaveHosting(); } });
 scene('integrations', 'launchpad-pinned-item', async () => {
@@ -3212,7 +3504,9 @@ scene('integrations', 'pr-view-suggestion-apply-enabled', async () => {
   await mockHosting({ cmd_pr_detail: suggestionDetail(), cmd_read_file: file });
   await openPr();
   await dialog().locator('.hx-suggestion').scrollIntoViewIfNeeded();
-  await settle(900);
+  // The text dump must hold the pull request view: wait until the modal stops loading.
+  await dialog().locator('.hx-suggestion').waitFor({ state: 'visible' });
+  await settle(1200);
 }, {
   before: async () => { opsReset(); git(fx.ops, ['checkout', '-q', 'feature/search']); await toOps(); await refresh(); await settle(1200); },
   after: leaveOps,
@@ -3289,6 +3583,8 @@ scene('dialogs', 'init-repository-bitbucket-no-workspace', async () => {
   await withBitbucket({ cmd_list_bitbucket_workspaces: emptyOrErr('Bitbucket refused the request: the token lacks the read:workspace:bitbucket scope') });
   await palette('New repository…');
   await settle(1200);
+  // Same parent folder as the other init scenes.
+  await page.locator('#init-parent').fill(slash(ROOT));
   await page.locator('#init-name').fill('new-app');
   await page.locator('#init-remote').selectOption('bitbucket');
   await settle(900);
@@ -3330,9 +3626,16 @@ scene('integrations', 'terminal-tab-context-menu-first-tab', async () => {
 scene('integrations', 'terminal-close-all-confirm', async () => {
   await openTerminalTabs(3);
   await rclick(page.locator('.terminal-tab').nth(1));
-  await page.getByRole('menuitem', { name: 'Close all terminals' }).click();
+  await page.getByRole('menuitem', { name: 'Close all terminals…' }).click();
   await settle(600);
 }, { close: leaveTerminals });
+scene('integrations', 'pr-view-footer-more-actions', async () => {
+  await mockHosting();
+  await openPr();
+  await dialog().getByRole('button', { name: 'More actions' }).click();
+  await page.getByRole('menu').waitFor();
+  await settle(300);
+}, { close: leaveHosting });
 
 // graph: menus that once froze the app (detached HEAD, reopening the options menu at the minimum size)
 const graphOptionsButton = () => page.locator('button.gr-h-btn[aria-label="Graph options"]');
@@ -3340,7 +3643,8 @@ const leaveSmartView = async () => { await closeOverlays(); await page.locator('
 scene('graph', 'commit-menu-detached-head', async () => {
   await rclick(page.locator('.gr-row:not(.wip):not(.stash)').nth(2));
   await settle(1200);
-  await menuItem(/onto this commit/).hover({ force: true });
+  // Rows that cannot serve are hidden now (hide vs disable): the menu without the row is the state to capture.
+  if (await menuItem(/onto this commit/).count()) await menuItem(/onto this commit/).first().hover({ force: true });
   await settle(1000);
 }, {
   keepPointer: true,
@@ -3372,6 +3676,55 @@ scene('graph', 'graph-columns-popup', async () => {
   await settle(700);
 }, { close: closeAll });
 
+// ── zoom at 150 % and 200 %, column header focus ──
+for (const pct of [150, 200]) {
+  const reset = async () => { await call('stores/zoomStore.ts', 'resetZoom'); await settle(500); };
+  scene('settings', `tab-appearance-zoom-${pct}`, async (v) => { await zoomRealWindow(v, pct); await openModalDirect('settings', 'appearance'); await settle(600); },
+    { variants: ['dark', 'light'], shotScale: 'device', close: async () => { await closeOverlays(); await reset(); } });
+  scene('dialogs', `init-repository-zoom-${pct}`, async (v) => { await zoomRealWindow(v, pct); await palette('New repository…'); await settle(900); },
+    { variants: ['dark', 'light'], shotScale: 'device', close: async () => { await closeOverlays(); await reset(); } });
+}
+scene('graph', 'focus-column-header', async () => {
+  await page.keyboard.press('Tab');
+  await page.locator('.gr-header .gr-h-cell[tabindex="0"]').first().focus();
+  await settle(250);
+}, { focusScene: true });
+
+// ── conflicts, settings layout, undo (appended so earlier numbers stay) ──
+// The AI form's unsaved-changes guard, asked by Done.
+scene('settings', 'ai-form-dirty-done-guard', async () => {
+  await openAiForm('Google Gemini');
+  await page.locator('.modal-frame').getByRole('button', { name: 'Done', exact: true }).last().click();
+  await page.locator('[role=alertdialog]').waitFor({ timeout: 5000 });
+  await settle(400);
+}, { close: leaveAiForm });
+// A feature branch with no open parent pull request: the form proposes no stack.
+scene('integrations', 'pr-create-form-feature-no-parent', async () => {
+  await mockHosting({ cmd_list_prs: [], cmd_stack_ancestors: [] });
+  await toolbar('Pull requests').click();
+  await settle(800);
+  await page.locator('.pr-slideover').getByRole('button', { name: /^New/ }).first().click();
+  await settle(1500);
+}, {
+  scroll: '.pr-slideover',
+  before: async () => { opsReset(); git(fx.ops, ['checkout', '-q', 'feature/search']); await toOps(); await refresh(); await settle(800); },
+  close: async () => { await leaveHosting(); await unmock('cmd_stack_ancestors'); },
+  after: leaveOps,
+});
+// Stash is refused while a merge waits for its commit; the reason is its tooltip.
+scene('workingtree', 'stash-refused-during-merge', async () => {
+  await toolbar('Stash').hover({ force: true });
+  await settle(1200);
+}, { keepPointer: true, tooltip: true, before: conflictState(mergeConflict), after: leaveOps });
+// INT9-1: a toast raised over a modal sits above its footer.
+scene('shell', 'toast-above-modal-footer', async () => {
+  await toolbar('New branch').click();
+  await dialog().locator('input').first().fill('feature/toast-demo');
+  await showToasts();
+  await page.evaluate(async (url) => { (await window.__appImport(url)).showToast('Fetch failed', 'error', 'origin · could not resolve host github.com', undefined, 60000); }, appModule('components/Toast.tsx'));
+  await settle(700);
+}, { toasts: true, close: async () => { await clearToasts(); await closeOverlays(); } });
+
 // ── Main ────────────────────────────────────────────────────────────────────
 
 try {
@@ -3381,6 +3734,7 @@ try {
   page.setDefaultTimeout(8000);
   for (const s of scenes) await runScene(s);
 } finally {
+  await cdp.send('Emulation.setEmulatedMedia', { features: [] }).catch(() => {});
   fs.mkdirSync(OUT, { recursive: true });
   fs.writeFileSync(path.join(OUT, 'capture-log.json'), JSON.stringify(log, null, 2));
   console.log(`\n${log.scenes.length} captures, ${log.failures.length} failures, ${log.pageErrors.length} page errors → ${OUT}`);

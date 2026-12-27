@@ -22,7 +22,7 @@ describe('conflict prediction summary', () => {
     expect(all.files).toBe(2);
     expect(indicatorLabel(all)).toBe('2 conflicting files with origin/feature and main');
     const one = summarize(list, new Set([pairKey(list[0])]));
-    expect(indicatorLabel(one)).toBe('2 conflicts with main');
+    expect(indicatorLabel(one)).toBe('2 conflicting files with main');
     expect(indicatorLabel(summarize([pred('main', 'clean')], new Set()))).toBe('');
     expect(summarize([pred('main', 'timeout')], new Set()).pending).toBe(true);
   });
@@ -64,8 +64,8 @@ describe('conflict prediction texts', () => {
 
   it('writes the dialog notes', () => {
     expect(predictionNote(pred('main', 'clean'), 'merge')).toBe('No conflicts expected.');
-    expect(predictionNote(pred('main', 'conflicts', ['a', 'b', 'c', 'd']), 'merge')).toBe('Conflicts expected in 4 files: a, b, c and 1 more.');
-    expect(predictionNote(pred('main', 'conflicts', ['a']), 'rebase')).toBe('Conflicts expected in 1 file (estimated from the branch tips): a.');
+    expect(predictionNote(pred('main', 'conflicts', ['a', 'b', 'c', 'd']), 'merge')).toBe('Likely conflicts in 4 files: a, b, c and 1 more');
+    expect(predictionNote(pred('main', 'conflicts', ['a']), 'rebase')).toBe('Likely conflicts in 1 file (estimated from the branch tips): a');
     expect(predictionNote(pred('main', 'fast_forward'), 'merge')).toBeNull();
     expect(predictionNote(null, 'merge')).toBeNull();
   });

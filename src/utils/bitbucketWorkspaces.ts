@@ -14,7 +14,7 @@ export function sortWorkspaces(list: BitbucketWorkspace[], login: string | null)
 }
 
 export function workspaceLabel(w: BitbucketWorkspace): string {
-  return w.name && w.name !== w.slug ? `${w.name} (${w.slug})` : w.slug;
+  return w.name && w.name !== w.slug ? `${w.name} · ${w.slug}` : w.slug;
 }
 
 /** Why no workspace can be chosen, or null when `selected` is one of `list`. */

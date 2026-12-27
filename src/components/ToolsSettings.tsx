@@ -3,7 +3,7 @@
 import { createSignal, For, onMount, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { appSettings, updateAppSettings, type AppSettings } from '../stores/appStore';
-import { formatShortcut } from '../keys';
+import { shortcutHint } from '../shortcuts';
 import { detectTools, detectedTools, type ToolInfo } from '../externalTools';
 
 type ToolKey = 'external_editor' | 'external_terminal' | 'diff_tool' | 'merge_tool';
@@ -20,6 +20,8 @@ function ToolRow(props: {
   options: Option[];
   placeholders: string;
   example: string;
+  /** One line under the select: the label stays the setting's name. */
+  hint?: JSX.Element;
 }): JSX.Element {
   const value = () => (appSettings()[props.setting] as string) ?? '';
   // A tool saved earlier but not found now stays listed, so the choice is not silently lost.
@@ -31,16 +33,16 @@ function ToolRow(props: {
   return (
     <>
       <label class="form-label" for={props.id}>{props.label}</label>
-      <select id={props.id} class="form-input" style="width:320px" value={value()}
+      <select id={props.id} class="form-input w-md" value={value()} aria-describedby={props.hint ? `${props.id}-hint` : undefined}
         onChange={e => void updateAppSettings({ [props.setting]: e.currentTarget.value } as Partial<AppSettings>)}>
         <option value="">{props.none}</option>
         <For each={options()}>{(o) => <option value={o.value}>{o.label}</option>}</For>
-        <option value="custom">Custom command…</option>
+        <option value="custom">Custom command</option>
       </select>
+      <Show when={props.hint}><p class="settings-hint" id={`${props.id}-hint`}>{props.hint}</p></Show>
       <Show when={value() === 'custom'}>
         <input
-          class="form-input mono"
-          style="margin-top:6px"
+          class="form-input mono w-lg"
           placeholder={props.example}
           aria-label={`${props.label} command`}
           value={appSettings()[props.command] as string}
@@ -64,12 +66,16 @@ export function ToolsSettings(): JSX.Element {
   const gitOption = (name: string | null | undefined, key: string): Option[] =>
     [{ value: 'git-config', label: name ? `Use Git config (${key} = ${name})` : `Use Git config (${key} not set)` }];
 
+  // The hint shows the binding in effect (the user may have rebound or removed it).
+  const diffKey = () => shortcutHint('externalDiff');
+
   return (
-    <div class="settings-section modal-form" style="padding-top:8px">
-      <p class="settings-hint">
-        Tools found on this computer are listed by name.
-        <button class="btn-secondary" style="margin-left:8px" disabled={busy()} onClick={() => void rescan()}>{busy() ? 'Scanning…' : 'Scan again'}</button>
-      </p>
+    <div class="settings-section modal-form">
+      {/* Rescan sits on the line it refreshes, as on the Agents tab, at the 28px heading-row height. */}
+      <div class="lc-row">
+        <p class="settings-hint lc-grow">Each list shows the tools found on this computer; choose Custom command for any other.</p>
+        <button class="btn-secondary rm-btn" disabled={busy()} onClick={() => void rescan()}>{busy() ? 'Scanning…' : 'Rescan'}</button>
+      </div>
 
       <ToolRow id="settings-editor" label="External editor" setting="external_editor" command="external_editor_command"
         none="None" options={toOptions(detectedTools()?.editors)}
@@ -79,23 +85,25 @@ export function ToolsSettings(): JSX.Element {
         none="First one found" options={toOptions(detectedTools()?.terminals)}
         placeholders="$REPO (the folder to open)" example={'myterm --cwd "$REPO"'} />
 
-      <ToolRow id="settings-diff-tool" label={`Diff tool (${formatShortcut('Mod+D')})`} setting="diff_tool" command="diff_tool_command"
+      <ToolRow id="settings-diff-tool" label="Diff tool" setting="diff_tool" command="diff_tool_command"
+        hint={diffKey() ? <>Shortcut: <kbd class="shortcut-kbd">{diffKey()}</kbd></> : undefined}
         none="None" options={[...gitOption(detectedTools()?.git_diff_tool, 'diff.tool'), ...toOptions(detectedTools()?.diff_tools)]}
         placeholders="$LOCAL (before), $REMOTE (after), $MERGED / $FILE (working file)" example={'mydiff "$LOCAL" "$REMOTE"'} />
 
       <ToolRow id="settings-merge-tool" label="Merge tool" setting="merge_tool" command="merge_tool_command"
         none="None" options={[...gitOption(detectedTools()?.git_merge_tool, 'merge.tool'), ...toOptions(detectedTools()?.diff_tools)]}
         placeholders="$BASE, $LOCAL (ours), $REMOTE (theirs), $MERGED (the file to write)" example={'mymerge "$BASE" "$LOCAL" "$REMOTE" -o "$MERGED"'} />
+      <p class="settings-hint">Named diff and merge tools run through Git (<code>git difftool</code> / <code>git mergetool --tool=…</code>); Git's merge tool stages the file when the tool reports success.</p>
       <label class="form-checkbox">
         <input
           type="checkbox"
           checked={appSettings().delete_orig_after_merge}
           onChange={e => void updateAppSettings({ delete_orig_after_merge: e.currentTarget.checked })}
         />
-        Delete <code>.orig</code> backup files after merging
+        {/* One span: the label is a flex row, and bare text around <code> would split into columns. */}
+        <span>Delete <code>.orig</code> backup files after merging</span>
       </label>
       <p class="settings-hint">Merge tools leave <code>file.orig</code> next to a file they resolved. It is removed once the conflict is resolved, unless Git tracks a file with that name.</p>
-      <p class="settings-hint">Named diff and merge tools run through Git (<code>git difftool</code> / <code>git mergetool --tool=…</code>); Git's merge tool stages the file when the tool reports success.</p>
     </div>
   );
 }

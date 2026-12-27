@@ -13,15 +13,18 @@ pub struct ProposedGroup {
     pub changes: Vec<String>,
 }
 
-pub fn compose_prompt(units: &[ChangeUnit], recent: &[String], budget: usize) -> (String, String, bool) {
-    let system = "You split code changes into small, atomic Git commits. Each change below has an id \
-                  (a whole file, or one hunk of a file). Put changes that form one logical change in the same commit, \
-                  keep unrelated changes apart, and order the commits so each builds on the previous ones. \
-                  Write a commit message for each commit (summary line, optionally a blank line and a body). \
-                  Every change id must appear in exactly one commit. \
-                  Reply with ONLY JSON, no prose and no code fence, exactly in this shape: \
-                  {\"commits\":[{\"message\":\"…\",\"changes\":[\"u1\",\"u2\"]}]}"
-        .to_string();
+/// `format`: the commit-format instruction (`prompts::format_instruction`), the one source of the message format.
+pub fn compose_prompt(units: &[ChangeUnit], recent: &[String], format: &str, budget: usize) -> (String, String, bool) {
+    let system = format!(
+        "You split code changes into small, atomic Git commits. Each change below has an id \
+         (a whole file, or one hunk of a file). Put changes that form one logical change in the same commit, \
+         keep unrelated changes apart, and order the commits so each builds on the previous ones. \
+         Write a commit message for each commit (summary line, optionally a blank line and a body). \
+         Summary line: {format} \
+         Every change id must appear in exactly one commit. \
+         Reply with ONLY JSON, no prose and no code fence, exactly in this shape: \
+         {{\"commits\":[{{\"message\":\"…\",\"changes\":[\"u1\",\"u2\"]}}]}}"
+    );
     let mut user = String::new();
     if !recent.is_empty() {
         user.push_str(&format!("Recent commit messages, for style:\n{}\n\n", recent.join("\n")));
@@ -152,8 +155,9 @@ mod tests {
     #[test]
     fn prompt_omits_diffs_past_the_budget() {
         let units = vec![unit("u1", "a.rs", &"+a\n".repeat(10)), unit("u2", "b.rs", &"+b\n".repeat(1000))];
-        let (system, user, truncated) = compose_prompt(&units, &["feat: x".into()], 500);
+        let (system, user, truncated) = compose_prompt(&units, &["feat: x".into()], "FORMAT-RULE", 500);
         assert!(system.contains("\"commits\""));
+        assert!(system.contains("Summary line: FORMAT-RULE"));
         assert!(user.contains("### u1 — a.rs"));
         assert!(user.contains("### u2 — b.rs (modified) [diff omitted"));
         assert!(user.contains("feat: x"));
@@ -166,7 +170,7 @@ mod tests {
         // Many units: headers alone take most of the budget, and they all must be listed.
         let units: Vec<ChangeUnit> = (1..=40).map(|i| unit(&format!("u{i}"), &format!("src/file_{i}.rs"), &"+x\n".repeat(30))).collect();
         let budget = 4000;
-        let (_, user, truncated) = compose_prompt(&units, &[], budget);
+        let (_, user, truncated) = compose_prompt(&units, &[], "", budget);
         assert!(truncated);
         assert!(user.len() <= budget + 20, "{} > {budget}", user.len());
         for i in 1..=40 {

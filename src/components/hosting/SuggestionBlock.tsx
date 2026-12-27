@@ -97,7 +97,7 @@ export function SuggestionBlock(props: {
     <div class="hx-suggestion">
       <div class="hx-suggestion-head">
         <span>Suggested change</span>
-        <Show when={range()}>{(r) => <span class="hx-dim">lines {r().start}{r().end > r().start ? `–${r().end}` : ''}</span>}</Show>
+        <Show when={range()}>{(r) => <span class="hx-dim">{r().end > r().start ? `lines ${r().start}–${r().end}` : `line ${r().start}`}</span>}</Show>
       </div>
       <pre class="hx-suggestion-diff">
         <For each={check()?.current ?? []}>{(l) => <div class="hx-sg-rem">{`- ${l}`}</div>}</For>

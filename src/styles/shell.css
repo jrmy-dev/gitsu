@@ -1,12 +1,30 @@
 /* App shell screens: missing repo, repo management, welcome, palette, shortcuts, tabs, activity, overlays. */
 
-/* ── Sidebar: links are neutral (red is for errors), missing-repo and no-match messages ── */
+/* ── Sidebar: links are neutral (red is for errors), no-match messages ── */
 .sidebar-add-btn-text { color: var(--fg-2); }
 .sidebar-add-btn-text:hover { color: var(--fg); text-decoration: underline; }
-.sidebar-missing { gap: 4px; }
-.sidebar-missing strong { color: var(--fg-2); font-weight: 600; font-size: 12.5px; }
-.sidebar-missing-actions { display: flex; gap: 14px; margin-top: 6px; }
-.sb-row.graph-hidden > .sb-row-name, .sb-row.graph-hidden > .sb-row-icon { opacity: 0.65; font-style: italic; }
+.sb-row.graph-hidden > .sb-row-name, .sb-row.graph-hidden > .sb-row-icon { opacity: 1; color: var(--fg-3); }
+/* Ink on the danger tint: danger text on it failed contrast in 4 palettes; the tint still marks it as an error. */
+.sidebar-error { color: var(--fg); background: color-mix(in oklch, var(--danger) 10%, transparent); }
+/* A note shared by the disabled rows below it, inside the sidebar's menus. */
+.sb-ctx-note { max-width: 320px; }
+/* One width rule for both menu systems: the sidebar's reasons were cut at 340px where the graph's fit in 400px. */
+.sb-ctx-menu { max-width: min(400px, calc(100vw - 16px)); min-width: 280px; }
+/* The label truncates before the reason: a cut reason ("Only one rem…") said nothing. */
+.sb-ctx-reason { flex-shrink: 0; max-width: none; }
+.sidebar-footer-action .sidebar-add-btn-text { display: inline-flex; align-items: center; gap: 4px; }
+/* A section's trailing action (Initialize GitFlow…, Feature…) starts on the label column of the rows above:
+   .sb-row's 24px left padding + its 14px icon + its 8px gap (App.css), less the button's own 24px padding. On the
+   container, so a wrapped second line of buttons keeps the same column. */
+.sidebar-footer-action { padding-left: calc(24px + 14px + 8px - 24px); }
+/* Under an empty-state line ("No remote") it keeps that line's 24px start instead. */
+.sidebar-empty-row + .sidebar-footer-action { padding-left: 0; }
+/* A disabled header action follows the enabled ones: hidden at rest, shown (dimmed) with its section on hover or focus.
+   Shown at rest, the unusable actions were the only visible ones. !important beats App.css's .3. */
+.sidebar-section-header .sidebar-add-btn:is(:disabled, [aria-disabled="true"]) { opacity: 0 !important; }
+.sidebar-section-header:is(:hover, :focus-within) .sidebar-add-btn:is(:disabled, [aria-disabled="true"]) { opacity: .45 !important; cursor: default; }
+/* Rows are clicked, dragged and shift-selected: a stray drag must not select their text. */
+.sb-row { user-select: none; }
 
 /* ── Missing repository panel ── */
 .missing-repo { max-width: 460px; margin: auto; padding: 28px 32px; gap: 8px; text-align: center; align-items: center; }
@@ -20,9 +38,10 @@
 .rm-colhead { display: flex; align-items: center; gap: 8px; padding: 6px 26px; font-size: var(--fs-xs); color: var(--fg-3); border-bottom: 1px solid var(--border); background: var(--bg); }
 .rm-colhead-main { flex: 1; min-width: 0; padding-left: 28px; }
 .rm-actions-spacer { width: 236px; flex-shrink: 0; }
-.rm-status { min-width: 0; min-height: 0; flex-shrink: 0; width: var(--rm-w-status, 360px); display: flex; gap: 8px; align-items: center; justify-content: flex-start; }
+.rm-status { min-width: 0; min-height: 0; flex-shrink: 0; width: var(--rm-w-status, 400px); display: flex; gap: 8px; align-items: center; justify-content: flex-start; }
 .rm-status > .rm-branch { width: var(--rm-w-branch, 120px); max-width: none; flex-shrink: 0; }
-.rm-col-changes { width: var(--rm-w-changes, 56px); flex-shrink: 0; }
+/* "3 changed" stays on one line: a wrapped count made its row taller than its neighbours. */
+.rm-col-changes { width: var(--rm-w-changes, 72px); flex-shrink: 0; white-space: nowrap; }
 .rm-col-sync { width: var(--rm-w-sync, 104px); flex-shrink: 0; text-align: center; }
 .rm-col-fetch { width: var(--rm-w-fetch, 80px); flex-shrink: 0; text-align: right; }
 .rm-status-wide { flex: 1; }
@@ -30,60 +49,146 @@
 .rm-actions .rm-btn { flex-shrink: 0; white-space: nowrap; }
 .rm-btn { font-size: var(--fs-xs); }
 .rm-btn-icon { min-width: 24px; padding-inline: 6px; }
-.rm-open-pill { font-size: var(--fs-xs); font-weight: 500; padding: 0 6px; border-radius: 999px; color: var(--fg-3); background: var(--bg-3); }
+.rm-open-pill { font-size: var(--fs-xs); font-weight: 500; padding: 0 6px; border-radius: var(--radius-full); color: var(--fg-3); background: var(--bg-3); }
 .rm-section-head { padding-top: 4px; }
 .rm-no-match { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 48px 16px; color: var(--fg-3); }
 .rm-no-match strong { color: var(--fg-2); font-weight: 500; }
 .rm-ws-card { transition: background 120ms, border-color 120ms; }
 .rm-ws-card:hover { background: var(--bg-2); }
-.rm-ws-card.selected { background: var(--bg-2); border-color: var(--ws-color); box-shadow: 0 0 0 1px var(--ws-color); }
+/* The workspace colour is its icon; selection is ink (D6), not a coloured frame. */
+.rm-ws-card.selected { background: var(--bg-2); border-color: var(--border-strong); box-shadow: none; }
 .rm-th { color: var(--fg-2); }
 .rm-na { font-size: var(--fs-xs); }
-.rm-missing { font-weight: 500; }
+.rm-missing { font-weight: 400; color: var(--fg-3); }
+.rm-synced { color: var(--fg-3); }
+/* Row actions are quiet and appear on hover or focus; a missing row keeps "Locate…" in view, its only way out. */
+.rm-row .rm-actions { opacity: 0; transition: opacity 120ms; }
+.rm-row:hover .rm-actions, .rm-row:focus-within .rm-actions, .rm-row.selected .rm-actions, .rm-row.missing .rm-actions { opacity: 1; }
+.rm-actions .rm-btn, .rm-section-bulk .rm-btn { border-color: transparent; background: transparent; color: var(--fg-2); }
+.rm-actions .rm-btn:hover:not(:disabled), .rm-section-bulk .rm-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
+.rm-actions .rm-btn[aria-pressed="true"] { background: var(--bg-3); color: var(--fg); }
+/* Fetch all / Pull all: Dismiss and Stop are quiet text buttons, like the row actions. */
+.rm-bulk .rm-btn { border-color: transparent; background: transparent; color: var(--fg-2); }
+.rm-bulk .rm-btn:hover:not(:disabled) { background: var(--bg-3); color: var(--fg); }
+.repo-picker-empty { max-width: 64ch; }
+/* Repository management: every empty section reads from the row text column, not centred. */
+.rm-view .repo-picker-empty { text-align: left; max-width: 64ch; padding: 4px 0 12px 34px; color: var(--fg-3); }
+.rm-ws-grid > .repo-picker-empty { grid-column: 1 / -1; }
+/* The open button of a workspace table row: it reads as the row's first cell, the row keeps the pointer target. */
+.rm-row-open { display: block; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ── Welcome ── */
 .welcome { align-items: safe center; }
-.welcome-inner { max-width: 720px; margin-block: auto; }
-.welcome-tips-list { grid-template-columns: minmax(150px, max-content) 1fr; }
+.welcome-inner { max-width: 440px; margin-block: auto; }
+/* The app's chevron instead of the native triangle (as .lc-details), rotating when the tips open. */
+details.welcome-tips > summary { list-style: none; display: inline-flex; align-items: center; gap: 4px; }
+details.welcome-tips > summary::-webkit-details-marker { display: none; }
+details.welcome-tips > summary::before {
+  content: ""; flex-shrink: 0; width: 12px; height: 12px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M4.5 2.5 8 6l-3.5 3.5' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M4.5 2.5 8 6l-3.5 3.5' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / contain no-repeat;
+  transition: transform var(--dur-fast) var(--ease-standard);
+}
+details.welcome-tips[open] > summary::before { transform: rotate(90deg); }
+/* Icons, the drop hint and the recent tiles start on the title's column; the hover fills hang outside it. */
+.welcome-actions { margin-inline: -10px; }
+.welcome-drop-hint { padding: 0; }
+.welcome-recent { margin-inline: -8px; }
+@media (forced-colors: active) { details.welcome-tips > summary::before { forced-color-adjust: none; background: CanvasText; } }
+/* 1024x640: the page fits without a scrollbar (shell.css loads after App.css). */
+@media (max-height: 700px) {
+  .welcome { padding-top: 24px; }
+  .welcome-inner { gap: 16px; }
+  .welcome-actions { gap: 0; }
+}
 
 /* ── Command palette ── */
-.palette { max-height: calc(100vh - 12vh - 24px); }
+/* A list that scrolls past 560px instead of a sheet that reaches the status bar on a tall window. */
+.palette { max-height: min(560px, calc(100vh - 12vh - 24px)); }
 .palette-list { flex: 1; min-height: 40px; }
-.palette-hit { background: transparent; color: var(--fg); font-weight: 700; text-decoration: underline; text-decoration-color: var(--accent-2); text-underline-offset: 3px; }
-.palette-option.disabled .palette-label, .palette-option.disabled .palette-side { opacity: 0.55; }
-.palette-option.disabled .palette-detail { opacity: 0.7; }
+/* Shared with the sidebar filter (.match-hit): one way to mark a match. */
+.palette-hit, .match-hit { background: none; color: var(--fg); font-weight: 600; text-decoration: none; }
+/* A bold ink match inside a dimmed row read as the one usable part. */
+.palette-option.disabled .palette-hit { color: inherit; font-weight: 500; }
+.palette-option.disabled .palette-reason { color: var(--fg-4); }
+/* Same inset as .palette-option so the header lines up with the row labels. */
+.palette-section { padding-inline: 10px; }
+.palette-option.disabled .palette-label, .palette-option.disabled .palette-side, .palette-option.disabled .palette-detail { color: var(--fg-4); }
 .palette-label { max-width: 60%; }
-.palette-side { flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 120px; }
+.palette-side { flex-shrink: 0; display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 120px; }
+/* Disabled rows are grouped under their reason: a category beside it read as one string ("… not initialized Branch"). */
+.palette-option.disabled .palette-category { display: none; }
 .palette-reason { font-style: normal; }
 .palette-footer { flex-wrap: wrap; }
+.palette-category { color: var(--fg-4); font-size: var(--fs-xs); white-space: nowrap; }
+/* Ref names keep the mono face they have in the sidebar, switcher and tabs. */
+.palette-label.mono { font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: 400; font-variation-settings: "wght" 400; }
+/* SHAs, paths and URLs in a detail keep the mono face they have everywhere else. */
+.palette-detail .mono { font-family: var(--font-mono); font-size: var(--fs-xs); }
+/* Disabled reasons form one right-aligned column with the categories, instead of starting after each label. */
+/* The column is capped against the row, and only the reason gives way inside it: tags and keys stay whole. */
+.palette-side { max-width: 46%; }
+.palette-side > * { flex-shrink: 0; }
+.palette-side > .palette-reason { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-4); }
+/* The pill's placeholder is a sentence, not a branch name. */
+.branch-name.placeholder { font-family: var(--font-ui); color: var(--fg-3); }
 
 /* ── Keyboard shortcuts overlay ── */
 .shortcut-row { gap: 16px; border-radius: 0; background: none; border-bottom: 1px solid color-mix(in oklch, var(--border) 60%, transparent); }
 .shortcut-row:nth-child(odd) { background: none; }
-.shortcut-action { min-width: 0; }
+.shortcut-action { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .shortcut-kbd { flex-shrink: 0; white-space: nowrap; font-size: var(--fs-xs); color: var(--fg-2); }
+/* The list takes focus for keyboard scrolling: no browser outline on its text, a ring only for keyboard focus. */
+.shortcut-overlay { padding: 4px 6px 0; }
+.shortcut-overlay:focus { outline: none; }
+.shortcut-overlay:focus-visible { box-shadow: inset 0 0 0 1px var(--focus-ring); border-radius: var(--radius-md); }
+/* Headings start where the row labels do (rows have an 8px inset). */
+.shortcut-group > .settings-section-title { padding-inline: 8px; }
+/* Settings › Shortcuts: the text sits on the tab's column; the rules and the recording fill bleed 8px past it. */
+.keybind-settings .shortcuts-grid, .keybind-settings .shortcut-group > .settings-section-title { margin-inline: -8px; }
+/* The context of a built-in key ("in the commit message") beside its key chip. */
+.keybind-note { color: var(--fg-3); font-size: var(--fs-xs); margin-left: 6px; }
 
 /* ── Tabs ── */
 .repo-tab-branch { color: var(--fg-3); }
+/* An inactive tab is as wide as its name: its close button overlays the right padding and shows on hover or focus. */
+.repo-tab:not(.active) { min-width: 0; position: relative; }
+.repo-tab:not(.active) .repo-tab-close { position: absolute; right: 4px; top: 50%; margin: 0; transform: translateY(-50%); background: var(--bg-2); }
+.repo-tab:not(.active):not(:hover):not(:focus-within) .repo-tab-close { pointer-events: none; }
+/* The 2px group underline marks a group: a tinted fill made an inactive tab read as a second active one. */
+.repo-tab.grouped:not(.active) { background: transparent; }
 .repo-tab.missing .repo-tab-name, .repo-tab.missing .repo-tab-branch { opacity: 1; text-decoration: none; color: var(--fg-2); }
 .repo-tab.missing .repo-tab-dot { background: transparent; border: 1.5px solid var(--fg-4); }
-.repo-tab-missing {
+/* Neutral at rest: a moved folder is a state to fix, not an error shouting from every tab strip.
+   One "missing" pill for the tab strip, the tab-list menu and the workspace editor's rows. */
+.repo-tab-missing, .lc-account-row > .rm-missing {
   flex-shrink: 0; margin-left: auto; font-size: var(--fs-xs); font-weight: 500; line-height: 1.4;
-  padding: 0 6px; border-radius: 999px; color: var(--removed);
-  background: color-mix(in oklch, var(--removed) 12%, transparent);
+  padding: 0 6px; border-radius: var(--radius-full); color: var(--fg-3);
+  background: transparent; border: 1px solid var(--border-strong);
 }
+.lc-account-row > .rm-missing { margin-left: 0; }
 
 /* ── Activity panel ── */
 .activity-panel { height: auto; max-height: min(260px, 40vh); font-size: var(--fs-sm); }
+/* At 640px tall the panel took 256px and clipped every staging row. */
+@media (max-height: 760px) { .activity-panel { max-height: min(150px, 24vh); } }
 .activity-head { gap: 8px; }
 .activity-head .btn-secondary { height: 24px; padding: 0 10px; font-size: var(--fs-xs); }
+.activity-head .activity-clear { border-color: transparent; background: transparent; }
+.activity-head .activity-clear:hover { background: var(--bg-3); }
 .activity-head .gr-multi-close { width: 24px; height: 24px; font-size: 16px; }
 .activity-line { padding: 5px 10px; }
 .activity-time, .activity-duration { color: var(--fg-3); font-size: var(--fs-xs); min-width: 62px; }
 .activity-duration { min-width: 44px; text-align: right; }
-.activity-badge { min-width: 40px; text-align: center; font-size: var(--fs-xs); }
-.activity-name { font-size: var(--fs-sm); }
+.activity-badge { min-width: 0; text-align: center; font-size: var(--fs-xs); }
+/* The badge spells its kind; lane colours are graph fills and fall under 4.5:1 as text in several themes. */
+.activity-badge.git, .activity-badge.hook { color: var(--fg-3); }
+/* An entry without output is not a toggle. */
+.activity-line.static { cursor: default; }
+.activity-name { font-size: var(--fs-sm); font-family: var(--font-ui); }
 .activity-repo, .activity-status { font-size: var(--fs-xs); }
+/* "All repositories": the repository sits before the entry it belongs to, in a fixed column. */
+.activity-repo { width: 88px; flex-shrink: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-3); }
 
 /* ── Drop overlay ── */
 .app-drop-overlay { background: color-mix(in oklch, var(--bg) 82%, transparent); border: 3px solid var(--accent); border-radius: var(--radius-lg); }
@@ -98,13 +203,118 @@
 .rm-colcell { position: relative; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rm-colhead .rm-colcell { overflow: visible; }
 .rm-resizer { position: absolute; top: -4px; right: -4px; bottom: -4px; width: 8px; cursor: col-resize; touch-action: none; }
-.rm-resizer::after { content: ''; position: absolute; top: 4px; bottom: 4px; right: 3px; width: 1px; background: var(--border); }
-.rm-resizer:hover::after, .rm-resizer:focus-visible::after { background: var(--accent); width: 2px; right: 2px; }
+.rm-resizer::after { content: ''; position: absolute; top: 4px; bottom: 4px; right: 3px; width: 1px; background: transparent; }
+.rm-resizer:hover::after, .rm-resizer:focus-visible::after, .rm-resizer:active::after { background: var(--focus-ring); width: 2px; right: 2px; }
 .rm-resizer:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .rm-ws-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; flex-shrink: 0; }
 .rm-row.selected { background: var(--bg-2); }
-.rm-ws-overview { border-left: 3px solid var(--ws-color, var(--accent)); }
 .rm-readme { flex: 0 0 38%; min-height: 140px; display: flex; flex-direction: column; border-top: 1px solid var(--border); background: var(--bg); }
 .rm-readme-head { display: flex; align-items: center; gap: 10px; padding: 6px 20px; border-bottom: 1px solid var(--border); font-size: var(--fs-xs); }
 .rm-readme-body { flex: 1; overflow: auto; padding: 10px 20px 16px; }
 .rm-readme-text { margin: 0; white-space: pre-wrap; font-family: var(--font-mono, monospace); font-size: var(--fs-xs); }
+
+/* ── Graph drag ── */
+/* The row under a dragged commit is a drop target: its hover chips would cover it. */
+body.dnd-dragging .gr-actions { display: none; }
+/* The dragged row fades; the accent stays on the drop target (D3). */
+.gr-row.drag-source { opacity: 0.5; box-shadow: none; outline: none; }
+
+/* ── Graph loading placeholder: one bar per visible column, on the real grid ── */
+.gr-sk-row.gr-sk-grid { display: grid; grid-template-columns: var(--gr-cols); gap: 0; padding: 0; }
+.gr-sk-cell { display: flex; align-items: center; min-width: 0; padding: 0 10px; }
+.gr-sk-cell .sk { height: 8px; border-radius: var(--radius-full); }
+.gr-sk-cell .sk-dot { width: 10px; height: 10px; flex-shrink: 0; }
+
+/* ── Commit details ── */
+.commit-detail-parents { display: flex; flex-wrap: wrap; gap: 4px; }
+.commit-detail .sha-chip { font-family: var(--font-mono); font-size: var(--fs-xs); padding: 1px 6px; border-radius: var(--radius-sm); background: var(--bg-2); color: var(--fg-2); }
+.sig-badge .sig-icon { display: inline-flex; }
+/* ── Menus ── */
+/* A note captions the rows below it (like a section label), set apart from the items by its own spacing.
+   fg-2: explanatory text reads as text, above the fg-4 of the dead rows it explains. */
+.gmenu-note { padding: 4px 10px 2px; font-size: var(--fs-xs); line-height: 1.35; color: var(--fg-2); }
+/* Reasons get room: a 200px multi-commit menu cut "Not on this branch". */
+.gmenu { min-width: 240px; }
+.gmenu-hint.reason { max-width: 55%; }
+/* Disabled rows are aria-disabled (the arrows still reach them): dimmed ink, no hover fill, no pointer.
+   tokens.css and App.css hover rules (up to 0,4,0) still match them, hence :root on the hover rules. */
+.gmenu-item[aria-disabled="true"], .sb-ctx-item[aria-disabled="true"] { color: var(--fg-4); opacity: 1; cursor: default; }
+:root .gmenu-item[aria-disabled="true"]:hover, :root .sb-ctx-item[aria-disabled="true"]:hover { background: transparent; color: var(--fg-4); }
+:root :is(.gmenu-item, .sb-ctx-item).danger[aria-disabled="true"], :root :is(.gmenu-item, .sb-ctx-item).danger[aria-disabled="true"]:hover { color: var(--fg-4); background: transparent; }
+/* Keyboard focus on a disabled row: readable, so its reason can be read where focus is. */
+:root :is(.gmenu-item, .sb-ctx-item)[aria-disabled="true"]:focus-visible { color: var(--fg-3); }
+:root :is(.gmenu-item, .sb-ctx-item)[aria-disabled="true"]:focus-visible :is(.gmenu-hint.reason, .sb-ctx-reason) { color: var(--fg-3); }
+/* The quiet first row of a pointer-opened menu (tokens.css, 0,5,0) would inherit the enabled ink. */
+:root :is(.gmenu-item, .sb-ctx-item)[aria-disabled="true"][data-focus-quiet]:focus-visible:not(:hover) { color: var(--fg-4); }
+@media (forced-colors: active) {
+  /* A native disabled button turned GrayText by itself; an aria-disabled one needs it said (wins over the rules above). */
+  :is(.gmenu-item, .sb-ctx-item)[aria-disabled="true"], :is(.gmenu-item, .sb-ctx-item)[aria-disabled="true"] * { color: GrayText !important; }
+}
+/* 1024x640: denser rows and separators so long ref and commit menus keep their destructive group on screen. */
+@media (max-height: 700px) {
+  .gmenu-item { min-height: 24px; padding-block: 2px; }
+  .gmenu-sep { margin: 2px 2px; }
+  .gmenu-section { padding-top: 4px; }
+  .sb-ctx-item { padding-block: 4px; }
+  .sb-ctx-sep { margin-block: 2px; }
+}
+/* One line: kind as a muted prefix, then the name, then the muted sub, so long menus fit the window. */
+.gmenu-header { display: flex; align-items: baseline; gap: 6px; padding: 6px 10px; margin-bottom: 2px; }
+.gmenu-header .gmenu-kind { flex: none; }
+.gmenu-title, .gmenu-sub { flex: 0 1 auto; min-width: 0; margin-top: 0; }
+.gmenu-sub { flex-shrink: 2; }
+/* Groups that end and start with a separator (links, graph rows) must not draw two lines. */
+.gmenu-sep + .gmenu-sep { display: none; }
+/* A menu taller than 640px scrolls: its header and its last group (drop, hard reset) stay pinned, so what the menu is
+   for and its destructive rows stay in view. The shadow covers the menu's 4px padding the rows scroll under. */
+.gmenu-header { position: sticky; top: 0; z-index: 1; background: inherit; box-shadow: 0 -4px 0 var(--bg-2); }
+.gmenu-tail { position: sticky; bottom: 0; z-index: 1; background: inherit; box-shadow: 0 4px 0 var(--bg-2); }
+/* Arrowing scrolls the focused row clear of the pinned header and tail instead of under them. */
+.gmenu:has(> .gmenu-header) { scroll-padding-top: 36px; }
+.gmenu:has(> .gmenu-tail) { scroll-padding-bottom: 76px; }
+
+/* ── Graph ── */
+/* The header clips its cells: the ring goes inside. */
+.gr-h-cell:focus-visible { outline-offset: -2px; }
+/* The hover actions (160px) cover the last column and part of the one before: a date cut in half under them read as a
+   glitch. Only a date in one of those two places hides; a date moved further left stays. */
+.gr-row:hover > .gr-time:is(:has(+ .gr-actions), :has(+ :is(.gr-sha, .gr-changes) + .gr-actions)) { visibility: hidden; }
+/* One line at 1024px: the reason after the count is the part that gets cut, never the close button. */
+.gr-multi-bar { flex-wrap: nowrap; min-width: 0; }
+.gr-multi-close { flex: none; }
+/* A submenu row keeps its hover fill while its submenu is open, so the pair reads as one path. */
+.gmenu-subrow .gmenu-chevron { display: inline-flex; margin-inline-start: 16px; color: var(--fg-3); }
+.gmenu-subrow[aria-expanded="true"] { background: var(--bg-3); }
+
+/* ── Toolbar ── */
+/* A disabled action's tooltip: the action on line 1, why it is unavailable on line 2. */
+.toolbar-tooltip-reason { display: block; color: var(--fg-2); font-size: var(--fs-xs); }
+
+/* ── Toasts ── */
+/* The output toggle says what a click does: Show while closed, Hide while open. */
+.toast-detail[open] .toast-show, .toast-detail:not([open]) .toast-hide { display: none; }
+
+/* ── What's new ── */
+/* A version heading is a heading, not a link to click. */
+.whats-new .md h2 a, .whats-new .md h3 a { text-decoration: none; color: inherit; }
+.whats-new-date { margin-left: 6px; font-size: var(--fs-sm); font-weight: 400; color: var(--fg-3); }
+
+/* ── Working tree ── */
+/* 24px target (WCAG 2.5.8) around the 14px box; the negative margin keeps the row's layout. */
+.file-row-check-hit { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; margin: -5px; flex-shrink: 0; cursor: pointer; }
+/* Loading: the spinner and its sentence on one centred line, in place of the empty sections. */
+.wt-clean.is-loading { flex-direction: row; gap: 6px; font-weight: 400; }
+/* A failed first read: the error block takes the centre, in plain weight. */
+.wt-clean.is-error { font-weight: 400; text-align: center; padding: 0 12px; }
+
+/* ── Command palette ── */
+/* A commit's ref chip is a ref name: the mono face it has everywhere else. */
+.palette-tag.ref { font-family: var(--font-mono); }
+/* Theme chip: background, text and accent side by side, so a theme is recognised before its name is read. */
+.palette-swatch { display: inline-flex; flex: none; width: 18px; height: 12px; margin-inline-end: 8px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; vertical-align: middle; }
+.palette-swatch > span { flex: 1; }
+.palette-swatch > span:first-child { flex: 2; }
+
+/* ── Activity ── */
+/* A Git command reads as code: the mono face, one step smaller to sit with the UI-face titles around it. */
+.activity-name.mono { font-family: var(--font-mono); font-size: var(--fs-xs); }

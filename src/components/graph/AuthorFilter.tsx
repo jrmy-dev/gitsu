@@ -62,18 +62,20 @@ export function AuthorFilter(): JSX.Element {
           <input
             class="form-input author-filter-input"
             placeholder="Filter authors…"
+            aria-label="Filter authors"
             value={query()}
             autofocus
             onInput={e => setQuery(e.currentTarget.value)}
           />
-          <div class="author-filter-list" role="listbox" aria-multiselectable="true">
+          {/* Real checkboxes in a labelled group: an option role would flatten them and promise arrow keys. */}
+          <div class="author-filter-list" role="group" aria-label="Authors">
             <Show when={!authors.loading || authors.latest !== undefined} fallback={<div class="author-filter-empty">Loading authors…</div>}>
-              <For each={shown()} fallback={<div class="author-filter-empty">No author</div>}>
+              <For each={shown()} fallback={<div class="author-filter-empty">{query().trim() ? `No author matches “${query().trim()}”` : 'No authors'}</div>}>
                 {(a) => {
                   const key = authorKey(a.name, a.email);
                   const on = () => authorFilter().includes(key);
                   return (
-                    <label class="author-filter-row" role="option" aria-selected={on()}>
+                    <label class="author-filter-row">
                       <input type="checkbox" checked={on()} onChange={() => setAuthorFilter(toggleAuthor(authorFilter(), key))} />
                       <AuthorAvatar name={a.name} email={a.email} size={16} />
                       <span class="author-filter-name" title={a.email}>{a.name || a.email}</span>
@@ -84,9 +86,12 @@ export function AuthorFilter(): JSX.Element {
               </For>
             </Show>
           </div>
-          <div class="author-filter-foot">
-            <button class="btn-secondary" disabled={!authorFilter().length} onClick={() => setAuthorFilter([])}>Clear</button>
-          </div>
+          {/* Clear only exists while a filter does: a dead Clear under an unfiltered list explained nothing. */}
+          <Show when={authorFilter().length > 0}>
+            <div class="author-filter-foot">
+              <button class="btn-secondary" onClick={() => setAuthorFilter([])}>Clear</button>
+            </div>
+          </Show>
         </div>
       </Show>
     </div>

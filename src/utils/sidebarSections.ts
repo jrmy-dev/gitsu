@@ -1,6 +1,6 @@
 // Pure rules of the sidebar sections: which are shown, and the maximize / restore of one section.
 
-export const SIDEBAR_SECTION_KEYS = ['local', 'remotes', 'prs', 'tags', 'stash', 'worktrees', 'submodules', 'lfs', 'gitflow'] as const;
+export const SIDEBAR_SECTION_KEYS = ['local', 'remotes', 'prs', 'tags', 'stash', 'worktrees', 'submodules', 'gitflow', 'lfs'] as const;
 export type SidebarSectionKey = (typeof SIDEBAR_SECTION_KEYS)[number];
 
 export const SIDEBAR_SECTION_LABELS: Record<SidebarSectionKey, string> = {
@@ -11,8 +11,8 @@ export const SIDEBAR_SECTION_LABELS: Record<SidebarSectionKey, string> = {
   stash: 'Stashes',
   worktrees: 'Worktrees',
   submodules: 'Submodules',
-  lfs: 'LFS',
   gitflow: 'GitFlow',
+  lfs: 'LFS',
 };
 
 /** Hidden keys from a stored value; anything unknown is dropped. */

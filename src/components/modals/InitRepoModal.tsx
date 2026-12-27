@@ -10,6 +10,8 @@ import { settled } from '../../utils/resource';
 import { LoadError } from '../LoadError';
 import { validateRefName } from '../../utils/refNames';
 import { joinPath } from '../../utils/shellUtils';
+import { onRadioKey } from '../../utils/a11y';
+import { Icon } from '../../icons';
 import { filterTemplates, folderNameError, remoteRepoNameError, toggleTemplate } from '../../utils/initRepo';
 import { sortWorkspaces, workspaceBlocker, workspaceLabel, type BitbucketWorkspace } from '../../utils/bitbucketWorkspaces';
 import '../../styles/lifecycle.css';
@@ -57,7 +59,7 @@ export function InitRepoModal() {
   const [remote, setRemote] = createSignal<RemoteProvider>('none');
   // Bitbucket repositories are created in a workspace.
   // The failure is a value: reading a failed resource would throw inside the dialog.
-  const [workspaceResult] = createResource(
+  const [workspaceResult, { refetch: refetchWorkspaces }] = createResource(
     () => (remote() === 'bitbucket' ? accounts()?.bitbucket?.login ?? null : undefined),
     async (login): Promise<{ list: BitbucketWorkspace[]; error: string | null }> => {
       try {
@@ -82,6 +84,9 @@ export function InitRepoModal() {
   const selectedLicense = () => defaults()?.licenses.find(l => l.id === license());
   const shown = createMemo(() => filterTemplates(defaults()?.gitignore_templates ?? [], query(), templates()));
   const lfsAvailable = () => !!defaults()?.lfs_version;
+  // A failed defaults load says nothing about Git LFS: the dimmed row names that cause, never "not installed".
+  const lfsReason = () =>
+    defaultsResource.error ? 'Defaults not loaded' : defaults() && !lfsAvailable() ? 'Git LFS is not installed' : undefined;
   const hasFiles = () => templates().length > 0 || !!license() || readme();
 
   const nameError = () => folderNameError(name());
@@ -165,15 +170,15 @@ export function InitRepoModal() {
   return (
     <ModalFrame
       title="New repository"
-      subtitle="Initialize a Git repository in a new folder"
       width={620}
       busy={!!busy()}
       onSubmit={create}
       footer={
         <>
-          <Show when={!busy() && firstError() && firstError() !== (showName() || branchError())}><span class="modal-why">{firstError()}</span></Show>
+          {/* An error already shown under its field (name, branch, workspace) is not repeated in the footer. */}
+          <Show when={!busy() && firstError() && firstError() !== (showName() || branchError()) && firstError() !== workspaceError()}><span class="modal-why" id="init-repo-why">{firstError()}</span></Show>
           <button class="btn-secondary" disabled={!!busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary" disabled={!!busy() || !defaults() || !!firstError()} onClick={create}>
+          <button class="btn-primary" disabled={!!busy() || !defaults() || !!firstError()} aria-busy={busy() ? 'true' : undefined} aria-describedby={!busy() && firstError() && firstError() !== (showName() || branchError()) && firstError() !== workspaceError() ? 'init-repo-why' : undefined} onClick={create}>
             {busy() ? 'Creating…' : 'Create repository'}
           </button>
         </>
@@ -190,12 +195,12 @@ export function InitRepoModal() {
         <div class="lc-grid2">
           <div>
             <label class="form-label" for="init-name">Name</label>
-            <input id="init-name" class="form-input" autofocus classList={{ invalid: !!showName() }} aria-invalid={!!showName()} placeholder="my-project" value={name()} disabled={!!busy()} onInput={e => setName(e.currentTarget.value)} />
+            <input id="init-name" class="form-input mono" autofocus spellcheck={false} classList={{ invalid: !!showName() }} aria-invalid={!!showName()} placeholder="my-project" value={name()} disabled={!!busy()} onInput={e => setName(e.currentTarget.value)} />
             <Show when={showName()}><span class="form-error" role="alert">{nameError()}</span></Show>
           </div>
           <div>
             <label class="form-label" for="init-branch">Default branch</label>
-            <input id="init-branch" class="form-input mono" classList={{ invalid: !!branchError() }} aria-invalid={!!branchError()} value={branchValue()} disabled={!!busy()} onInput={e => setBranch(e.currentTarget.value)} />
+            <input id="init-branch" class="form-input mono" spellcheck={false} classList={{ invalid: !!branchError() }} aria-invalid={!!branchError()} value={branchValue()} disabled={!!busy()} onInput={e => setBranch(e.currentTarget.value)} />
             <Show when={branchError()}><span class="form-error" role="alert">{branchError()}</span></Show>
           </div>
         </div>
@@ -203,21 +208,27 @@ export function InitRepoModal() {
           <div class="repo-picker-hint">Will create <code>{joinPath(parent().trim(), name().trim())}</code></div>
         </Show>
 
-        <label class="form-label" for="init-desc">Description <span class="lc-dim">(optional, used by the README and the remote)</span></label>
-        <input id="init-desc" class="form-input" placeholder="A short description" value={description()} disabled={!!busy()} onInput={e => setDescription(e.currentTarget.value)} />
+        <label class="form-label" for="init-desc">Description</label>
+        <input id="init-desc" class="form-input" placeholder="A short description" aria-describedby="init-desc-hint" value={description()} disabled={!!busy()} onInput={e => setDescription(e.currentTarget.value)} />
+        <div class="settings-hint" id="init-desc-hint">Optional. Used by the README and the remote.</div>
 
-        <label class="form-label" for="init-gitignore">.gitignore templates</label>
-        <input id="init-gitignore" class="form-input" placeholder="Filter templates (Node, Python, Rust, macOS…)" value={query()} disabled={!!busy()} onInput={e => setQuery(e.currentTarget.value)} />
-        <div class="lc-template-list" role="group" aria-label=".gitignore templates">
-          <For each={shown()} fallback={<span class="lc-dim">No template matches.</span>}>
-            {(t) => (
-              <label class="lc-chip" classList={{ selected: templates().includes(t) }}>
-                <input type="checkbox" checked={templates().includes(t)} disabled={!!busy()} onChange={() => setTemplates(s => toggleTemplate(s, t))} />
-                {t}
-              </label>
-            )}
-          </For>
-        </div>
+        {/* A failed load shows its error at the top: a filter with nothing to filter and an empty box would only leave a gap. */}
+        <Show when={!defaultsResource.error}>
+          <label class="form-label" for="init-gitignore">.gitignore templates</label>
+          <input id="init-gitignore" class="form-input" placeholder="Filter templates (Node, Python, Rust, macOS…)" value={query()} disabled={!!busy()} onInput={e => setQuery(e.currentTarget.value)} />
+          <span class="sr-only" role="status">{/* An empty result is announced by its own line below. */}{defaultsResource.loading || !shown().length ? '' : `${shown().length} template${shown().length === 1 ? '' : 's'}`}</span>
+          <div class="lc-template-list" role="group" aria-label=".gitignore templates">
+            {/* Loading has no list yet: an empty-list line would be false. */}
+            <For each={shown()} fallback={defaultsResource.loading ? null : <span class="lc-dim" role="status">{query().trim() ? 'No template matches.' : 'No templates available.'}</span>}>
+              {(t) => (
+                <label class="lc-chip" classList={{ selected: templates().includes(t) }}>
+                  <input type="checkbox" checked={templates().includes(t)} disabled={!!busy()} onChange={() => setTemplates(s => toggleTemplate(s, t))} />
+                  {t}
+                </label>
+              )}
+            </For>
+          </div>
+        </Show>
 
         <div class="lc-license-row" classList={{ 'with-holder': !!selectedLicense()?.needs_author }}>
           <div>
@@ -234,12 +245,17 @@ export function InitRepoModal() {
             </div>
             <div>
               <label class="form-label" for="init-year">Year</label>
-              <input id="init-year" class="form-input" type="number" min="1970" max="9999" value={yearValue()} disabled={!!busy()} onInput={e => setYear(Number(e.currentTarget.value) || null)} />
+              <input id="init-year" class="form-input" type="text" inputmode="numeric" maxlength="4" value={yearValue()} disabled={!!busy()} onInput={e => {
+                // A text field accepts letters: keep the digits only, so what is shown is the year that is used.
+                const digits = e.currentTarget.value.replace(/\D/g, '');
+                if (digits !== e.currentTarget.value) e.currentTarget.value = digits;
+                setYear(Number(digits) || null);
+              }} />
             </div>
           </Show>
         </div>
 
-        <label class="form-checkbox" style="margin-top:10px">
+        <label class="form-checkbox form-option">
           <input type="checkbox" checked={readme()} disabled={!!busy()} onChange={e => setReadme(e.currentTarget.checked)} />
           Add a README.md
         </label>
@@ -248,33 +264,49 @@ export function InitRepoModal() {
           Create an initial commit with these files
         </label>
 
-        <label class="form-checkbox" title={lfsAvailable() ? undefined : 'Git LFS is not installed'}>
+        <label class="form-checkbox" title={lfsReason()}>
           <input type="checkbox" checked={lfs() && lfsAvailable()} disabled={!!busy() || !lfsAvailable()} onChange={e => setLfs(e.currentTarget.checked)} />
           Set up Git LFS
+          <Show when={lfsReason()}>{(r) => <span class="form-checkbox-note">{r()}</span>}</Show>
         </label>
-        <Show when={defaults() && !lfsAvailable()}>
-          <div class="repo-picker-hint">Unavailable: Git LFS is not installed. Install git-lfs and reopen this dialog.</div>
-        </Show>
 
-        <label class="form-label" style="margin-top:12px" for="init-remote">Remote repository</label>
+        <label class="form-label" for="init-remote">Remote repository</label>
         <select id="init-remote" class="form-input" value={remote()} disabled={!!busy()} onChange={e => setRemote(e.currentTarget.value as RemoteProvider)}>
           <option value="none">None (local only)</option>
           <option value="github" disabled={!connected('github')}>
-            GitHub{accounts()?.github ? ` (${accounts()!.github!.login})` : ' — connect an account in Settings › Accounts'}
+            GitHub{accounts()?.github ? ` · ${accounts()!.github!.login}` : ': connect an account in Settings › Accounts'}
           </option>
           <option value="gitlab" disabled={!connected('gitlab')}>
-            GitLab{accounts()?.gitlab ? ` (${accounts()!.gitlab!.login})` : ' — connect an account in Settings › Accounts'}
+            GitLab{accounts()?.gitlab ? ` · ${accounts()!.gitlab!.login}` : ': connect an account in Settings › Accounts'}
           </option>
           <option value="bitbucket" disabled={!connected('bitbucket')}>
-            Bitbucket{accounts()?.bitbucket ? ` (${accounts()!.bitbucket!.login})` : ' — connect an account in Settings › Accounts'}
+            Bitbucket{accounts()?.bitbucket ? ` · ${accounts()!.bitbucket!.login}` : ': connect an account in Settings › Accounts'}
           </option>
         </select>
         <Show when={remote() === 'bitbucket'}>
-          <label class="form-label" style="margin-top:6px" for="init-workspace">Workspace</label>
-          <select id="init-workspace" class="form-input" value={workspace()} disabled={!!busy() || !workspaces()?.length} onChange={e => setWorkspace(e.currentTarget.value)}>
-            <For each={workspaces() ?? []}>{(w) => <option value={w.slug}>{workspaceLabel(w)}</option>}</For>
-          </select>
-          <Show when={workspaceError() && !workspaceResult.loading}><span class="form-error" role="alert">{workspaceError()}</span></Show>
+          {/* Nothing to choose (failed request or no workspace): one load-error line instead of an empty select, as in the fork dialog. */}
+          <Show when={workspaceResult.loading || workspaces()?.length} fallback={<>
+            <span class="form-label">Workspace</span>
+            {/* Keeps the field's id: e2e/audit.mjs scrolls to #init-workspace in the no-workspace scene. */}
+            <div id="init-workspace">
+              <LoadError error={workspaceError()} fallback="Could not list your Bitbucket workspaces" onRetry={workspaceResult()?.error ? () => void refetchWorkspaces() : undefined} />
+            </div>
+          </>}>
+            {/* One workspace is a fact, not a choice: a select that opens onto nothing else reads as broken. */}
+            <Show when={workspaces()?.length !== 1} fallback={<>
+              <span class="form-label">Workspace</span>
+              <p class="modal-hint" id="init-workspace">{workspaceLabel(workspaces()![0])}</p>
+            </>}>
+              <label class="form-label" for="init-workspace">Workspace</label>
+              <select
+                id="init-workspace" class="form-input" value={workspace()} disabled={!!busy() || !workspaces()?.length} onChange={e => setWorkspace(e.currentTarget.value)}
+                classList={{ invalid: !!workspaceError() && !workspaceResult.loading }} aria-invalid={!!workspaceError() && !workspaceResult.loading}
+              >
+                <For each={workspaces() ?? []}>{(w) => <option value={w.slug}>{workspaceLabel(w)}</option>}</For>
+              </select>
+            </Show>
+            <Show when={workspaceError() && !workspaceResult.loading}><span class="form-error" role="alert">{workspaceError()}</span></Show>
+          </Show>
         </Show>
         <Show when={remote() !== 'none'}>
           <div class="lc-row" style="margin-top:6px">
@@ -283,9 +315,9 @@ export function InitRepoModal() {
               Private
             </label>
             <span class="lc-dim" style="margin-left:auto">Remote URL</span>
-            <div class="repo-picker-tabs" role="radiogroup" aria-label="Remote URL protocol">
-              <button class="scope-btn" role="radio" aria-checked={protocol() === 'https'} classList={{ active: protocol() === 'https' }} onClick={() => setProtocol('https')}>HTTPS</button>
-              <button class="scope-btn" role="radio" aria-checked={protocol() === 'ssh'} classList={{ active: protocol() === 'ssh' }} onClick={() => setProtocol('ssh')}>SSH</button>
+            <div class="repo-picker-tabs" role="radiogroup" aria-label="Remote URL protocol" onKeyDown={onRadioKey}>
+              <button class="scope-btn" role="radio" aria-checked={protocol() === 'https'} tabIndex={protocol() === 'https' ? 0 : -1} classList={{ active: protocol() === 'https' }} onClick={() => setProtocol('https')}>HTTPS</button>
+              <button class="scope-btn" role="radio" aria-checked={protocol() === 'ssh'} tabIndex={protocol() === 'ssh' ? 0 : -1} classList={{ active: protocol() === 'ssh' }} onClick={() => setProtocol('ssh')}>SSH</button>
             </div>
           </div>
           <div class="repo-picker-hint">
@@ -298,7 +330,7 @@ export function InitRepoModal() {
           <div class="repo-picker-progress"><div class="spinner" /><span>{busy()}</span></div>
         </Show>
         <Show when={error()}>
-          <div class="repo-picker-error" role="alert"><span>{error()}</span></div>
+          <div class="repo-picker-error" role="alert"><span class="load-error-icon" aria-hidden="true">{Icon.warning(14)}</span><span class="repo-picker-error-text">{error()}</span></div>
         </Show>
       </div>
     </ModalFrame>

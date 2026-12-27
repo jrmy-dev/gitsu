@@ -4,6 +4,7 @@ import { createSignal, For, Show } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { appSettings, updateAppSettings, type TerminalCursorStyle } from '../stores/appStore';
 import { MONO_FONTS } from './EditorSettings';
+import { PathCode } from './primitives';
 import { formatPlainNumber, parseLocaleNumber } from '../utils/settingsValidation';
 
 const CUSTOM = '__custom__';
@@ -25,13 +26,12 @@ export function TerminalSettings(): JSX.Element {
   };
 
   return (
-    <div class="settings-section modal-form" style="padding-top:8px">
+    <div class="settings-section modal-form">
       <label class="form-label" for="settings-term-font">Font</label>
-      <div style="display:flex; gap:8px; align-items:center">
+      <div class="lc-row">
         <select
           id="settings-term-font"
-          class="form-input"
-          style="width:220px"
+          class="form-input w-md"
           value={custom() ? CUSTOM : s().terminal_font_family}
           onChange={e => {
             const v = e.currentTarget.value;
@@ -46,8 +46,8 @@ export function TerminalSettings(): JSX.Element {
         </select>
         <Show when={custom()}>
           <input
-            class="form-input mono"
-            style="width:220px"
+            class="form-input mono w-md"
+            aria-label="Custom font family"
             placeholder="Font family, e.g. MesloLGS NF"
             value={s().terminal_font_family}
             onInput={e => void updateAppSettings({ terminal_font_family: e.currentTarget.value })}
@@ -55,22 +55,22 @@ export function TerminalSettings(): JSX.Element {
         </Show>
       </div>
 
-      <div style="display:flex; gap:24px; margin-top:8px; flex-wrap:wrap">
+      <div class="settings-fields-row">
         <div>
           <label class="form-label" for="settings-term-size">Font size</label>
-          <input id="settings-term-size" class="form-input" inputmode="decimal" style="width:90px" title="8 to 32"
+          <input id="settings-term-size" class="form-input w-num" inputmode="decimal" title="8 to 32"
             value={formatPlainNumber(s().terminal_font_size)}
             onChange={e => commit(e.currentTarget, 'terminal_font_size', num(e.currentTarget.value, 8, 32, s().terminal_font_size, 0.5))} />
         </div>
         <div>
           <label class="form-label" for="settings-term-lh">Line height</label>
-          <input id="settings-term-lh" class="form-input" inputmode="decimal" style="width:90px" title="1 to 2"
+          <input id="settings-term-lh" class="form-input w-num" inputmode="decimal" title="1 to 2"
             value={formatPlainNumber(s().terminal_line_height)}
             onChange={e => commit(e.currentTarget, 'terminal_line_height', num(e.currentTarget.value, 1, 2, s().terminal_line_height, 0.05))} />
         </div>
         <div>
           <label class="form-label" for="settings-term-cursor">Cursor</label>
-          <select id="settings-term-cursor" class="form-input" style="width:130px" value={s().terminal_cursor_style}
+          <select id="settings-term-cursor" class="form-input w-sm" value={s().terminal_cursor_style}
             onChange={e => void updateAppSettings({ terminal_cursor_style: e.currentTarget.value as TerminalCursorStyle })}>
             <option value="block">Block</option>
             <option value="underline">Underline</option>
@@ -79,32 +79,34 @@ export function TerminalSettings(): JSX.Element {
         </div>
         <div>
           <label class="form-label" for="settings-term-scrollback">Scrollback lines</label>
-          <input id="settings-term-scrollback" class="form-input" inputmode="numeric" style="width:110px" title="0 to 100000"
+          <input id="settings-term-scrollback" class="form-input w-num" inputmode="numeric" title="0 to 100000"
             value={String(s().terminal_scrollback)}
             onChange={e => commit(e.currentTarget, 'terminal_scrollback', Math.round(num(e.currentTarget.value, 0, 100_000, s().terminal_scrollback)))} />
         </div>
       </div>
 
-      <label class="form-checkbox" style="margin-top:12px">
+      <label class="form-checkbox">
         <input type="checkbox" checked={s().terminal_dim_unfocused}
           onChange={e => void updateAppSettings({ terminal_dim_unfocused: e.currentTarget.checked })} />
         Dim the terminal when it does not have keyboard focus
       </label>
-      <label class="form-checkbox" style="margin-top:8px">
+      <label class="form-checkbox">
         <input type="checkbox" checked={s().terminal_git_autocomplete}
           onChange={e => void updateAppSettings({ terminal_git_autocomplete: e.currentTarget.checked })} />
-        Suggest Git subcommands, options, branches, tags, remotes and changed files while typing <code>git …</code> (Tab accepts, ↑ ↓ choose, Esc hides)
+        Suggest completions for Git commands
       </label>
+      {/* The label fits one line at 1024px; what is completed, and the keys, read in the hint. */}
+      <p class="settings-hint">Subcommands, options, branches, tags, remotes and changed files while typing <code>git …</code>. Tab accepts · ↑↓ choose · Esc hides</p>
 
-      <label class="form-label" style="margin-top:16px" for="settings-shell">Shell</label>
+      <label class="form-label" for="settings-shell">Shell</label>
       <input
         id="settings-shell"
-        class="form-input mono"
+        class="form-input mono w-lg"
         placeholder="Automatic (pwsh → powershell → cmd)"
         value={s().terminal_shell}
         onInput={e => updateAppSettings({ terminal_shell: e.currentTarget.value })}
       />
-      <p class="settings-hint">Path or command of the shell used by the integrated terminal, e.g. <code>bash</code> or <code>C:\Program Files\Git\bin\bash.exe</code>. Applies to newly opened terminals.</p>
+      <p class="settings-hint">Path or command of the shell used by the integrated terminal, e.g. <code>bash</code> or <PathCode path={'C:\\Program Files\\Git\\bin\\bash.exe'} />. Applies to newly opened terminals.</p>
     </div>
   );
 }

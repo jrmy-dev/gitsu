@@ -39,8 +39,7 @@ export async function forgetSavedCredentials(): Promise<void> {
       showToast('No saved credentials', 'info', 'Gitsu has not stored any login or account token.');
       return;
     }
-    const prompt = forgetCredentialsPrompt(hosts, accounts);
-    if (!(await confirm({ ...prompt, dangerConfirm: true }))) return;
+    if (!(await confirm({ ...forgetCredentialsPrompt(hosts, accounts), dangerConfirm: true }))) return;
     const result = forgetCredentialsResult(await invoke('cmd_forget_credentials'));
     showToast(result.title, result.detail && result.title.startsWith('Some') ? 'warn' : 'success', result.detail);
   } catch (e) {
@@ -55,7 +54,7 @@ function repoReady(): true | string {
 }
 
 export const SETTINGS_ACTIONS: AppAction[] = [
-  { id: 'settings.appearance', title: 'UI preferences…', category: 'Application', keywords: ['appearance', 'interface', 'font', 'dates', 'avatars', 'layout'],
+  { id: 'settings.appearance', title: 'Appearance settings…', category: 'Application', keywords: ['ui preferences', 'appearance', 'interface', 'font', 'dates', 'avatars', 'layout'],
     run: () => openModal('settings', 'appearance') },
   { id: 'repoSettings', title: 'Repository settings…', category: 'Repository', keywords: ['per repository', 'overrides', 'hooks', 'fetch', 'identity'], needsRepo: true, enabled: repoReady,
     run: () => { const id = activeRepoId(); if (id) openModal('repo-settings', id); } },
@@ -68,7 +67,8 @@ export const SETTINGS_ACTIONS: AppAction[] = [
     run: () => openModal('sidebar-sections') },
   { id: 'whatsNew', title: "What's new", category: 'Application', keywords: ['release notes', 'changelog', 'version'], run: () => openModal('whats-new', {}) },
   { id: 'checkForUpdates', title: 'Check for updates', category: 'Application', keywords: ['update', 'upgrade', 'new version', 'release'], run: () => { void checkForUpdatesNow(); } },
-  { id: 'notifications.toggle', title: 'Toggle desktop notifications', category: 'Application', keywords: ['notify', 'background', 'alerts', 'os'],
+  { id: 'notifications.toggle', title: 'Desktop notifications', category: 'Application', keywords: ['notify', 'background', 'alerts', 'os', 'toggle'],
+    checked: () => appSettings().notify_background_ops,
     run: async () => {
       const on = !appSettings().notify_background_ops;
       await setBackgroundNotifications(on);
@@ -76,6 +76,6 @@ export const SETTINGS_ACTIONS: AppAction[] = [
     } },
   { id: 'credentials.forget', title: 'Forget saved credentials…', category: 'Application', keywords: ['password', 'token', 'logout', 'credential helper', 'keychain', 'sign out'],
     run: () => { void forgetSavedCredentials(); } },
-  { id: 'settings.signing', title: 'Signing settings…', category: 'Application', keywords: ['gpg', 'ssh', 'x509', 'sign commits', 'verify'], run: () => openModal('settings', 'signing') },
-  { id: 'signing.generateKey', title: 'Generate signing key…', category: 'Application', keywords: ['gpg', 'ssh', 'new key', 'keygen'], run: () => openModal('settings', 'signing') },
+  // The key generator is a section of this tab, which takes no scroll target: one entry, found by "generate" too.
+  { id: 'settings.signing', title: 'Signing settings…', category: 'Application', keywords: ['gpg', 'ssh', 'x509', 'sign commits', 'verify', 'generate', 'new key', 'keygen'], run: () => openModal('settings', 'signing') },
 ];

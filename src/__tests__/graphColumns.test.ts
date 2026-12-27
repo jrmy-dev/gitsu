@@ -4,13 +4,16 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(() => Promise.resolve(nul
 
 import { invoke } from '@tauri-apps/api/core';
 import {
-  clampWidth, columnLayout, DEFAULT_LAYOUT, fitColumns, gridTemplate, moveColumnBefore, parseLayout, resetColumnLayout,
-  resizeColumn, setCompact, toggleColumn, updateColumnLayout, visibleColumns,
+  canMoveColumn, clampWidth, columnLayout, DEFAULT_LAYOUT, fitColumns, gridTemplate, moveColumnBefore, moveColumnBy, parseLayout,
+  resetColumnLayout, resizeColumn, resizeColumnBy, RESIZE_STEP, setCompact, toggleColumn, updateColumnLayout, visibleColumns, widthRange,
 } from '../components/graph/columns';
 import { avatarColorIndex, avatarSeed, avatarUrl, blobatarUri, normalizeEmail, svgDataUri } from '../components/graph/avatars';
 import { commitStatsOf, requestCommitStats } from '../components/graph/commitStats';
 import { commitDescription } from '../components/graph/graphModel';
 import { setAppSettings, appSettings } from '../stores/appStore';
+import { createComponent } from 'solid-js';
+import { render } from 'solid-js/web';
+import { GraphHeader } from '../components/graph/GraphHeader';
 
 const mockInvoke = invoke as unknown as ReturnType<typeof vi.fn>;
 const ids = (l: ReturnType<typeof parseLayout>) => l.columns.map(c => c.id);
@@ -35,7 +38,7 @@ describe('graph column layout', () => {
     expect(old.columns[0]).toEqual({ id: 'sha', visible: false, width: 600 });
     expect(old.columns.find(c => c.id === 'graph')!.visible).toBe(true);   // never hidden
     expect(old.columns.find(c => c.id === 'message')).toEqual({ id: 'message', visible: true, width: 0 });
-    expect(old.columns.find(c => c.id === 'refs')!.width).toBe(184);
+    expect(old.columns.find(c => c.id === 'refs')!.width).toBe(160);
     expect(old.columns.find(c => c.id === 'changes')!.visible).toBe(false);
     expect(old.compact).toBe(true);
   });
@@ -49,7 +52,7 @@ describe('graph column layout', () => {
     l = resizeColumn(l, 'refs', 20);
     expect(l.columns[0].width).toBe(60);
     expect(resizeColumn(l, 'message', 500)).toBe(l);
-    expect(clampWidth('sha', Number.NaN)).toBe(74);
+    expect(clampWidth('sha', Number.NaN)).toBe(68);
 
     l = moveColumnBefore(l, 'date', 'refs');
     expect(ids(l)).toEqual(['date', 'refs', 'graph', 'message', 'author', 'sha', 'changes']);
@@ -58,9 +61,29 @@ describe('graph column layout', () => {
     expect(moveColumnBefore(l, 'sha', 'sha')).toBe(l);
   });
 
+  it('moves a column one visible place from the keyboard, and stops at the ends', () => {
+    expect(ids(moveColumnBy(DEFAULT_LAYOUT, 'author', -1))).toEqual(['refs', 'graph', 'author', 'message', 'date', 'sha', 'changes']);
+    expect(ids(moveColumnBy(DEFAULT_LAYOUT, 'author', 1))).toEqual(['refs', 'graph', 'message', 'date', 'author', 'sha', 'changes']);
+    // refs is the first visible column, sha the last (changes is hidden): both stay put.
+    expect(canMoveColumn(DEFAULT_LAYOUT, 'refs', -1)).toBe(false);
+    expect(moveColumnBy(DEFAULT_LAYOUT, 'refs', -1)).toBe(DEFAULT_LAYOUT);
+    expect(canMoveColumn(DEFAULT_LAYOUT, 'sha', 1)).toBe(false);
+    expect(moveColumnBy(DEFAULT_LAYOUT, 'sha', 1)).toBe(DEFAULT_LAYOUT);
+    expect(canMoveColumn(DEFAULT_LAYOUT, 'changes', -1)).toBe(false);
+  });
+
+  it('resizes a column by the keyboard step within its bounds', () => {
+    expect(RESIZE_STEP).toBe(24);
+    expect(resizeColumnBy(DEFAULT_LAYOUT, 'author', RESIZE_STEP).columns.find(c => c.id === 'author')!.width).toBe(152);
+    expect(resizeColumnBy(DEFAULT_LAYOUT, 'refs', -1000).columns.find(c => c.id === 'refs')!.width).toBe(widthRange('refs').min);
+    expect(resizeColumnBy(DEFAULT_LAYOUT, 'refs', 1000).columns.find(c => c.id === 'refs')!.width).toBe(widthRange('refs').max);
+    // Auto-width columns have no width to change.
+    expect(resizeColumnBy(DEFAULT_LAYOUT, 'message', RESIZE_STEP)).toBe(DEFAULT_LAYOUT);
+  });
+
   it('builds the grid template from the visible columns', () => {
     const l = moveColumnBefore(toggleColumn(DEFAULT_LAYOUT, 'author'), 'graph', 'refs');
-    expect(gridTemplate(l, 56)).toBe('56px 184px minmax(120px, 1fr) 92px 74px');
+    expect(gridTemplate(l, 56)).toBe('56px 160px minmax(120px, 1fr) 84px 68px');
   });
 
   it('compact narrows the columns, reset restores the defaults', () => {
@@ -73,7 +96,7 @@ describe('graph column layout', () => {
     updateColumnLayout(l => toggleColumn(l, 'changes'));
     expect(JSON.parse(localStorage.getItem('gitsu_graph_columns')!).columns.find((x: { id: string }) => x.id === 'changes').visible).toBe(true);
     updateColumnLayout(l => resizeColumn(l, 'sha', 120), false);
-    expect(JSON.parse(localStorage.getItem('gitsu_graph_columns')!).columns.find((x: { id: string }) => x.id === 'sha').width).toBe(74);
+    expect(JSON.parse(localStorage.getItem('gitsu_graph_columns')!).columns.find((x: { id: string }) => x.id === 'sha').width).toBe(68);
     resetColumnLayout();
     expect(columnLayout()).toEqual(DEFAULT_LAYOUT);
     expect(localStorage.getItem('gitsu_graph_columns')).toBeNull();
@@ -83,6 +106,32 @@ describe('graph column layout', () => {
     expect(commitDescription('subject only')).toBe('');
     expect(commitDescription('fix: x\n\nFirst line\n  second\tline\n')).toBe('First line second line');
     expect(commitDescription(`s\n\n${'a'.repeat(300)}`)).toHaveLength(241);
+  });
+});
+
+describe('graph header announcements', () => {
+  it('says where a column moved and how wide it is after the keyboard shortcuts', async () => {
+    resetColumnLayout();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => createComponent(GraphHeader, { refsTools: null }), host);
+    const status = () => host.querySelector('.gr-header [role="status"]')?.textContent;
+    const key = (col: string, k: string, shiftKey = false) => host.querySelector<HTMLElement>(`[data-col="${col}"]`)!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: k, altKey: true, shiftKey, bubbles: true, cancelable: true }));
+    // Mounted before anything is said, so the first message is read.
+    expect(host.querySelector('.gr-header [role="status"]')).not.toBeNull();
+    const shown = visibleColumns(columnLayout()).length;
+
+    key('author', 'ArrowLeft');
+    await vi.waitFor(() => expect(status()).toBe(`Author column, position 3 of ${shown}`));
+    key('author', 'ArrowRight', true);
+    await vi.waitFor(() => expect(status()).toBe('Author width 152 px'));
+    updateColumnLayout(l => resizeColumnBy(l, 'author', 10000));
+    key('author', 'ArrowRight', true);
+    await vi.waitFor(() => expect(status()).toBe('Author already the widest'));
+    dispose();
+    host.remove();
+    resetColumnLayout();
   });
 });
 

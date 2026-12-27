@@ -64,6 +64,11 @@ describe('long-lived branches', () => {
     expect(buildStack(l, 1)).toBeNull();
     expect(stackParentFor(l, 'x', ['develop'])).toBeNull();
   });
+  it('never stacks a long-lived head on a feature branch', () => {
+    const l = [pr(40, 'feature/search', 'main')];
+    expect(stackParentFor(l, 'main', ['feature/search'])).toBeNull();
+    expect(stackCandidates(l, 'main')).toEqual([]);
+  });
   it('ignores a same-named head that targets the same base', () => {
     const l = [pr(1, 'a', 'main'), pr(2, 'a', 'release-x'), pr(3, 'b', 'a')];
     expect(buildStack(l, 3)!.entries.map(e => e.pr.number)).toEqual([1, 3]);
@@ -75,6 +80,6 @@ describe('new pull request defaults', () => {
     expect(stackCandidates([...list, pr(10, 'a', 'main')], 'b').sort()).toEqual(['a', 'c', 'x']);
   });
   it('explains the stacked base', () => {
-    expect(stackedOnHint(list[0], 'main')).toBe('Stacked on #1 (a). Merge #1 first, then change the base to main.');
+    expect(stackedOnHint(list[0], 'main')).toBe('Stacked on #1 (a): merge #1 first, then change the base to main.');
   });
 });

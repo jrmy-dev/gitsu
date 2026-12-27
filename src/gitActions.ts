@@ -3,12 +3,12 @@ import { invoke } from '@tauri-apps/api/core';
 import { activeRepoId, getActiveRepo, notifyRepoChanged, openRepos, refreshRepoStatus, type ManagedRepo } from './stores/repoStore';
 import { showToast } from './components/Toast';
 import { confirm, confirmChoice } from './components/ConfirmDialog';
-import { undoSentence } from './utils/dialogCopy';
+import { refLabel, undoSentence } from './utils/dialogCopy';
 import { appSettings, openModal, type PullMode } from './stores/appStore';
 import { effectiveSettings } from './stores/repoSettings';
 import { withBackgroundNotice } from './utils/notifications';
 import { detectRepoState } from './components/RepoStateBanner';
-import { errorMessage, toastError } from './utils/errorHandler';
+import { errorMessage, plainGitError, REJECTED_PUSH, toastError } from './utils/errorHandler';
 import type { BranchInfo, RedoPlan, ReflogEntry, UndoPlan } from './types';
 
 export type SyncOp = 'fetch' | 'pull' | 'push' | 'undo' | 'redo';
@@ -213,13 +213,16 @@ function syncOp(
 }
 
 export function runFetch(): Promise<boolean> {
-  return syncOp('fetch', async (repoId) => {
+  return syncOp('fetch', async (repoId, branch) => {
     try {
       await withBackgroundNotice('Fetch', repoName(repoId), () => invoke('cmd_fetch', { repoId, remote: null, interactive: true }));
       const r = await refreshedRepo(repoId);
-      showToast(appSettings().fetch_all_remotes ? 'Fetched all remotes' : `Fetched ${DEFAULT_REMOTE}`, 'success', r ? syncSummary(r.ahead, r.behind) : undefined);
+      // With no remote given, the backend fetches the branch's upstream remote, else origin: name the one fetched.
+      const all = appSettings().fetch_all_remotes;
+      const remote = all ? '' : (await upstreamOf(repoId, branch)).split('/')[0] || DEFAULT_REMOTE;
+      showToast(all ? 'Fetched all remotes' : `Fetched ${remote}`, 'success', r ? syncSummary(r.ahead, r.behind) : undefined);
     } catch (e) {
-      toastError(e, 'Fetch failed');
+      toastError(e, 'Fetch failed', { action: { label: 'Retry', run: () => void runFetch() } });
     }
   });
 }
@@ -253,7 +256,7 @@ export function runPull(opts: { mode?: PullMode } = {}): Promise<boolean> {
     } catch (e) {
       const msg = errorMessage(e);
       if (isMissingUpstreamError(msg)) {
-        showToast(`Nothing to pull for ${branch}`, 'warn', `${branch} has no branch on the remote yet — push it first.`);
+        showToast(`Nothing to pull for ${branch}`, 'warn', `${branch} has no branch on the remote yet: push it first.`);
       } else if (await openConflictsIfNeeded(repoId)) {
         showToast('Pull stopped on conflicts', 'warn', msg);
       } else {
@@ -269,15 +272,19 @@ export function runPull(opts: { mode?: PullMode } = {}): Promise<boolean> {
  */
 export async function runPush(repo: ManagedRepo | null = getActiveRepo(), opts: { force?: boolean } = {}): Promise<boolean> {
   if (opts.force && repo) {
+    // Name what is overwritten: the branch in the title, its upstream in the body.
+    const upstream = await upstreamOf(repo.id, repo.branch);
+    const remote = upstream.split('/')[0] || DEFAULT_REMOTE;
     const ok = await confirm({
-      title: 'Force push?',
-      message: `Overwrite ${repo.branch} on the remote with your local history? The push is refused if someone else pushed in the meantime (force-with-lease), but commits you replaced remotely are lost for everyone.`,
+      title: `Force push “${repo.branch}” to ${remote}?`,
+      message: `Your local history replaces ${upstream}.\nThe push is refused if someone else pushed in the meantime. The commits you replace leave ${upstream}; clones that already fetched them keep them.`,
       confirmLabel: 'Force push',
       dangerConfirm: true,
     });
     if (!ok) return false;
   }
-  return syncOp('push', async (repoId, branch) => {
+  let publish: { branch: string; remote: string } | null = null;
+  const done = await syncOp('push', async (repoId, branch) => {
     try {
       await withBackgroundNotice('Push', repoName(repoId), () =>
         invoke('cmd_push', { repoId, remote: null, branch: null, force: opts.force ? true : null, interactive: true }));
@@ -285,37 +292,56 @@ export async function runPush(repo: ManagedRepo | null = getActiveRepo(), opts: 
       showToast(`${opts.force ? 'Force-pushed' : 'Pushed'} ${branch} to ${upstream}`, 'success');
     } catch (e) {
       const msg = errorMessage(e);
-      if (!isMissingUpstreamError(msg)) { toastError(e, 'Push failed'); return; }
-      const ok = await confirm({
-        title: 'Publish branch?',
-        message: `${branch} has no upstream branch. Push it to ${DEFAULT_REMOTE} and track ${DEFAULT_REMOTE}/${branch}?`,
-        confirmLabel: 'Push & set upstream',
-      });
-      if (!ok) return;
-      try {
-        await withBackgroundNotice('Push', repoName(repoId), () => invoke('cmd_push', { repoId, remote: DEFAULT_REMOTE, branch, force: null, interactive: true }));
-        showToast(`Published ${branch} to ${DEFAULT_REMOTE}`, 'success');
-      } catch (e2) {
-        toastError(e2, 'Push failed');
+      if (!isMissingUpstreamError(msg)) {
+        // A rejected push has one obvious next step: offer it in place.
+        const rejected = plainGitError(msg) === REJECTED_PUSH;
+        toastError(e, 'Push failed', rejected ? { action: { label: 'Pull', run: () => void runPull() } } : undefined);
+        return;
       }
+      // The branch's configured push remote, else the only remote, else origin (resolved by the backend).
+      const remote = await invoke<string>('cmd_publish_remote', { repoId, branch }).catch(() => DEFAULT_REMOTE);
+      publish = { branch, remote };
+    }
+  }, repo);
+  // Asked outside the repository lock: nothing reads as "Pushing…" (with a Cancel) while only the question is open.
+  const pub = publish as { branch: string; remote: string } | null;
+  if (!pub || !repo) return done;
+  const { branch, remote } = pub;
+  const ok = await confirm({
+    title: `Publish “${branch}” to ${remote}?`,
+    message: `${refLabel(branch)} has no upstream. It is pushed to ${remote} and tracks ${remote}/${branch}.`,
+    confirmLabel: 'Publish branch',
+  });
+  if (!ok) return done;
+  return syncOp('push', async (repoId) => {
+    try {
+      await withBackgroundNotice('Push', repoName(repoId), () => invoke('cmd_push', { repoId, remote, branch, force: null, interactive: true }));
+      showToast(`Published ${branch} to ${remote}`, 'success');
+    } catch (e2) {
+      toastError(e2, 'Push failed');
     }
   }, repo);
 }
 
-/** Human description of a HEAD reflog entry ("commit: feat: x" -> "Commit “feat: x”"). */
+/**
+ * Human description of a HEAD reflog entry ("commit: feat: x" -> "Commit “feat: x”"), worded as a noun phrase
+ * so it also reads after "Undo" ("reset: moving to HEAD~1" -> "Reset to HEAD~1").
+ */
 export function describeReflogEntry(message: string): string {
   const m = message.match(/^([^:]+):\s*(.*)$/s);
   if (!m) return message || 'Unknown operation';
   const [, kind, rest] = m;
   const k = kind.trim();
   const body = rest.trim();
-  if (/^commit \(amend\)$/.test(k)) return `Amend commit “${body}”`;
+  if (/^commit \(amend\)$/.test(k)) return `Amend of “${body}”`;
   if (/^commit \(merge\)$/.test(k)) return `Merge commit “${body}”`;
   if (/^commit/.test(k)) return `Commit “${body}”`;
-  if (k === 'checkout') return body.replace(/^moving from (.+) to (.+)$/, 'Checkout: $1 → $2');
+  if (k === 'checkout') return body.replace(/^moving from .+ to (.+)$/, 'Checkout of $1');
   if (/^merge/.test(k)) return `Merge ${k.replace(/^merge\s*/, '')}${body ? ` (${body})` : ''}`.trim();
-  if (/^reset/.test(k)) return `Reset (${body})`;
-  if (/^pull/.test(k)) return `Pull (${body})`;
+  // Git writes "reset: moving to X"; Gitsu's branch reset writes "reset: moving <branch> to X".
+  if (/^reset/.test(k)) { const to = body.match(/^moving (?:\S+ )?to (.+)$/)?.[1]; return to ? `Reset to ${to}` : `Reset (${body})`; }
+  // The source sits in the kind ("pull origin main: Fast-forward"), after any flags; libgit2 pulls write plain "pull".
+  if (/^pull/.test(k)) { const from = k.replace(/^pull\b/, '').replace(/\s--?\S+/g, '').replace(/\s*\([^)]*\)$/, '').trim(); return from ? `Pull from ${from}` : 'Pull'; }
   if (/^rebase/.test(k)) return `Rebase (${body})`;
   if (/^cherry-pick/.test(k)) return `Cherry-pick “${body}”`;
   return `${k}: ${body}`;
@@ -326,15 +352,21 @@ export function undoSummary(plan: Pick<UndoPlan, 'kind' | 'operation'>): string 
   return !plan.kind || plan.kind === 'head' ? describeReflogEntry(plan.operation) : plan.operation;
 }
 
-/** Sentence above the detail of the undo confirmation. */
-export function undoMessage(plan: Pick<UndoPlan, 'kind' | 'requires_stash'>, branch: string): string {
+/** Why Undo is refused, or null. The backend's refusal is already a sentence ("Nothing to undo…", "Cannot undo: …"): shown as is, never prefixed. */
+export function undoBlockedReason(plan: Pick<UndoPlan, 'can_undo' | 'description'> | null | undefined): string | null {
+  return plan && !plan.can_undo ? (plan.description || 'Nothing to undo') : null;
+}
+
+/** The body of the undo confirmation: one sentence per kind, naming the target commit when the plan knows it. */
+export function undoMessage(plan: Pick<UndoPlan, 'kind' | 'requires_stash'>, branch: string, targetSha?: string | null): string {
   switch (plan.kind) {
-    case 'discard': return 'This puts the discarded changes back in your working tree:';
-    case 'delete-branch': return 'This brings the deleted branch back:';
-    case 'remove-remote': return 'This adds the removed remote back:';
+    case 'discard': return 'This puts the discarded changes back in your working tree.';
+    case 'delete-branch': return 'This brings the deleted branch back.';
+    case 'remove-remote': return 'This adds the removed remote back.';
     default: {
-      const move = `This moves ${branch || 'HEAD'} back to the state before:`;
-      return plan.requires_stash ? `Your local changes would be overwritten, so they are stashed first (see Stashes). ${move}` : move;
+      const where = targetSha ? targetSha.slice(0, 7) : 'the state before the last operation';
+      const move = `This moves ${branch || 'HEAD'} back to ${where}.`;
+      return plan.requires_stash ? `Your local changes would be overwritten, so they are stashed first; find them under Stashes. ${move}` : move;
     }
   }
 }
@@ -346,16 +378,21 @@ async function describeUndo(repo: ManagedRepo): Promise<UndoInfo | null> {
   try {
     const plan = await invoke<UndoPlan>('cmd_describe_undo', { repoId: repo.id });
     if (!plan.can_undo) {
-      showToast('Nothing to undo', 'info', plan.description || undefined);
+      // A refusal ("Cannot undo: a merge is in progress…") is not an empty history: the title says which one it is.
+      const title = !plan.description || plan.description.startsWith('Nothing') ? 'Nothing to undo' : 'Cannot undo';
+      showToast(title, 'info', plan.description && plan.description !== title ? plan.description : undefined);
       return null;
     }
     const summary = undoSummary(plan);
+    const sentence = undoSentence(plan.description);
     return {
-      detail: plan.kind && plan.kind !== 'head' || !plan.target_sha ? undefined : `Back to ${plan.target_sha.slice(0, 7)}`,
+      // The sentence already names the target commit: a "Back to <sha>" box only repeated it.
+      detail: undefined,
       summary,
       stashFirst: !!plan.requires_stash,
       kind: plan.kind ?? 'head',
-      message: [undoSentence(plan.description) ?? undoMessage(plan, repo.branch), plan.requires_stash ? 'Your local changes are stashed first (see Stashes).' : null].filter(Boolean).join('\n'),
+      // undoMessage gets the plan without requires_stash: the stash line is added once, below.
+      message: [sentence ?? undoMessage({ kind: plan.kind }, repo.branch, plan.target_sha), plan.requires_stash ? 'Your local changes are stashed first; find them under Stashes.' : null].filter(Boolean).join('\n'),
     };
   } catch {
     // Older backend without cmd_describe_undo: fall back to the reflog.
@@ -369,13 +406,39 @@ async function describeUndo(repo: ManagedRepo): Promise<UndoInfo | null> {
   }
   const last = entries[0];
   if (!last) { showToast('Nothing to undo', 'info'); return null; }
+  // The entry's SHA is where HEAD is now, not where Undo goes back to: the sentence names no commit.
   return {
-    detail: `Back to ${last.sha.slice(0, 7)}`,
+    detail: undefined,
     summary: describeReflogEntry(last.message),
     stashFirst: false,
     kind: 'head',
     message: undoMessage({ kind: 'head' }, repo.branch),
   };
+}
+
+const GERUND: Record<string, string> = { Discard: 'Discarding', Delete: 'Deleting', Remove: 'Removing' };
+
+/**
+ * The undone operation as a noun phrase. The backend names non-HEAD operations with a bare verb ("Delete branch 'x'",
+ * "Remove remote 'x'", "Discard changes to 2 files"): "Undo delete branch" did not parse, so the verb becomes a
+ * gerund, and refs get the curly quotes undoSentence uses. Only those shapes: a commit subject may contain apostrophes.
+ */
+export function undoSummaryText(summary: string): string {
+  return summary
+    .replace(/^(Delete branch|Remove remote) '(.+)'$/, '$1 “$2”')
+    .replace(/^(Discard|Delete|Remove) /, (_, verb: string) => `${GERUND[verb]} `);
+}
+
+/**
+ * The undo confirmation title. The summary is a noun phrase, lower-cased mid-sentence ("Undo commit “x”?",
+ * "Undo deleting branch “x”?"), except a reset, which names the branch instead of Git's "reset to HEAD"
+ * ("Undo the reset of “main” to HEAD~1?").
+ */
+export function undoTitle(summary: string, branch: string): string {
+  const reset = summary.match(/^Reset to (.+)$/)?.[1];
+  if (reset && branch) return reset === 'HEAD' ? `Undo the reset of “${branch}”?` : `Undo the reset of “${branch}” to ${reset}?`;
+  const text = undoSummaryText(summary);
+  return `Undo ${text.charAt(0).toLowerCase()}${text.slice(1)}?`;
 }
 
 export function runUndo(): Promise<boolean> {
@@ -385,7 +448,7 @@ export function runUndo(): Promise<boolean> {
     const info = await describeUndo(repo);
     if (!info) return false;
     const ok = await confirm({
-      title: `Undo ${info.summary}?`,
+      title: undoTitle(info.summary, repo.branch),
       message: info.message,
       detail: info.detail,
       confirmLabel: info.stashFirst ? 'Stash and undo' : 'Undo',
@@ -394,7 +457,7 @@ export function runUndo(): Promise<boolean> {
     return syncOp('undo', async (repoId) => {
       try {
         await invoke('cmd_undo_last_operation', { repoId, stashFirst: info.stashFirst || null });
-        showToast('Undone', 'success', info.stashFirst ? `${info.summary} — your local changes are in the stash list` : info.summary);
+        showToast('Undone', 'success', info.stashFirst ? `${undoSummaryText(info.summary)}: your local changes are in the stash list` : undoSummaryText(info.summary));
       } catch (e) {
         toastError(e, 'Undo failed');
       }
@@ -405,7 +468,9 @@ export function runUndo(): Promise<boolean> {
 /** Redo button: disabled (with the reason as its label) unless the backend can redo. */
 export function redoButtonState(plan: RedoPlan | null | undefined): { blocked: boolean; label: string } {
   if (!plan) return { blocked: true, label: 'Redo' };
-  if (!plan.can_redo) return { blocked: true, label: `Nothing to redo${plan.description && plan.description !== 'Nothing to redo' ? ` — ${plan.description}` : ''}` };
+  // The backend's reasons start with "Cannot redo:": after "Nothing to redo:" only the reason is left.
+  const reason = plan.description && plan.description !== 'Nothing to redo' ? plan.description.replace(/^Cannot redo:\s*/, '') : '';
+  if (!plan.can_redo) return { blocked: true, label: `Nothing to redo${reason ? `: ${reason}` : ''}` };
   return { blocked: false, label: `Redo: ${plan.description}` };
 }
 

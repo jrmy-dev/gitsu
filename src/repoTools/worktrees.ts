@@ -27,12 +27,12 @@ export async function openWorktreeTab(path: string): Promise<void> {
 export async function lockWorktree(repoId: string, wt: WorktreeInfo): Promise<void> {
   const reason = await promptText({
     title: 'Lock worktree',
-    message: 'A locked worktree is never pruned, even while its folder is unreachable (removable drive, network share), and cannot be removed until unlocked.',
+    message: 'A locked worktree is never pruned, even while its folder is unreachable on a removable drive or network share, and cannot be removed until unlocked.',
     label: 'Reason (optional)',
-    placeholder: 'On the USB drive',
-    hint: 'Optional: why this worktree is locked.',
+    placeholder: 'Why this worktree is locked',
     optional: true,
     confirmLabel: 'Lock',
+    mono: false,
   });
   if (reason === null) return;
   await runRepoAction(repoId, () => invoke('cmd_lock_worktree', { repoId, path: wt.path, reason: reason.trim() || null }), 'Worktree locked', 'Lock worktree failed');

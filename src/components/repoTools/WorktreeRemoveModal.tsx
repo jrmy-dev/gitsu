@@ -1,6 +1,7 @@
 import { createResource, createSignal, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { ModalFrame } from '../modals/ModalFrame';
+import { WarningIcon } from '../ConfirmDialog';
 import { closeModal } from '../../stores/appStore';
 import { removeWorktree } from '../../repoTools/worktrees';
 import { worktreeBranch } from '../../utils/repoTools';
@@ -39,15 +40,16 @@ export function WorktreeRemoveModal(props: { repoId: string; worktree: WorktreeI
 
   return (
     <ModalFrame
-      title="Remove worktree"
+      title="Remove this worktree?"
       subtitle={wt.path}
+      icon={<WarningIcon />}
       width={520}
       busy={busy()}
       onSubmit={submit}
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <button class="btn-primary is-danger" disabled={busy()} onClick={submit}>{busy() ? 'Removing…' : 'Remove worktree'}</button>
+          <button class="btn-primary is-danger" disabled={busy()} aria-busy={busy() ? 'true' : undefined} onClick={submit}>{busy() ? 'Removing…' : 'Remove worktree'}</button>
         </>
       }
     >
@@ -58,14 +60,15 @@ export function WorktreeRemoveModal(props: { repoId: string; worktree: WorktreeI
             <>
               <label class="form-checkbox">
                 <input type="checkbox" checked={deleteBranch()} onChange={e => setDeleteBranch(e.currentTarget.checked)} />
-                Also delete the branch <code>{b()}</code>
+                {/* One span: .form-checkbox is a flex row, so loose text and <code> would become separate columns. */}
+                <span>Also delete the branch <code>{b()}</code></span>
               </label>
-              <p class="settings-hint">Refused when its commits are not merged anywhere else.</p>
+              <p class="settings-hint form-checkbox-help">Refused when its commits are not merged anywhere else.</p>
               <Show when={upstream()}>
                 {(up) => (
                   <label class="form-checkbox" style="margin-top:8px">
                     <input type="checkbox" checked={deleteRemote()} onChange={e => setDeleteRemote(e.currentTarget.checked)} />
-                    Also delete <code>{up()}</code> on the remote
+                    <span>Also delete <code>{up()}</code> on the remote</span>
                   </label>
                 )}
               </Show>

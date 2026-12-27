@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  IDLE_BULK, bulkCounts, bulkReducer, filterLibrary, nextBulkItem, sortLibrary,
+  IDLE_BULK, bulkCounts, bulkReducer, filterLibrary, hasNoRemote, nextBulkItem, sortLibrary, withRemotes,
   type BulkState, type RepoSummary,
 } from '../utils/repoManagement';
 import { pathKey } from '../utils/shellUtils';
+import { columnsFor, registerWorkspaceColumn } from '../components/workspaceColumns';
 
 const repo = (name: string, path = `C:\\src\\${name}`) => ({ name, path });
 const summary = (path: string, s: Partial<RepoSummary>): RepoSummary => ({
@@ -12,6 +13,19 @@ const summary = (path: string, s: Partial<RepoSummary>): RepoSummary => ({
 
 describe('repository management view', () => {
   const list = [repo('web'), repo('Api'), repo('gitsu', 'D:\\work\\gitsu'), repo('docs')];
+
+  it('leaves repositories without a remote out of Fetch all and Pull all', () => {
+    const summaries = {
+      [pathKey(list[0].path)]: summary(list[0].path, { remotes: 0 }),
+      [pathKey(list[1].path)]: summary(list[1].path, { remotes: 2 }),
+      // An older backend sends no count: unknown keeps the repository in.
+      [pathKey(list[2].path)]: summary(list[2].path, {}),
+    };
+    expect(withRemotes(list, summaries).map(r => r.name)).toEqual(['Api', 'gitsu', 'docs']);
+    expect(hasNoRemote(summaries[pathKey(list[0].path)])).toBe(true);
+    expect(hasNoRemote(summaries[pathKey(list[2].path)])).toBe(false);
+    expect(hasNoRemote(undefined)).toBe(false);
+  });
 
   it('filters by every word of name or path', () => {
     expect(filterLibrary(list, '').length).toBe(4);
@@ -67,5 +81,16 @@ describe('bulk operations', () => {
     expect(s.running).toBe(false);
     // Dismissing a running operation is refused.
     expect(bulkReducer(start(), { type: 'dismiss' }).running).toBe(true);
+  });
+});
+
+describe('workspace overview columns', () => {
+  it('keeps a column with a check only for the workspaces it applies to', async () => {
+    registerWorkspaceColumn({ id: 'hosted-test', label: 'Hosted', width: '1fr', render: () => null, shownFor: async paths => paths.includes('C:\\src\\web') });
+    registerWorkspaceColumn({ id: 'broken-test', label: 'Broken', width: '1fr', render: () => null, shownFor: () => Promise.reject(new Error('offline')) });
+    const ids = async (paths: string[]) => (await columnsFor(paths)).map(c => c.id);
+    expect(await ids(['C:\\src\\web'])).toEqual(['name', 'branch', 'status', 'sync', 'hosted-test']);
+    // Columns without a check always show; a failed check hides its column.
+    expect(await ids(['C:\\src\\docs'])).toEqual(['name', 'branch', 'status', 'sync']);
   });
 });

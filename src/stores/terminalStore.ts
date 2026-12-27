@@ -9,6 +9,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { UnlistenFn } from '@tauri-apps/api/event';
 import { appSettings } from './appStore';
+import { motionState } from '../utils/motion';
 import { notifyRepoChanged, openRepos } from './repoStore';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { droppedPathsText, nextSessionTitle, type ShellKind } from '../utils/terminalText';
@@ -155,6 +156,8 @@ function termOptions() {
     lineHeight: s.terminal_line_height,
     cursorStyle: s.terminal_cursor_style,
     scrollback: s.terminal_scrollback,
+    // xterm draws its cursor itself, out of reach of the CSS motion rule; the signal keeps live sessions in step when Motion changes.
+    cursorBlink: motionState() !== 'reduce',
   };
 }
 
@@ -203,7 +206,8 @@ export interface NewSessionOptions {
 export async function createSession(repoId: string, opts: NewSessionOptions = {}): Promise<string | null> {
   const id = crypto.randomUUID();
   const title = opts.title ?? nextSessionTitle(sessionsOf(repoId).map(s => s.title));
-  const term = new Terminal({ ...termOptions(), theme: themeFromTokens(), cursorBlink: true, allowProposedApi: false });
+  // xterm keeps its accessibility tree and live output region only in screen-reader mode.
+  const term = new Terminal({ ...termOptions(), theme: themeFromTokens(), allowProposedApi: false, screenReaderMode: true });
   const fit = new FitAddon();
   term.loadAddon(fit);
   const host = document.createElement('div');

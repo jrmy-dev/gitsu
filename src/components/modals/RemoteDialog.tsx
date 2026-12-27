@@ -65,30 +65,21 @@ export function RemoteDialog(props: { repoId: string } & RemoteDialogProps) {
 
   return (
     <ModalFrame
-      title={editing ? `Edit remote ${props.remote!.name}` : 'Add remote'}
+      title={editing ? `Edit remote “${props.remote!.name}”` : 'Add remote'}
       width={560}
       busy={busy()}
       onSubmit={save}
       footer={
         <>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
-          <Show when={!busy() && !valid() && !showName() && !showUrl() && !showPush()}><span class="modal-why">{why()}</span></Show>
-          <button class="btn-primary" disabled={busy() || !valid()} onClick={save}>
+          <Show when={!busy() && !valid() && !showName() && !showUrl() && !showPush()}><span class="modal-why" id="remote-why">{why()}</span></Show>
+          <button class="btn-primary" disabled={busy() || !valid()} aria-busy={busy() ? 'true' : undefined} aria-describedby={!busy() && !valid() && !showName() && !showUrl() && !showPush() ? 'remote-why' : undefined} onClick={save}>
             {busy() ? 'Saving…' : editing ? 'Save' : 'Add remote'}
           </button>
         </>
       }
     >
       <div class="modal-form">
-        <Show when={!editing}>
-          <AccountRepoBrowser
-            disabled={busy()}
-            onPick={(u, repo) => {
-              setUrl(u);
-              if (!name().trim()) setName(suggestRemoteName(repo.full_name, props.existing));
-            }}
-          />
-        </Show>
         <label class="form-label" for="remote-name">Name</label>
         <input
           id="remote-name"
@@ -105,19 +96,19 @@ export function RemoteDialog(props: { repoId: string } & RemoteDialogProps) {
           <p class="modal-hint">Remote branches and the upstream of local branches follow the new name.</p>
         </Show>
 
-        <label class="form-label" for="remote-url" style="margin-top:12px">{separatePush() ? 'Fetch URL' : 'URL'}</label>
+        <label class="form-label" for="remote-url">{separatePush() ? 'Fetch URL' : 'URL'}</label>
         <input
           id="remote-url"
           class="form-input mono"
           classList={{ invalid: !!showUrl() }}
           aria-invalid={!!showUrl()}
-          placeholder="https://github.com/owner/repo.git or git@github.com:owner/repo.git"
+          placeholder="https://github.com/owner/repo.git"
           value={url()}
           onInput={e => setUrl(e.currentTarget.value)}
         />
-        <Show when={showUrl()}><span class="form-error" role="alert">{urlError()}</span></Show>
+        <Show when={showUrl()} fallback={url().trim() ? null : <p class="modal-hint">HTTPS or SSH, such as <span class="mono">git@github.com:owner/repo.git</span></p>}><span class="form-error" role="alert">{urlError()}</span></Show>
 
-        <label class="form-checkbox" style="margin-top:12px">
+        <label class="form-checkbox form-option">
           <input type="checkbox" checked={separatePush()} onChange={e => setSeparatePush(e.currentTarget.checked)} />
           Use a different URL for push
         </label>
@@ -132,6 +123,16 @@ export function RemoteDialog(props: { repoId: string } & RemoteDialogProps) {
             onInput={e => setPushUrl(e.currentTarget.value)}
           />
           <Show when={showPush()}><span class="form-error" role="alert">{pushError()}</span></Show>
+        </Show>
+        {/* The required fields come first, as in Clone; browsing an account is the optional shortcut after them. */}
+        <Show when={!editing}>
+          <AccountRepoBrowser
+            disabled={busy()}
+            onPick={(u, repo) => {
+              setUrl(u);
+              if (!name().trim()) setName(suggestRemoteName(repo.full_name, props.existing));
+            }}
+          />
         </Show>
       </div>
     </ModalFrame>

@@ -30,11 +30,19 @@ describe('loadRebaseOntoState', () => {
   beforeEach(() => { vi.mocked(invoke).mockReset(); });
 
   it('does not count commits on a detached HEAD', async () => {
-    vi.mocked(invoke).mockResolvedValue([{ name: 'main', is_local: true, is_head: false }]);
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === 'cmd_list_branches' ? [{ name: 'main', is_local: true, is_head: false }] : [{}]);
     const s = await loadRebaseOntoState('r', 'abc', false);
-    expect(s?.current).toBeNull();
+    expect(s).toEqual({ current: null, isHead: false, contained: false, replay: 0 });
     expect(rebaseOntoCommitReason(s!)).toBe('No branch is checked out');
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalledWith('cmd_commits_between', expect.objectContaining({ base: 'abc' }));
+  });
+
+  it('marks an ancestor of a detached HEAD as contained', async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) =>
+      cmd === 'cmd_list_branches' ? [{ name: 'main', is_local: true, is_head: false }] : []);
+    expect(await loadRebaseOntoState('r', 'abc', false)).toEqual({ current: null, isHead: false, contained: true, replay: 0 });
+    expect(invoke).toHaveBeenCalledWith('cmd_commits_between', { repoId: 'r', base: 'HEAD', head: 'abc', limit: 1 });
   });
 
   it('skips the counts when the target is HEAD', async () => {

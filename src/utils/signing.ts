@@ -117,8 +117,8 @@ export function validExpiry(value: string): boolean {
 export function keyIdentityError(name: string, email: string): string | null {
   const n = name.trim();
   // eslint-disable-next-line no-control-regex
-  if (!n || n.length > 200 || n.startsWith('-') || /[<>\u0000-\u001f]/.test(n)) return "Enter a name (no '<', '>' or line breaks)";
-  if (!/^[^\s<>@]+@[^\s<>]+$/.test(email.trim())) return `'${email.trim()}' is not an e-mail address`;
+  if (!n || n.length > 200 || n.startsWith('-') || /[<>\u0000-\u001f]/.test(n)) return 'Enter a name without “<”, “>” or line breaks';
+  if (!/^[^\s<>@]+@[^\s<>]+$/.test(email.trim())) return 'Enter a valid email address';
   return null;
 }
 

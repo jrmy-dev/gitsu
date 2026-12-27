@@ -2,11 +2,14 @@ import { createResource, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { activeRepoId, getActiveRepo, repoVersion } from '../stores/repoStore';
 import { activeModal, openModal } from '../stores/appStore';
-import { confirm } from './ConfirmDialog';
+import { confirm, withShas } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { abortCopy } from '../utils/dialogCopy';
 import { exclusive } from '../gitActions';
+import { togglePanel } from '../stores/layoutStore';
+import { requestComposerFocus } from '../utils/composerState';
+import { Icon } from '../icons';
 import type { ConflictDetails, ConflictFile, RebaseProgress, RebaseResult } from '../types';
 
 export type RepoOpState = 'merge' | 'cherry-pick' | 'revert' | 'rebase' | 'am' | 'none';
@@ -20,6 +23,10 @@ const OP_LABEL: Record<Exclude<RepoOpState, 'none'>, string> = {
 };
 
 export const opLabel = (kind: RepoOpState) => (kind === 'none' ? 'Operation' : OP_LABEL[kind]);
+
+/** The banner's glyph for a paused operation (conflicts show the warning triangle instead). */
+const opIcon = (kind: RepoOpState) =>
+  kind === 'merge' ? Icon.merge(14) : kind === 'cherry-pick' ? Icon.cherry(14) : kind === 'revert' ? Icon.revert(14) : kind === 'none' ? Icon.warning(14) : Icon.rebase(14);
 
 /** Maps cmd_get_operation_state to the states this UI handles (bisect has its own banner). */
 export function toOpState(raw: string): RepoOpState {
@@ -57,13 +64,20 @@ export const continuesWithSequencer = (kind: RepoOpState) => kind === 'rebase' |
  * left no conflict to resolve, e.g. `--3way` without the blobs it needs).
  */
 export function progressLabel(kind: RepoOpState, conflicts: number, p: RebaseProgress | null, nothingStaged = false): string {
-  const step = p?.step && p.total ? ` (${p.step}/${p.total})` : '';
-  const at = p?.commit ? ` at ${p.commit}` : '';
-  if (conflicts) return `${conflicts} conflicted file${conflicts === 1 ? '' : 's'}${at}${step}`;
-  if (p?.kind === 'edit') return `stopped to edit${at}${step} — amend or split it, then continue`;
-  if (kind === 'am' && nothingStaged) return `the patch${at}${step} could not be applied — skip it or abort`;
-  if (continuesWithSequencer(kind)) return `stopped${at}${step} — ready to continue`;
+  // One order for every operation: the state, the commit, the step. A truncation then eats the subject, never the state.
+  const line = (state: string) => [state, p?.commit, p?.step && p.total ? `step ${p.step}/${p.total}` : ''].filter(Boolean).join(' · ');
+  if (conflicts) return line(`${conflicts} conflicted file${conflicts === 1 ? '' : 's'}`);
+  if (p?.kind === 'edit') return line('stopped to edit');
+  if (kind === 'am' && nothingStaged) return line('patch could not be applied');
+  if (continuesWithSequencer(kind)) return line('ready to continue');
   return 'ready to commit';
+}
+
+/** What to do before Continue, kept out of the one-line banner text and in the button's tooltip. */
+export function continueHint(kind: RepoOpState, p: RebaseProgress | null, nothingStaged = false): string | undefined {
+  if (p?.kind === 'edit') return 'Amend or split the commit, then continue';
+  if (kind === 'am' && nothingStaged) return 'The patch did not apply: skip it or abort';
+  return undefined;
 }
 
 /** "abc1234 subject" out of the backend's "Cherry-picked commit abc1234 subject" / "Revert of abc1234 subject". */
@@ -165,7 +179,11 @@ export function RepoStateBanner() {
   const label = () => {
     const s = state.latest!;
     const what = s.kind === 'none' ? 'Unresolved conflicts' : `${opLabel(s.kind)} in progress`;
-    return { what, meta: operationMeta(s.kind, s.commit, progressLabel(s.kind, s.conflicts, s.progress, (getActiveRepo()?.staged_count ?? 0) === 0)) };
+    // A conflicted cherry-pick or revert names its commit after the count, like a rebase does.
+    const progress: RebaseProgress | null = s.commit && s.conflicts ? { kind: 'conflicts', commit: s.commit, step: null, total: null } : s.progress;
+    const meta = operationMeta(s.kind, s.conflicts ? null : s.commit, progressLabel(s.kind, s.conflicts, progress, (getActiveRepo()?.staged_count ?? 0) === 0));
+    // The detail opens its own line in the banner: "Ready to commit", "Stopped to edit at …".
+    return { what, meta: meta.charAt(0).toUpperCase() + meta.slice(1) };
   };
 
   async function abort() {
@@ -188,12 +206,22 @@ export function RepoStateBanner() {
     }
   }
 
-  /** Without conflicts a rebase / `git am` continues right away (e.g. after an edit stop). */
+  /**
+   * Without conflicts a rebase / `git am` continues right away (e.g. after an edit stop); a merge, cherry-pick or revert
+   * is concluded by the composer, which keeps the only primary button: this one hands it the focus.
+   */
   async function primary() {
     const s = state.latest;
     const id = activeRepoId();
     if (!s || !id) return;
-    if (s.conflicts || !continuesWithSequencer(s.kind)) { openModal('conflicts'); return; }
+    if (s.conflicts) { openModal('conflicts'); return; }
+    if (!continuesWithSequencer(s.kind)) {
+      // No composer on screen (right panel hidden): show the panel; the composer takes the focus once its input is mounted.
+      const subject = document.querySelector<HTMLInputElement>('.composer-subject-input');
+      if (subject) subject.focus();
+      else { togglePanel('right', false); requestComposerFocus(); }
+      return;
+    }
     await continueSequencer(id, s.kind);
     refetch();
   }
@@ -208,21 +236,24 @@ export function RepoStateBanner() {
 
   return (
     <Show when={visible()}>
-      <div class="repo-state-banner" role="status">
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M8 2 14 13H2L8 2Z"/><path d="M8 6.5v3M8 11.5v.1"/>
-        </svg>
+      <div class="repo-state-banner" classList={{ 'is-conflicted': state.latest!.conflicts > 0 }} role="status">
+        {/* One glyph slot, so the title never shifts: the warning triangle when files conflict, else the operation's icon
+            (a paused operation waiting for the user is not a warning). */}
+        <span class="repo-state-icon" aria-hidden="true">{state.latest!.conflicts > 0 ? Icon.warning(14) : opIcon(state.latest!.kind)}</span>
         <span class="repo-state-title">{label().what}</span>
-        <span class="repo-state-meta" title={label().meta}>{label().meta}</span>
+        <span class="repo-state-meta" title={label().meta}>{withShas(label().meta)}</span>
         <div style="flex:1" />
-        <button class="btn-feat" onClick={primary}>
-          {state.latest!.conflicts ? 'Resolve conflicts' : continuesWithSequencer(state.latest!.kind) ? 'Continue' : 'Commit'}
+        {/* Only Continue is primary: Resolve conflicts… repeats the staging Conflicts section, and the commit's primary is the composer's. */}
+        <button class={!state.latest!.conflicts && continuesWithSequencer(state.latest!.kind) ? 'btn-primary' : 'btn-secondary'} onClick={primary}
+          title={state.latest!.conflicts ? undefined : continueHint(state.latest!.kind, state.latest!.progress, (getActiveRepo()?.staged_count ?? 0) === 0)}>
+          {state.latest!.conflicts ? 'Resolve conflicts…' : continuesWithSequencer(state.latest!.kind) ? 'Continue' : `Commit ${opLabel(state.latest!.kind).toLowerCase()}`}
         </button>
         <Show when={canSkipStep(state.latest!.kind)}>
           <button class="btn-secondary repo-state-abort" title="Drop the commit being applied and continue" onClick={skip}>Skip commit</button>
         </Show>
         <Show when={state.latest!.kind !== 'none'}>
-          <button class="btn-secondary repo-state-abort is-destructive" onClick={abort}>Abort {opLabel(state.latest!.kind).toLowerCase()}</button>
+          {/* Neutral at rest like Skip commit: its confirm carries the danger. */}
+          <button class="btn-secondary repo-state-abort" onClick={abort}>Abort {opLabel(state.latest!.kind).toLowerCase()}</button>
         </Show>
       </div>
     </Show>

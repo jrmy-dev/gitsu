@@ -4,9 +4,13 @@ import type { ProviderKind, ProviderUser } from '../types';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { openExternal } from '../utils/external';
 import { showToast } from './Toast';
+import { Icon } from '../icons';
 import { SelfHostedServers } from './SelfHostedServers';
 import { tokenErrorMessage } from '../utils/hosting';
 import { BITBUCKET_SCOPES, BITBUCKET_TOKEN_KINDS, bitbucketConnectBlocker, type BitbucketTokenKind } from '../utils/bitbucketToken';
+
+// The path through Atlassian's own menus, so the right kind of token is found on the first try.
+const API_TOKEN_HINT = 'Your Atlassian e-mail and an API token with Bitbucket scopes. Create one under Atlassian › API tokens › Create API token with scopes.';
 
 const PROVIDERS: { id: ProviderKind; label: string; desc: string }[] = [
   { id: 'github',    label: 'GitHub',     desc: 'github.com' },
@@ -21,7 +25,14 @@ export function ProviderRow(props: { id: ProviderKind; label: string; desc: stri
   const [saving, setSaving] = createSignal(false);
   const isBitbucket = () => props.id === 'bitbucket';
   const blocker = () => isBitbucket() ? bitbucketConnectBlocker(kind(), email(), token()) : (token().trim() ? null : 'Paste the token');
+  // Shown under the field once something was typed: a reason only in the disabled button's tooltip went unseen.
+  const emailError = () => {
+    if (!isBitbucket() || kind() !== 'api_token' || !email().trim()) return null;
+    return bitbucketConnectBlocker(kind(), email(), 'x');
+  };
   const [error, setError] = createSignal<string | null>(null);
+  // Self-hosted rows reuse the provider id, so the host keeps the error id unique.
+  const tokenErrorId = () => `${props.id}-${(props.host ?? 'cloud').replace(/[^a-z0-9]+/gi, '-')}-token-error`;
   const [user, { refetch }] = createResource<ProviderUser | null>(
     () => invoke<ProviderUser | null>('cmd_get_provider_user', { provider: props.id, host: props.host ?? null }).catch(() => null)
   );
@@ -64,27 +75,20 @@ export function ProviderRow(props: { id: ProviderKind; label: string; desc: stri
   };
 
   return (
-    <div style={{
-      background: 'var(--bg-2)',
-      border: '1px solid var(--border-strong)',
-      "border-radius": '8px',
-      padding: '12px 14px',
-      display: 'flex',
-      "flex-direction": 'column',
-      gap: '10px',
-    }}>
-      <div style={{ display: 'flex', "align-items": 'center', gap: '10px' }}>
-        <div style={{ flex: 1 }}>
-          <div style={{ "font-size": '13px', "font-weight": 600, color: 'var(--fg)' }}>{props.label}</div>
-          <div style={{ "font-size": '11px', color: 'var(--fg-4)', "font-family": 'var(--font-mono)', "margin-top": '1px' }}>{props.desc}</div>
+    <div class="provider-account">
+      <div class="provider-head">
+        <div class="lc-grow">
+          <div class="provider-name">{props.label}</div>
+          <div class="provider-desc">{props.desc}</div>
         </div>
         <Show when={user()}>
           {(u) => (
-            <div style={{ display: 'flex', "align-items": 'center', gap: '8px' }}>
+            <div class="lc-row provider-user">
               <Show when={u().avatar_url}>
-                {(av) => <img src={av()} style={{ width: '22px', height: '22px', "border-radius": '50%' }} alt="" />}
+                {(av) => <img src={av()} class="provider-avatar" alt="" />}
               </Show>
-              <span style={{ "font-size": '12px', "font-family": 'var(--font-mono)', color: 'var(--added)' }} title={u().name ?? u().login}>
+              <span class="provider-login" title={u().name ?? u().login}>
+                <span class="provider-desc">Connected as </span>
                 {u().name ? `${u().name} (@${u().login})` : `@${u().login}`}
               </span>
               <button
@@ -97,69 +101,82 @@ export function ProviderRow(props: { id: ProviderKind; label: string; desc: stri
           )}
         </Show>
         <Show when={!user.loading && !user()}>
-          <span style={{ "font-size": '11px', color: 'var(--fg-4)' }}>Not connected</span>
+          <span class="provider-desc">Not connected</span>
         </Show>
       </div>
 
       <Show when={!user()}>
-        <div style={{ display: 'flex', "flex-direction": 'column', gap: '8px' }}>
+        <div class="provider-form">
           <Show when={isBitbucket()}>
             <select
               class="form-input"
               aria-label="Bitbucket token type"
               value={kind()}
               onChange={(e) => setKind(e.currentTarget.value as BitbucketTokenKind)}
-              style={{ "font-size": '12px' }}
             >
               <For each={BITBUCKET_TOKEN_KINDS}>{(k) => <option value={k.id}>{k.label}</option>}</For>
             </select>
-            <span style={{ "font-size": '11px', color: 'var(--fg-4)', "line-height": 1.5 }}>
-              {BITBUCKET_TOKEN_KINDS.find((k) => k.id === kind())?.hint} App passwords no longer work.
+            <span class="provider-hint">
+              {kind() === 'api_token' ? API_TOKEN_HINT : BITBUCKET_TOKEN_KINDS.find((k) => k.id === kind())?.hint} App passwords no longer work.
             </span>
             <Show when={kind() === 'api_token'}>
               <input
                 type="email"
-                placeholder="Atlassian account e-mail"
+                placeholder="Atlassian account email"
                 aria-label="Atlassian account e-mail"
+                aria-invalid={!!emailError()}
+                aria-describedby={emailError() ? `${props.id}-email-error` : undefined}
                 value={email()}
                 onInput={(e) => setEmail(e.currentTarget.value)}
                 class="form-input"
-                style={{ "font-size": '12px' }}
+                classList={{ invalid: !!emailError() }}
               />
+              <Show when={emailError()}>{(m) => <span class="form-error" id={`${props.id}-email-error`}>{m()}</span>}</Show>
             </Show>
-            <details>
-              <summary style={{ "font-size": '11px', color: 'var(--fg-3)', cursor: 'pointer' }}>Scopes to tick when creating the token</summary>
-              <ul style={{ margin: '6px 0 0', "padding-left": '18px', "font-size": '11px', color: 'var(--fg-3)', "line-height": 1.6 }}>
-                <For each={BITBUCKET_SCOPES}>
-                  {(s) => <li><code style={{ "font-family": 'var(--font-mono)' }}>{s.scope}</code> to {s.why}</li>}
-                </For>
-              </ul>
-            </details>
           </Show>
-          <div style={{ display: 'flex', gap: '6px' }}>
+          <div class="lc-row provider-token-row">
+            {/* No mono: the value shows as dots, and the placeholder is prose. */}
             <input
               type="password"
               placeholder={isBitbucket() ? 'Paste an API token or access token…' : 'Paste a personal access token…'}
+              aria-label={`${props.label} token`}
               value={token()}
-              onInput={(e) => setToken(e.currentTarget.value)}
+              onInput={(e) => { setToken(e.currentTarget.value); if (error()) setError(null); }}
               onKeyDown={(e) => e.key === 'Enter' && save()}
-              class="form-input"
-              style={{ flex: 1, "font-family": 'var(--font-mono)', "font-size": '12px' }}
+              class="form-input lc-grow"
+              classList={{ invalid: !!error() }}
+              aria-invalid={!!error()}
+              aria-describedby={error() ? tokenErrorId() : undefined}
             />
             <button
               onClick={save}
               disabled={saving() || !!blocker()}
-              title={blocker() ?? undefined}
+              // Not when the e-mail error under its field already says it: one reason, in view.
+              data-tip={blocker() && blocker() !== emailError() ? blocker()! : undefined}
               class="btn-primary provider-btn"
             >
               {saving() ? 'Saving…' : 'Connect'}
             </button>
-            <button onClick={openSettings} class="btn-secondary provider-btn" title={`Open ${props.label} token settings`}>
-              Get token ↗
-            </button>
           </div>
           <Show when={error()}>
-            {(err) => <span class="form-error" role="alert">{err()}</span>}
+            {(err) => <span class="form-error" id={tokenErrorId()} role="alert">{err()}</span>}
+          </Show>
+          {/* A link in the hint row: a second bordered button beside Connect competed with it. */}
+          <span class="provider-hint">
+            <button class="link-btn" type="button" onClick={() => void openSettings()}>
+              Create a token on {props.host ?? props.desc} {Icon.external(11)}
+            </button>
+          </span>
+          {/* Help comes last: between the e-mail and the token it pushed the token field a screen away from its pair. */}
+          <Show when={isBitbucket()}>
+            <details class="lc-details provider-scopes">
+              <summary>Scopes to tick when creating the token</summary>
+              <ul>
+                <For each={BITBUCKET_SCOPES}>
+                  {(s) => <li><code>{s.scope}</code> to {s.why}</li>}
+                </For>
+              </ul>
+            </details>
           </Show>
         </div>
       </Show>
@@ -169,15 +186,14 @@ export function ProviderRow(props: { id: ProviderKind; label: string; desc: stri
 
 export function ProviderSettings() {
   return (
-    <div style={{ padding: '16px 18px', display: 'flex', "flex-direction": 'column', gap: '8px' }}>
+    <div class="settings-section">
       <h3 class="settings-section-title">Provider connections</h3>
+      {/* The section's lead: after the self-hosted block it floated alone, detached from the connections it is about. */}
+      <p class="settings-hint">Tokens are stored in the OS keychain and sent only to the service they belong to.</p>
       <For each={PROVIDERS}>
         {(p) => <ProviderRow {...p} />}
       </For>
       <SelfHostedServers />
-      <p style={{ "font-size": '11px', color: 'var(--fg-4)', margin: '4px 0 0', "line-height": 1.5 }}>
-        Tokens are stored securely in your OS keychain and never leave your machine.
-      </p>
     </div>
   );
 }

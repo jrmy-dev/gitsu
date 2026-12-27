@@ -73,7 +73,7 @@ export async function withBackgroundNotice<T>(what: string, where: string | unde
     void notifyIfBackground(`${what} finished`, where, startedAt);
     return value;
   } catch (e) {
-    void notifyIfBackground(`${what} failed`, [where, errorMessage(e)].filter(Boolean).join(' — '), startedAt);
+    void notifyIfBackground(`${what} failed`, [where, errorMessage(e)].filter(Boolean).join(': '), startedAt);
     throw e;
   }
 }

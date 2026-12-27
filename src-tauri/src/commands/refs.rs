@@ -15,13 +15,20 @@ pub async fn cmd_get_remotes(state: tauri::State<'_, AppState>, repo_id: String)
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking(move || {
         let mut list = remotes::list_remotes(&repo_path).map_err(user_error)?;
-        let custom = link_hosts();
-        for r in &mut list {
-            r.hosted = links::parse_remote(&r.url, &custom).is_some();
-        }
+        let connected = links::link_hosts(&crate::providers::hosts::load_hosts(), Vec::new());
+        flag_hosting(&mut list, &link_hosts(), &connected);
         Ok(list)
     })
     .await
+}
+
+/// `link` decides `hosted` (web links); `api` (the connected servers only) decides `api`, on
+/// top of the cloud services `parse_remote` always knows.
+fn flag_hosting(list: &mut [RemoteInfo], link: &[links::HostingHost], api: &[links::HostingHost]) {
+    for r in list {
+        r.hosted = links::parse_remote(&r.url, link).is_some();
+        r.api = r.hosted && links::parse_remote(&r.url, api).is_some();
+    }
 }
 
 /// Hosts that get web links: connected self-hosted servers and the link-only ones of the settings.
@@ -89,6 +96,31 @@ pub async fn cmd_stack_ancestors(state: tauri::State<'_, AppState>, repo_id: Str
 pub async fn cmd_set_upstream(state: tauri::State<'_, AppState>, repo_id: String, branch: String, upstream: Option<String>) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking_write(write_lock(&repo_path), move || branches::set_upstream(&repo_path, &branch, upstream.as_deref()).map_err(user_error)).await
+}
+
+/// Remote a branch with no upstream is published to, so Publish follows the user's Git config.
+#[tauri::command]
+pub async fn cmd_publish_remote(state: tauri::State<'_, AppState>, repo_id: String, branch: String) -> Result<String, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || {
+        let repo = git2::Repository::open(&repo_path).map_err(user_error)?;
+        Ok(publish_remote(&repo, &branch))
+    })
+    .await
+}
+
+/// Git's own push order (pushRemote, pushDefault, then the branch's remote), keeping only
+/// remotes that still exist; then the only remote, else "origin".
+fn publish_remote(repo: &git2::Repository, branch: &str) -> String {
+    let names: Vec<String> = repo.remotes().map(|r| r.iter().flatten().map(str::to_owned).collect()).unwrap_or_default();
+    let config = repo.config().ok();
+    let get = |key: String| config.as_ref().and_then(|c| c.get_string(&key).ok());
+    [format!("branch.{branch}.pushRemote"), "remote.pushDefault".to_owned(), format!("branch.{branch}.remote")]
+        .into_iter()
+        .filter_map(get)
+        .find(|name| names.contains(name))
+        .or_else(|| if names.len() == 1 { names.first().cloned() } else { None })
+        .unwrap_or_else(|| "origin".to_owned())
 }
 
 // ── Push ──────────────────────────────────────────────────────────────────────
@@ -261,4 +293,52 @@ pub async fn cmd_hosting_link(state: tauri::State<'_, AppState>, repo_id: String
         Ok(links::link(&hosted, &target))
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use links::{HostKind, HostingHost};
+
+    #[test]
+    fn api_flag_needs_a_cloud_service_or_a_connected_server() {
+        let remote = |url: &str| RemoteInfo { name: "r".into(), url: url.into(), push_url: None, hosted: false, api: false };
+        let mut list = vec![
+            remote("https://github.com/aurora-dev/aurora.git"),
+            remote("git@bitbucket.org:team/app.git"),
+            remote("https://ghe.corp.example/team/app.git"),
+            remote("https://links.corp.example/team/app.git"),
+            remote("C:/repos/local"),
+        ];
+        let connected = vec![HostingHost { host: "ghe.corp.example".into(), provider: HostKind::Github }];
+        let mut link = connected.clone();
+        link.push(HostingHost { host: "links.corp.example".into(), provider: HostKind::Gitlab });
+        flag_hosting(&mut list, &link, &connected);
+        let flags: Vec<(bool, bool)> = list.iter().map(|r| (r.hosted, r.api)).collect();
+        assert_eq!(flags, vec![(true, true), (true, true), (true, true), (true, false), (false, false)]);
+    }
+
+    #[test]
+    fn publish_remote_follows_the_git_push_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = git2::Repository::init(dir.path()).unwrap();
+        // No remote at all: the conventional name.
+        assert_eq!(publish_remote(&repo, "feat"), "origin");
+
+        repo.remote("upstream", "https://example.com/a.git").unwrap();
+        assert_eq!(publish_remote(&repo, "feat"), "upstream", "the only remote");
+
+        repo.remote("fork", "https://example.com/b.git").unwrap();
+        assert_eq!(publish_remote(&repo, "feat"), "origin", "several remotes, none configured");
+
+        let mut config = repo.config().unwrap();
+        config.set_str("branch.feat.remote", "upstream").unwrap();
+        assert_eq!(publish_remote(&repo, "feat"), "upstream");
+        config.set_str("remote.pushDefault", "fork").unwrap();
+        assert_eq!(publish_remote(&repo, "feat"), "fork");
+        config.set_str("branch.feat.pushRemote", "gone").unwrap();
+        assert_eq!(publish_remote(&repo, "feat"), "fork", "a missing remote is skipped");
+        config.set_str("branch.feat.pushRemote", "upstream").unwrap();
+        assert_eq!(publish_remote(&repo, "feat"), "upstream");
+    }
 }

@@ -4,6 +4,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(() => Promise.resolve(() => {})) }));
 
 import { activityTitle, addEntry, entryText, filterActivity, formatDuration, type ActivityEntry } from '../stores/activityStore';
+import { formatActivityOutput } from '../components/ActivityPanel';
 
 const entry = (id: number, extra: Partial<ActivityEntry> = {}): ActivityEntry => ({
   id, repo_path: 'C:\\repos\\app', repo_key: 'c:\\repos\\app', kind: 'operation', name: 'stage_file', command: '',
@@ -36,6 +37,7 @@ describe('activity log', () => {
   it('titles, durations and copied text', () => {
     expect(activityTitle(entry(1))).toBe('Stage file');
     expect(activityTitle({ kind: 'git', name: 'rebase' })).toBe('git rebase');
+    expect(activityTitle({ kind: 'operation', name: 'fetch_path' })).toBe('Fetch');
     expect(formatDuration(850)).toBe('850 ms');
     expect(formatDuration(2500)).toBe('2.5 s');
     expect(formatDuration(125_000)).toBe('2 min 5 s');
@@ -43,5 +45,13 @@ describe('activity log', () => {
     expect(text).toContain('git push  failed (exit 1)');
     expect(text).toContain('$ git push origin main');
     expect(text.endsWith('rejected')).toBe(true);
+  });
+});
+
+describe('activity output', () => {
+  it('turns Git record, unit and NUL separators into readable text and drops other control bytes', () => {
+    expect(formatActivityOutput('a\x1fb\x1ec\0')).toBe('a · b\nc\n');
+    expect(formatActivityOutput('x\x07y\tz')).toBe('xy\tz');
+    expect(formatActivityOutput('a\0\nb\n\n\nc')).toBe('a\nb\nc');
   });
 });

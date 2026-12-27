@@ -90,7 +90,22 @@ describe('fence edge cases', () => {
 describe('changelog filtering details', () => {
   it('keeps brand names and identifiers as written', () => {
     const [s] = changelogSections('## [1.0.0](https://x) (2026-11-01)\n\n* macOS builds\n* npm audit\n* pickers.ts rewrite\n* useFoo hook\n* per-repo settings\n* fix crash\n');
-    expect(s.markdown).toMatch(/\* macOS builds\n\* npm audit\n\* pickers\.ts rewrite\n\* useFoo hook\n\* per-repo settings\n\* Fix crash\n/);
+    expect(s.markdown).toMatch(/\* macOS builds\n\* npm audit\n\* pickers\.ts rewrite\n\* useFoo hook\n\* Per-repo settings\n\* Fix crash\n/);
+  });
+
+  it('sentence-cases section headings without their glyph, and drops pull request and issue references', () => {
+    const [s] = changelogSections('## [1.0.0](https://x) (2026-11-01)\n\n### \u26a0 BREAKING CHANGES\n\n* new config format\n\n### Bug Fixes\n\n* auto-fetch no longer blocks (#24), closes #3, #4\n\n### Performance Improvements\n\n* faster graph ([abc1234](https://x/commit/abc1234)) (#9)\n');
+    expect(s.markdown).toContain('### Breaking changes\n');
+    expect(s.markdown).toContain('### Bug fixes\n');
+    expect(s.markdown).toContain('### Performance\n');
+    expect(s.markdown).toContain('* Auto-fetch no longer blocks\n');
+    expect(s.markdown).toContain('* Faster graph\n');
+    expect(s.markdown).not.toMatch(/#\d|\u26a0/);
+  });
+
+  it('drops linked references as semantic-release writes them', () => {
+    const [s] = changelogSections('## [1.3.0](https://x) (2026-12-23)\n\n### Features\n\n* decode blame ([#24](https://x/issues/24)) ([d1af3dc](https://x/commit/d1af3dc0)), closes [#3](https://x/issues/3)\n* rescan agents ([#23](https://x/issues/23)), closes [#1](https://x/issues/1) [#2](https://x/issues/2)\n');
+    expect(s.markdown).toContain('* Decode blame\n* Rescan agents\n');
   });
 
   it('copies fenced blocks verbatim', () => {

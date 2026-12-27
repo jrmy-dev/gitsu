@@ -7,16 +7,11 @@ import { invoke } from '@tauri-apps/api/core';
 import { appSettings, openModal } from '../stores/appStore';
 import { getActiveRepo, repoVersion } from '../stores/repoStore';
 import { effectiveSettings } from '../stores/repoSettings';
-import { exclusive, openConflictsIfNeeded } from '../gitActions';
-import { confirm } from './ConfirmDialog';
-import { rebasePrompt } from '../utils/dialogCopy';
-import { showToast } from './Toast';
-import { toastError } from '../utils/errorHandler';
+import { rebaseCurrentOnto } from '../utils/refActions';
 import {
   conflictDetail, indicatorLabel, loadIgnored, pairKey, saveIgnored, shouldRetry, summarize, withIgnored,
   type ConflictPrediction,
 } from '../utils/conflictPrediction';
-import type { RebaseResult } from '../types';
 
 /** A result still computing in the background is asked for again after this delay. */
 const RETRY_MS = 4000;
@@ -80,21 +75,8 @@ export function ConflictPredictionIndicator(): JSX.Element {
     const r = getActiveRepo();
     if (!r) return;
     setOpen(false);
-    const n = p.conflicts.length;
-    const ok = await confirm(rebasePrompt(r.branch, p.target, 'The commits', { note: `Likely conflicts in ${n} file${n === 1 ? '' : 's'}:`, files: p.conflicts.map(c => c.path) }));
-    if (!ok) return;
-    await exclusive(r.id, 'rebase', async () => {
-      try {
-        const res = await invoke<RebaseResult>('cmd_rebase', { repoId: r.id, ontoBranch: p.target });
-        if (res.success) showToast(`Rebased ${r.branch} onto ${p.target}`, 'success');
-        else {
-          showToast('Rebase stopped on conflicts', 'warn', `${res.conflicts.length} conflicted file${res.conflicts.length === 1 ? '' : 's'} — resolve them to continue.`);
-          openModal('conflicts');
-        }
-      } catch (e) {
-        if (!(await openConflictsIfNeeded(r.id))) toastError(e, 'Rebase failed');
-      }
-    });
+    // The shared flow: it counts the replayed commits and warns about a force push only when some are pushed.
+    await rebaseCurrentOnto(r.id, p.target, r.branch, r.name);
   }
 
   const popoverStyle = () => {

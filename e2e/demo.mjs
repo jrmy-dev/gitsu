@@ -226,7 +226,7 @@ try {
   merging = true;
   await clickOn(dialog().getByRole('button', { name: 'Merge', exact: true }));
   // The resolver opens on the conflicted file, in its three-way merge view.
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().waitFor({ timeout: 15_000 });
+  await page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first().waitFor({ timeout: 15_000 });
   await settle(1400);
   await clickOn(page.getByRole('button', { name: 'Current + Incoming', exact: true }));
   await settle(2000);

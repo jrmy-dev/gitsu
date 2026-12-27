@@ -158,7 +158,7 @@ pub fn resolve_key(provider: &AIProvider) -> Result<String, String> {
         return Ok(get_key(provider).ok().flatten().unwrap_or_default());
     }
     get_key(provider)?.ok_or_else(|| {
-        format!("No API key saved for {} — open Settings · AI", provider.display_name())
+        format!("No API key saved for {}: open Settings › AI", provider.display_name())
     })
 }
 
@@ -216,7 +216,7 @@ pub fn connection_test_target(
         return Ok((effective, stored_key()?));
     }
     if provider.requires_key() {
-        return Err("Enter the API key to test a different base URL — the saved key is only sent to the saved endpoint".to_string());
+        return Err("Enter the API key to test a different base URL: the saved key is only sent to the saved endpoint".to_string());
     }
     Ok((effective, String::new()))
 }

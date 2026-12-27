@@ -53,11 +53,11 @@ export function summarize(predictions: readonly ConflictPrediction[], ignored: R
   return { conflicting, files, pending: predictions.some(p => p.status === 'timeout') };
 }
 
-/** Status bar label: "2 conflicts with main" / "Conflicts with main and origin/feature". */
+/** Status bar label, counting files (a file may hold several conflicts): "2 conflicting files with main". */
 export function indicatorLabel(s: PredictionSummary): string {
   if (!s.conflicting.length) return '';
   const names = s.conflicting.map(p => p.target);
-  if (names.length === 1) return `${s.files} conflict${s.files === 1 ? '' : 's'} with ${names[0]}`;
+  if (names.length === 1) return `${s.files} conflicting file${s.files === 1 ? '' : 's'} with ${names[0]}`;
   return `${s.files} conflicting file${s.files === 1 ? '' : 's'} with ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
@@ -93,7 +93,7 @@ export function predictionNote(p: ConflictPrediction | null, op: 'merge' | 'reba
       const shown = p.conflicts.slice(0, 3).map(c => c.path).join(', ');
       const more = n > 3 ? ` and ${n - 3} more` : '';
       const est = op === 'rebase' ? ' (estimated from the branch tips)' : '';
-      return `Conflicts expected in ${n} file${n === 1 ? '' : 's'}${est}: ${shown}${more}.`;
+      return `Likely conflicts in ${n} file${n === 1 ? '' : 's'}${est}: ${shown}${more}`;
     }
     default:
       return null;

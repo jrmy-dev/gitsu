@@ -23,12 +23,13 @@ export interface DeletionPlan {
   remote: string[];
 }
 
+// Reasons follow "name: " in the summary: a second colon or a dash would split the line, so the advice goes in parentheses.
 export function planBranchDeletion(infos: BranchDeleteInfo[], withRemote: boolean): DeletionPlan {
   const plan: DeletionPlan = { deletable: [], unmerged: [], refused: [], remote: [] };
   for (const i of infos) {
     if (!i.exists) plan.refused.push({ name: i.name, reason: 'no longer exists' });
-    else if (i.is_head) plan.refused.push({ name: i.name, reason: 'checked out — switch to another branch first' });
-    else if (i.worktree) plan.refused.push({ name: i.name, reason: `checked out in the worktree at ${i.worktree} — remove that worktree or switch it to another branch` });
+    else if (i.is_head) plan.refused.push({ name: i.name, reason: 'checked out (switch to another branch first)' });
+    else if (i.worktree) plan.refused.push({ name: i.name, reason: `checked out in the worktree at ${i.worktree} (remove that worktree or switch it to another branch)` });
     else {
       plan.deletable.push(i);
       const remoteToo = withRemote && !!i.remote_branch;
@@ -45,7 +46,8 @@ export function planBranchDeletion(infos: BranchDeleteInfo[], withRemote: boolea
 export function deletionSummary(plan: DeletionPlan): string {
   const lines = plan.deletable.map(i => {
     const remote = plan.remote.find(r => i.remote_branch && r === `${i.remote_branch[0]}/${i.remote_branch[1]}`);
-    return `${i.name}${plan.unmerged.includes(i.name) ? '  (not fully merged)' : ''}${remote ? `  + ${remote}` : ''}`;
+    // The remote branch on its own line under its branch: a "+" suffix read as an option, not a second deletion.
+    return `${i.name}${plan.unmerged.includes(i.name) ? '  (not fully merged)' : ''}${remote ? `\n  ${remote}` : ''}`;
   });
   if (plan.refused.length) lines.push('', 'Not deleted:', ...plan.refused.map(r => `${r.name}: ${r.reason}`));
   return lines.join('\n');

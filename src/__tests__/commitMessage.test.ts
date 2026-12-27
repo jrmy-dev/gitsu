@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  appendCoAuthors, buildCommitMessage, filterAuthors, parseCoAuthor, parseCommitMessage, stripTemplateComments, templateToDraft,
+  appendCoAuthors, buildCommitMessage, filterAuthors, parseCoAuthor, parseCommitMessage, stripTemplateComments, subjectLimit, templateToDraft,
 } from '../utils/commitMessage';
 import type { CommitDraft } from '../stores/repoStore';
 
@@ -121,5 +121,14 @@ describe('co-authors', () => {
     expect(filterAuthors(all, 'X.IO', [])).toEqual([ann, bob]);
     expect(filterAuthors(all, 'b', ['BOB@x.io'])).toEqual([]);
     expect(filterAuthors(all, '', [ann.email], 1)).toEqual([bob]);
+  });
+});
+
+describe('subjectLimit', () => {
+  it('counts what is left before the limit and what goes over it, without a sentence around it', () => {
+    expect(subjectLimit(71).message).toBe('1 character left before 72');
+    expect(subjectLimit(60).message).toBe('12 characters left before 72');
+    expect(subjectLimit(73).message).toBe('1 character over 72');
+    expect(subjectLimit(92)).toEqual({ level: 'over', message: '20 characters over 72' });
   });
 });

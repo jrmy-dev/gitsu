@@ -35,12 +35,12 @@ const MAX_WIDTH = 600;
 export const DEFAULT_LAYOUT: ColumnLayout = {
   version: 1,
   columns: [
-    { id: 'refs',    visible: true,  width: 184 },
+    { id: 'refs',    visible: true,  width: 160 },
     { id: 'graph',   visible: true,  width: 0 },
     { id: 'message', visible: true,  width: 0 },
-    { id: 'author',  visible: true,  width: 140 },
-    { id: 'date',    visible: true,  width: 92 },
-    { id: 'sha',     visible: true,  width: 74 },
+    { id: 'author',  visible: true,  width: 128 },
+    { id: 'date',    visible: true,  width: 84 },
+    { id: 'sha',     visible: true,  width: 68 },
     { id: 'changes', visible: false, width: 132 },
   ],
   compact: false,
@@ -115,6 +115,35 @@ export function moveColumnBefore(l: ColumnLayout, id: ColumnId, beforeId: Column
   const at = beforeId ? rest.findIndex(c => c.id === beforeId) : rest.length;
   rest.splice(at < 0 ? rest.length : at, 0, moving);
   return { ...l, columns: rest };
+}
+
+/** Keyboard resize step of a column (Alt+Shift+arrows, the column menu's Wider / Narrower). */
+export const RESIZE_STEP = 24;
+
+/** Width bounds of a resizable column, for the resize handle's separator values. */
+export function widthRange(id: ColumnId): { min: number; max: number } {
+  return { min: MIN_WIDTH[id], max: MAX_WIDTH };
+}
+
+/** Whether `id` can move one visible place left (-1) or right (1). */
+export function canMoveColumn(l: ColumnLayout, id: ColumnId, dir: -1 | 1): boolean {
+  const vis = visibleColumns(l).map(c => c.id);
+  const i = vis.indexOf(id);
+  return i >= 0 && i + dir >= 0 && i + dir < vis.length;
+}
+
+/** Moves `id` one visible place left or right; unchanged at the ends. Hidden columns keep their relative place. */
+export function moveColumnBy(l: ColumnLayout, id: ColumnId, dir: -1 | 1): ColumnLayout {
+  if (!canMoveColumn(l, id, dir)) return l;
+  const vis = visibleColumns(l).map(c => c.id);
+  const i = vis.indexOf(id);
+  return moveColumnBefore(l, id, dir < 0 ? vis[i - 1] : vis[i + 2] ?? null);
+}
+
+/** Widens (positive) or narrows a resizable column by `delta`, within its bounds. */
+export function resizeColumnBy(l: ColumnLayout, id: ColumnId, delta: number): ColumnLayout {
+  const c = l.columns.find(x => x.id === id);
+  return c ? resizeColumn(l, id, c.width + delta) : l;
 }
 
 export function setCompact(l: ColumnLayout, compact: boolean): ColumnLayout {

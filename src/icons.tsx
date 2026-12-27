@@ -49,6 +49,26 @@ export const Icon = {
       <path d="M8 3v10M3 8h10"/>
     </svg>
   ),
+  minus: (s = 12): JSX.Element => (
+    <svg {...S(s)} stroke-width="1.6">
+      <path d="M3 8h10"/>
+    </svg>
+  ),
+  pencil: (s = 12): JSX.Element => (
+    <svg {...S(s)} stroke-width="1.2">
+      <path d="M10.5 2.5l3 3L6 13H3v-3l7.5-7.5zM9 4l3 3"/>
+    </svg>
+  ),
+  arrowUp: (s = 12): JSX.Element => (
+    <svg {...S(s)} stroke-width="1.2">
+      <path d="M8 13V3M4 7l4-4 4 4"/>
+    </svg>
+  ),
+  arrowDown: (s = 12): JSX.Element => (
+    <svg {...S(s)} stroke-width="1.2">
+      <path d="M8 3v10M4 9l4 4 4-4"/>
+    </svg>
+  ),
   settings: (s = 14): JSX.Element => (
     <svg {...S(s)} stroke-width="1.5">
       <line x1="3" y1="5" x2="13" y2="5"/>
@@ -169,6 +189,16 @@ export const Icon = {
       <path d="M6.2 4A6.8 6.8 0 0 1 8 3.5C12 3.5 14.5 8 14.5 8a12 12 0 0 1-1.9 2.4M10.4 11.9A6.5 6.5 0 0 1 8 12.5C4 12.5 1.5 8 1.5 8a12.3 12.3 0 0 1 2.6-3.1M6.6 6.6a2 2 0 0 0 2.8 2.8M2 2l12 12"/>
     </svg>
   ),
+  activity: (s = 12): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M1.5 8h3l2-4.5 3 9 2-4.5h3"/>
+    </svg>
+  ),
+  star: (s = 14, filled = false): JSX.Element => (
+    <svg {...S(s)} fill={filled ? 'currentColor' : 'none'}>
+      <path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"/>
+    </svg>
+  ),
   pin: (s = 12): JSX.Element => (
     <svg {...S(s)}>
       <path d="M6 2h4M7 2v4L4.5 9h7L9 6V2M8 9v5"/>
@@ -177,6 +207,57 @@ export const Icon = {
   target: (s = 12): JSX.Element => (
     <svg {...S(s)}>
       <circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2"/>
+    </svg>
+  ),
+  warning: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M8 2.2l6.2 11H1.8z"/><path d="M8 6.5v3"/><circle cx="8" cy="11.4" r=".5" fill="currentColor"/>
+    </svg>
+  ),
+  // Operation glyphs, the same paths as the toolbar's Merge / Rebase / Cherry-pick / Undo buttons.
+  merge: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <circle cx="4" cy="3.5" r="1.5"/><circle cx="12" cy="12.5" r="1.5"/><circle cx="4" cy="12.5" r="1.5"/><path d="M4 5v6M4 7c0 3 5 1 7 4"/>
+    </svg>
+  ),
+  rebase: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <circle cx="4" cy="3" r="1.3"/><circle cx="4" cy="8" r="1.3"/><circle cx="4" cy="13" r="1.3"/><circle cx="12" cy="8" r="1.3"/><path d="M4 4.3v2.4M4 9.3v2.4M5.3 8H10.7"/>
+    </svg>
+  ),
+  cherry: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <circle cx="5.5" cy="11" r="2.5"/><circle cx="11.5" cy="11" r="2.5"/><path d="M5.5 8.5C5.5 5 8 4 10 2.5M11.5 8.5C11.5 5 9 4 7 2.5"/>
+    </svg>
+  ),
+  revert: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M4 7h6.5a3 3 0 0 1 0 6H5M4 7l3-3M4 7l3 3"/>
+    </svg>
+  ),
+  info: (s = 14): JSX.Element => (
+    <svg {...S(s)}>
+      <circle cx="8" cy="8" r="6"/><path d="M8 7.5V11"/><circle cx="8" cy="5.2" r=".5" fill="currentColor"/>
+    </svg>
+  ),
+  external: (s = 12): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M9 3h4v4M13 3L7.5 8.5"/><path d="M11.5 9.5V13H3V4.5h3.5"/>
+    </svg>
+  ),
+  refresh: (s = 12): JSX.Element => (
+    <svg {...S(s)}>
+      <path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13 2.5v3h-3"/>
+    </svg>
+  ),
+  agents: (s = 16): JSX.Element => (
+    <svg {...S(s)}>
+      <rect x="3" y="5" width="10" height="8" rx="2"/><path d="M8 5V2.5M6 9h.01M10 9h.01M1.5 9v1.5M14.5 9v1.5"/>
+    </svg>
+  ),
+  copy: (s = 12): JSX.Element => (
+    <svg {...S(s)}>
+      <rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5V3A1.5 1.5 0 0 0 9 1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5"/>
     </svg>
   ),
 };

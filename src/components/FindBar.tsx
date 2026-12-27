@@ -4,6 +4,8 @@ import { createEffect, createSignal, on, onCleanup, onMount } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { findMatches, matchLabel, MAX_FIND_MATCHES, stepMatch } from '../utils/findInText';
 import { registerFinder } from '../stores/findStore';
+import { Icon } from '../icons';
+import { formatShortcut } from '../keys';
 
 /**
  * Searched cells of a diff: inline rows, and in split mode the left cell plus the right cell
@@ -62,6 +64,20 @@ export function createFindHost(container: () => HTMLElement | undefined): { open
   return { open, close: () => setOpen(false) };
 }
 
+/**
+ * Left edge of the visible code on the match's row: the right edge of the sticky line-number
+ * cells before its code cell (one per side in a split diff), measured, never assumed.
+ */
+function codeLeft(r: Range, fallback: number): number {
+  const node = r.startContainer;
+  const cell = (node instanceof Element ? node : node.parentElement)?.closest('.dv-code');
+  let left = fallback;
+  for (let el = cell?.previousElementSibling; el; el = el.previousElementSibling) {
+    if (el.classList.contains('dv-ln')) left = Math.max(left, el.getBoundingClientRect().right);
+  }
+  return left;
+}
+
 export function FindBar(props: {
   /** Scrollable element holding the rows. */
   root: () => HTMLElement | undefined;
@@ -75,6 +91,7 @@ export function FindBar(props: {
   const [ranges, setRanges] = createSignal<Range[]>([]);
   const [index, setIndex] = createSignal(-1);
   let input!: HTMLInputElement;
+  let bar!: HTMLDivElement;
 
   function paint() {
     const reg = registry();
@@ -86,10 +103,26 @@ export function FindBar(props: {
     if (cur) reg.set(CURRENT, new H(cur)); else reg.delete(CURRENT);
   }
 
+  // Scrolls the root only, from the match's own box: scrollIntoView on the (whole-line) parent
+  // aligned its start edge, which pushed the sticky gutter out and scrolled every ancestor.
   function reveal() {
     const r = ranges()[index()];
-    const el = r?.startContainer.parentElement;
-    el?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const root = props.root();
+    if (!r || !root || typeof r.getBoundingClientRect !== 'function') return;
+    const box = root.getBoundingClientRect();
+    const m = r.getBoundingClientRect();
+    // A floating bar covers the top of the rows: centre the match in the part below it.
+    const b = bar?.getBoundingClientRect();
+    const top = b && b.bottom > box.top && b.top < box.bottom ? Math.min(box.bottom, b.bottom + 4) : box.top;
+    root.scrollTop += m.top - top - (box.bottom - top - m.height) / 2;
+    // Sideways only when the match is hidden: behind the sticky line numbers or past the right edge.
+    const left = codeLeft(r, box.left) + 8;
+    const right = box.right - 16;
+    if (m.left >= left && m.right <= right) return;
+    const atStart = m.left + root.scrollLeft;
+    if (atStart >= left && m.right + root.scrollLeft <= right) root.scrollLeft = 0;
+    else if (m.left < left) root.scrollLeft = Math.max(0, root.scrollLeft - (left - m.left) - 24);
+    else root.scrollLeft += m.right - right + 24;
   }
 
   function search(keepIndex: boolean) {
@@ -140,7 +173,7 @@ export function FindBar(props: {
 
   return (
     <div class="find-anchor">
-      <div class="find-bar" role="search" aria-label={props.label ?? 'Find in this view'}>
+      <div class="find-bar" ref={bar} role="search" aria-label={props.label ?? 'Find in this view'}>
         <input
           ref={input}
           class="form-input find-input"
@@ -155,13 +188,13 @@ export function FindBar(props: {
           onKeyDown={onKeyDown}
         />
         <span class="find-count" role="status" aria-live="polite" classList={{ none: !!query() && ranges().length === 0 }}>{status()}</span>
-        <button class="diff-tool-btn icon" title="Previous match (Shift+Enter)" aria-label="Previous match"
-          disabled={!ranges().length} onClick={() => step(-1)}>↑</button>
-        <button class="diff-tool-btn icon" title="Next match (Enter)" aria-label="Next match"
-          disabled={!ranges().length} onClick={() => step(1)}>↓</button>
+        <button class="diff-tool-btn icon" title={`Previous match (${formatShortcut('Shift+Enter')})`} aria-label="Previous match"
+          disabled={!ranges().length} onClick={() => step(-1)}>{Icon.chev(12, 'up')}</button>
+        <button class="diff-tool-btn icon" title={`Next match (${formatShortcut('Enter')})`} aria-label="Next match"
+          disabled={!ranges().length} onClick={() => step(1)}>{Icon.chev(12, 'down')}</button>
         <button class="diff-tool-btn find-case" classList={{ active: caseSensitive() }} aria-pressed={caseSensitive()}
           title="Match case" aria-label="Match case" onClick={() => setCaseSensitive(v => !v)}>Aa</button>
-        <button class="diff-tool-btn icon" title="Close (Esc)" aria-label="Close find" onClick={props.onClose}>×</button>
+        <button class="diff-tool-btn icon" title={`Close (${formatShortcut('Escape')})`} aria-label="Close find" onClick={props.onClose}>{Icon.cross(12)}</button>
       </div>
     </div>
   );

@@ -15,6 +15,16 @@ export interface RepoSummary {
   ahead: number;
   behind: number;
   last_fetch: number | null;
+  /** Number of remotes; absent from an older backend (unknown: treated as having some). */
+  remotes?: number;
+}
+
+/** Whether the repository has nowhere to fetch from or pull from: known to have no remote at all. */
+export const hasNoRemote = (s: RepoSummary | undefined): boolean => s?.remotes === 0;
+
+/** The repositories a Fetch all / Pull all acts on: one known to have no remote is left out, not counted as failed. */
+export function withRemotes<T extends LibraryRepo>(list: T[], summaries: Record<string, RepoSummary | undefined>): T[] {
+  return list.filter(r => !hasNoRemote(summaries[pathKey(r.path)]));
 }
 
 export type SortKey = 'name' | 'path' | 'status';

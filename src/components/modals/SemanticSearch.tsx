@@ -66,7 +66,7 @@ export function SemanticSearch() {
   return (
     <ModalFrame
       title="Search history"
-      subtitle="Ranks the last 300 commit messages by matching keywords"
+      subtitle="Ranks the subjects of the last 300 commits by matching keywords"
       width={640}
       anchorTop
       onSubmit={() => void doSearch()}
@@ -84,7 +84,7 @@ export function SemanticSearch() {
               onInput={e => setQuery(e.currentTarget.value)}
             />
           </div>
-          <button class="btn-primary" onClick={() => void doSearch()} disabled={!query().trim() || loading()}>
+          <button class="btn-primary" onClick={() => void doSearch()} disabled={!query().trim() || loading()} aria-busy={loading() ? 'true' : undefined}>
             {loading() ? 'Searching…' : 'Search'}
           </button>
         </div>
@@ -104,7 +104,10 @@ export function SemanticSearch() {
           <div class="repo-picker-error" role="alert"><span>{error()}</span></div>
         </Show>
         <Show when={searched() && !loading() && !error() && results().length === 0}>
-          <p class="staging-empty-hint">No commit message matches these keywords.</p>
+          <div class="dv-empty dv-state" role="status">
+            <div class="dv-state-title">No commits match</div>
+            <div class="dv-state-sub">No commit subject contains these keywords. Try other ones.</div>
+          </div>
         </Show>
 
         <div class="search-results" role="list">

@@ -31,11 +31,30 @@ function load(): number {
 
 export const [zoom, setZoomSignal] = createSignal<number>(load());
 
+// The interface scale (Settings › Appearance) and the Ctrl zoom multiply: one applier, so neither overwrites the other.
+const [uiScale, setUiScaleSignal] = createSignal(100);
+
+/** The webview zoom factor for an interface scale and a Ctrl zoom, both in percent (clamped to what the webview takes). */
+export function zoomFactor(scale: number, percent: number): number {
+  return Math.min(3, Math.max(0.5, (scale / 100) * (percent / 100)));
+}
+
+/** What the user sees, in percent: interface scale × Ctrl zoom, as clamped for the webview. */
+export const effectiveScale = () => Math.round(zoomFactor(uiScale(), zoom()) * 100);
+
+/** The interface scale setting, in percent. */
+export const interfaceScale = uiScale;
+
+export function setUiScale(percent: number): void {
+  setUiScaleSignal(percent);
+  void apply(zoom());
+}
+
 let reported = false;
 
 async function apply(percent: number): Promise<void> {
   try {
-    await getCurrentWebview().setZoom(percent / 100);
+    await getCurrentWebview().setZoom(zoomFactor(uiScale(), percent));
   } catch (e) {
     // Outside Tauri (tests, plain browser) there is no webview to zoom.
     if (!reported && (window as any).__TAURI_INTERNALS__) { reported = true; toastError(e, 'Could not change zoom'); }

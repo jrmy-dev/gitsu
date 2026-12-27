@@ -4,6 +4,7 @@ import { showToast } from '../Toast';
 import { errorMessage } from '../../utils/errorHandler';
 import { acceptConflictSuggestion, confidenceLabel } from '../../utils/aiCompose';
 import { ensureAiConsent } from '../../actions/aiActions';
+import { Icon } from '../../icons';
 import '../../styles/ai.css';
 
 export interface ConflictHunk { index: number; ours: string; base: string | null; theirs: string; block: string; before: string; after: string }
@@ -80,10 +81,10 @@ export function AIConflictAssist(props: {
   return (
     <div class="ai-conflict">
       <div class="ai-conflict-bar">
-        <button class="btn-secondary" disabled={loading()} title={HINT} onClick={() => void suggest()}>
-          {loading() ? 'Asking the model…' : current() ? '↻ Suggest again with AI' : '✨ Suggest resolution with AI'}
+        <button class="btn-secondary ai-conflict-suggest" disabled={loading()} title={HINT} onClick={() => void suggest()}>
+          <Show when={!loading()}>{Icon.spark(12)}</Show>
+          {loading() ? 'Asking the model…' : current() ? 'Suggest again with AI' : 'Suggest resolution with AI'}
         </button>
-        <span class="ai-conflict-hint">{HINT}</span>
         <Show when={current()}>
           <button class="btn-secondary ai-conflict-toggle" aria-expanded={open()} onClick={() => setOpen(v => !v)}>
             {open() ? 'Hide suggestions' : `Show suggestions (${current()!.hunks.length})`}
@@ -102,8 +103,9 @@ export function AIConflictAssist(props: {
                     {(s) => (
                       <>
                         <span class={`ai-confidence ai-confidence-${s().confidence}`}>{confidenceLabel(s().confidence)}</span>
+                        {/* Secondary: the view keeps one primary (save and mark resolved). */}
                         <button
-                          class="btn-primary ai-accept"
+                          class="btn-secondary ai-accept"
                           disabled={accepted().includes(h.index)}
                           onClick={() => accept(h, s())}
                         >

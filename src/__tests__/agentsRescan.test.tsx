@@ -43,7 +43,7 @@ describe('agent rescan', () => {
     scans = [];
     await flush();
     expect(optionTexts('#agent-pick')).toContain('OpenCode (not found on PATH)');
-    expect(optionTexts('#settings-agent')).toContain('OpenCode (not found)');
+    expect(optionTexts('#settings-agent')).toContain('OpenCode (not found on PATH)');
     expect(selectValue('#agent-pick')).toBe('codex');
     expect(selectValue('#settings-agent')).toBe('codex');
 

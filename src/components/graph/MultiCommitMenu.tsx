@@ -10,7 +10,7 @@ import { confirm } from '../ConfirmDialog';
 import { revertCommitsPrompt } from '../../utils/dialogCopy';
 import { showToast } from '../Toast';
 import { errorMessage, toastError } from '../../utils/errorHandler';
-import { MenuHeader, MenuItem, MenuSep, MenuShell } from './GraphMenu';
+import { actionNote, MenuHeader, MenuItem, MenuNote, MenuSep, MenuShell } from './GraphMenu';
 import { WIP_SHA } from './graphModel';
 import { selectionTitle, type CompareTarget } from './selection';
 import type { RewriteKind } from './rewrite';
@@ -84,6 +84,10 @@ interface MultiCommitMenuProps {
   commitName?: Namer;
   /** Opens the interactive cherry-pick panel with the selection. */
   onPickInteractive?: () => void;
+  /** Selected commits the current branch does not contain yet, oldest first (default: all of them). */
+  picks?:      string[];
+  /** Name of the current branch, for the reason when it already contains every selected commit. */
+  current?:    string | null;
   x:           number;
   y:           number;
   onClear:     () => void;
@@ -93,7 +97,13 @@ interface MultiCommitMenuProps {
 export function MultiCommitMenu(props: MultiCommitMenuProps): JSX.Element {
   // Snapshot: actions run after onClose() unmounts the menu.
   const { repoId, compare, oldestFirst, newestFirst, rewrite, onRewrite, onPickInteractive, commitName } = props;
+  const picks = props.picks ?? oldestFirst;
   const can = (kind: RewriteKind) => rewrite?.(kind) ?? 'Not available here';
+  const plural = (n: number) => `${n} commit${n === 1 ? '' : 's'}`;
+  const none = (list: string[]) => (list.length ? undefined : 'Select at least one commit');
+  const pickReason = () => none(oldestFirst) ?? (picks.length ? undefined : `${props.current ?? 'The current branch'} already contains these commits`);
+  // Squash and drop are refused for the same reason in most cases (merge commit, other branch): say it once.
+  const sharedRewriteReason = () => { const s = can('squash'); return s !== true && s === can('drop') ? s : undefined; };
   const act = (fn: () => unknown) => () => { props.onClose(); void fn(); };
   // Rebase the current branch onto the newest selected commit (the tip of the selection).
   const newest = newestFirst[0];
@@ -113,24 +123,43 @@ export function MultiCommitMenu(props: MultiCommitMenuProps): JSX.Element {
   });
   return (
     <MenuShell x={props.x} y={props.y} onClose={props.onClose}>
-      <MenuHeader kind="Selection" title={selectionTitle(props.count, oldestFirst.length)} />
+      <MenuHeader title={selectionTitle(props.count, oldestFirst.length)} />
       <Show when={compare}>
         {(c) => <MenuItem label={`Compare ${short(c().base)} … ${short(c().target)}`} onClick={act(() => openCompare(c()))} />}
       </Show>
-      <MenuItem label={`Cherry-pick ${oldestFirst.length} commits`} hint="oldest first" disabled={!oldestFirst.length} onClick={act(() => cherryPickMany(repoId, oldestFirst))} />
-      <MenuItem label="Cherry-pick interactively…" hint="reorder, drop" disabled={!oldestFirst.length || !onPickInteractive} onClick={act(() => onPickInteractive?.())} />
-      <MenuItem label={`Rebase ${rebaseState()?.current ?? 'current branch'} onto ${newest ? short(newest) : 'the newest selected commit'}…`}
-        hint={rebaseState() && rebaseReason() === true ? replayedHint(rebaseState()!.replay) : undefined}
-        disabled={!newest || rebaseReason() !== true} title={!newest ? 'Select at least one commit' : rebaseReason() === true ? undefined : String(rebaseReason())} onClick={rebaseOnto} />
-      <MenuItem label={`Revert ${newestFirst.length} commits…`} hint="newest first" disabled={!newestFirst.length} onClick={act(() => revertMany(repoId, newestFirst, commitName))} />
-      <MenuItem label={`Squash ${oldestFirst.length} commits…`} disabled={can('squash') !== true} title={can('squash') === true ? undefined : String(can('squash'))} onClick={act(() => onRewrite?.('squash'))} />
-      <MenuItem label={`Explain ${oldestFirst.length} commits with AI`} disabled={!oldestFirst.length} onClick={act(() => explainCommits(oldestFirst))} />
+      {/* Both cherry-pick rows would be refused for the same lasting reason: the note says it and the rows are left out. */}
+      <Show when={pickReason()} fallback={<>
+        <MenuItem label={`Cherry-pick ${plural(picks.length)}`}
+          title={picks.length < oldestFirst.length ? `${oldestFirst.length - picks.length} already in ${props.current ?? 'the current branch'}` : 'Applied oldest first'}
+          onClick={act(() => cherryPickMany(repoId, picks))} />
+        <MenuItem label="Interactive cherry-pick…" disabled={!onPickInteractive}
+          title={onPickInteractive ? 'Reorder or drop commits before applying them' : 'Interactive cherry-pick is not available here'} onClick={act(() => onPickInteractive?.())} />
+      </>}>
+        {(r) => <MenuNote text={actionNote(['Cherry-pick'], r())} />}
+      </Show>
+      {/* A lasting refusal hides the row; only a pending check keeps it, disabled. */}
+      <Show when={newest && (!rebaseState() || rebaseReason() === true)}>
+        <MenuItem label={`Rebase ${rebaseState()?.current ?? 'current branch'} onto ${short(newest)}…`}
+          disabled={rebaseReason() !== true}
+          title={rebaseReason() === true ? (rebaseState() ? replayedHint(rebaseState()!.replay) : undefined) : String(rebaseReason())} onClick={rebaseOnto} />
+      </Show>
+      <MenuItem label={`Revert ${plural(newestFirst.length)}…`} disabled={!newestFirst.length} title={none(newestFirst) ?? 'Reverted newest first'} onClick={act(() => revertMany(repoId, newestFirst, commitName))} />
+      {/* Squash and drop refused for one reason: the note says it and both rows are left out. */}
+      <Show when={sharedRewriteReason()} fallback={
+        <MenuItem label={`Squash ${plural(oldestFirst.length)}…`} disabled={can('squash') !== true} title={can('squash') === true ? undefined : String(can('squash'))} onClick={act(() => onRewrite?.('squash'))} />
+      }>
+        {(r) => <MenuNote text={actionNote(['Squash', 'Drop'], r())} />}
+      </Show>
+      <MenuItem label={`Explain ${plural(oldestFirst.length)} with AI`} disabled={!oldestFirst.length} title={none(oldestFirst)} onClick={act(() => explainCommits(oldestFirst))} />
       <MenuSep />
-      <MenuItem label={`Drop ${oldestFirst.length} commits…`} danger disabled={can('drop') !== true} title={can('drop') === true ? undefined : String(can('drop'))} onClick={act(() => onRewrite?.('drop'))} />
-      <MenuSep />
-      <MenuItem label="Export as patch series…" hint="folder" disabled={!oldestFirst.length} onClick={act(() => exportCommits(repoId, oldestFirst, [], 'folder'))} />
-      <MenuItem label="Export as one patch file…" hint="mbox" disabled={!oldestFirst.length} onClick={act(() => exportCommits(repoId, oldestFirst, [], 'file'))} />
-      <MenuItem label="Copy SHAs" disabled={!newestFirst.length} onClick={copy} />
+      <Show when={!sharedRewriteReason()}>
+        {/* Undo brings dropped commits back: not red. */}
+        <MenuItem label={`Drop ${plural(oldestFirst.length)}…`} disabled={can('drop') !== true} title={can('drop') === true ? undefined : String(can('drop'))} onClick={act(() => onRewrite?.('drop'))} />
+        <MenuSep />
+      </Show>
+      <MenuItem label="Export as patch series…" disabled={!oldestFirst.length} title={none(oldestFirst) ?? 'One .patch file per commit, in a folder'} onClick={act(() => exportCommits(repoId, oldestFirst, [], 'folder'))} />
+      <MenuItem label="Export as one patch file…" disabled={!oldestFirst.length} title={none(oldestFirst) ?? 'All commits in one mbox file'} onClick={act(() => exportCommits(repoId, oldestFirst, [], 'file'))} />
+      <MenuItem label="Copy SHAs" disabled={!newestFirst.length} title={none(newestFirst)} onClick={copy} />
       <MenuItem label="Clear selection" hint="Esc" onClick={act(props.onClear)} />
     </MenuShell>
   );

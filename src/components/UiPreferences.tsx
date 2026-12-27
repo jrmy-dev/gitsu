@@ -1,6 +1,9 @@
 import { createMemo, For, Show } from 'solid-js';
 import { appSettings, updateAppSettings, UI_SCALES, type AppSettings, type ToastPosition, type ToolbarLabels } from '../stores/appStore';
 import { DATE_FORMATS, formatTimestamp } from '../utils/dateFormat';
+import { nextIndex } from '../utils/a11y';
+import type { MotionSetting } from '../utils/motion';
+import { DEFAULT_ZOOM, effectiveScale, zoom } from '../stores/zoomStore';
 
 const TOOLBAR_LABELS: { id: ToolbarLabels; label: string }[] = [
   { id: 'auto', label: 'Auto' },
@@ -15,20 +18,66 @@ const TOAST_POSITIONS: { id: ToastPosition; label: string }[] = [
   { id: 'top-left', label: 'Top left' },
 ];
 
-/** Settings › Appearance: dates, avatars, toolbar, notifications, text and motion. */
+const MOTIONS: { id: MotionSetting; label: string }[] = [
+  { id: 'system', label: 'System' },
+  { id: 'on', label: 'On' },
+  { id: 'off', label: 'Off' },
+];
+
+/** APG radio group: arrows, Home and End move the checked choice, and focus follows it. */
+function onMotionKey(e: KeyboardEvent & { currentTarget: HTMLElement }) {
+  const radios = [...e.currentTarget.querySelectorAll<HTMLElement>('[role="radio"]')];
+  const key = e.key === 'ArrowLeft' ? 'ArrowUp' : e.key === 'ArrowRight' ? 'ArrowDown' : e.key;
+  const i = nextIndex(radios.indexOf(document.activeElement as HTMLElement), radios.length, key);
+  if (i < 0) return;
+  e.preventDefault();
+  radios[i]!.focus();
+  radios[i]!.click();
+}
+
+/** Settings › Appearance after Theme and Density: the rest of Layout (toolbar, scale), then Content and Feedback. */
 export function UiPreferences() {
   const s = appSettings;
   const example = createMemo(() => {
-    const twoHoursAgo = Math.floor(Date.now() / 1000) - 2 * 3600;
-    return formatTimestamp(twoHoursAgo, { format: s().date_format, custom: s().date_format_custom });
+    // Three hours, as in the "Relative (3h ago)" option label, so the sample and the label agree.
+    const threeHoursAgo = Math.floor(Date.now() / 1000) - 3 * 3600;
+    return formatTimestamp(threeHoursAgo, { format: s().date_format, custom: s().date_format_custom });
   });
 
+  // A fragment, not a wrapper: the rows join the parent .settings-section and take its spacing rhythm.
   return (
-    <div class="modal-form">
-      <h3 class="settings-section-title" style="margin-top:20px">Dates</h3>
+    <>
+      <span class="form-label" id="settings-toolbar-labels-title">Toolbar labels</span>
+      <div class="filter-scope" role="group" aria-labelledby="settings-toolbar-labels-title">
+        <For each={TOOLBAR_LABELS}>
+          {(o) => (
+            <button class="scope-btn" aria-pressed={s().toolbar_labels === o.id} classList={{ active: s().toolbar_labels === o.id }}
+              onClick={() => updateAppSettings({ toolbar_labels: o.id })}>{o.label}</button>
+          )}
+        </For>
+      </div>
+      <p class="settings-hint">Auto shows captions under the main actions when the window is at least 1280 px wide.</p>
+
+      <label class="form-label" id="settings-ui-scale-title" for="settings-ui-scale">Interface scale</label>
       <select
-        class="form-input"
-        style="width:260px"
+        id="settings-ui-scale"
+        class="form-input w-sm"
+        aria-labelledby="settings-ui-scale-title"
+        value={String(s().ui_scale)}
+        onChange={e => updateAppSettings({ ui_scale: Number(e.currentTarget.value) })}
+      >
+        <For each={UI_SCALES}>{(v) => <option value={String(v)} selected={s().ui_scale === v}>{v}%</option>}</For>
+      </select>
+      {/* The Ctrl zoom multiplies this scale: say what the two make together rather than show a value that is not on screen. */}
+      <Show when={zoom() !== DEFAULT_ZOOM}>
+        <p class="settings-hint">Effective scale {effectiveScale()}% with the Ctrl zoom at {zoom()}%.</p>
+      </Show>
+
+      <h3 class="settings-section-title">Content</h3>
+      <label class="form-label" for="settings-date-format">Dates</label>
+      <select
+        id="settings-date-format"
+        class="form-input w-md"
         aria-label="Date format"
         value={s().date_format}
         onChange={e => updateAppSettings({ date_format: e.currentTarget.value as AppSettings['date_format'] })}
@@ -37,13 +86,16 @@ export function UiPreferences() {
       </select>
       <Show when={s().date_format === 'custom'}>
         <input
-          class="form-input mono"
-          style="width:260px;margin-top:8px"
+          class="form-input mono w-md"
           aria-label="Custom date pattern"
           placeholder="YYYY-MM-DD HH:mm"
           value={s().date_format_custom}
           onInput={e => updateAppSettings({ date_format_custom: e.currentTarget.value })}
         />
+      </Show>
+      <p class="settings-hint">Commit, tag, blame and pull request dates; hover a date for the exact time. Three hours ago reads <span class="settings-example">{example()}</span>.</p>
+      {/* Field, hint, then help: the help is the longest text and only matters while writing a pattern. */}
+      <Show when={s().date_format === 'custom'}>
         <details class="lc-details">
           <summary>Pattern help</summary>
           <p class="settings-hint">
@@ -54,62 +106,41 @@ export function UiPreferences() {
           </p>
         </details>
       </Show>
-      <p class="settings-hint">Commit, tag, blame and pull request dates; hover a date for the exact time. Two hours ago reads <code>{example()}</code>.</p>
 
-      <h3 class="settings-section-title" style="margin-top:20px">Avatars</h3>
-      <div class="filter-scope">
+      <span class="form-label" id="settings-avatars-title">Avatars</span>
+      <div class="filter-scope" role="group" aria-labelledby="settings-avatars-title">
         <button class="scope-btn" aria-pressed={s().avatar_style === 'initials'} classList={{ active: s().avatar_style === 'initials' }}
           onClick={() => updateAppSettings({ avatar_style: 'initials' })}>Initials</button>
         <button class="scope-btn" aria-pressed={s().avatar_style === 'blobatar'} classList={{ active: s().avatar_style === 'blobatar' }}
           onClick={() => updateAppSettings({ avatar_style: 'blobatar' })}>Blobatar</button>
       </div>
       <p class="settings-hint">
-        Shown wherever an author appears. A blobatar is a figure drawn on this computer from the author's e-mail address;
+        Shown wherever an author appears. A blobatar is a figure drawn on this computer from the author's email address;
         nothing is sent anywhere.
       </p>
 
-      <h3 class="settings-section-title" style="margin-top:20px">Toolbar labels</h3>
-      <div class="filter-scope">
-        <For each={TOOLBAR_LABELS}>
-          {(o) => (
-            <button class="scope-btn" aria-pressed={s().toolbar_labels === o.id} classList={{ active: s().toolbar_labels === o.id }}
-              onClick={() => updateAppSettings({ toolbar_labels: o.id })}>{o.label}</button>
-          )}
-        </For>
-      </div>
-      <p class="settings-hint">Auto shows captions under the main actions when the window is at least 1280 px wide.</p>
-
-      <label class="form-label" style="margin-top:16px" for="settings-toast-position">Notification position</label>
+      <h3 class="settings-section-title">Feedback</h3>
+      <label class="form-label" id="settings-toast-position-title" for="settings-toast-position">Notification position</label>
       <select
         id="settings-toast-position"
-        class="form-input"
-        style="width:200px"
+        class="form-input w-sm"
+        aria-labelledby="settings-toast-position-title"
         value={s().toast_position}
         onChange={e => updateAppSettings({ toast_position: e.currentTarget.value as ToastPosition })}
       >
         <For each={TOAST_POSITIONS}>{(p) => <option value={p.id} selected={s().toast_position === p.id}>{p.label}</option>}</For>
       </select>
 
-      <label class="form-label" style="margin-top:16px" for="settings-ui-scale">Interface size</label>
-      <select
-        id="settings-ui-scale"
-        class="form-input"
-        style="width:120px"
-        value={String(s().ui_scale)}
-        onChange={e => updateAppSettings({ ui_scale: Number(e.currentTarget.value) })}
-      >
-        <For each={UI_SCALES}>{(v) => <option value={String(v)} selected={s().ui_scale === v}>{v}%</option>}</For>
-      </select>
-
-      <label class="form-checkbox" style="margin-top:16px">
-        <input type="checkbox" checked={s().commit_spellcheck} onChange={e => updateAppSettings({ commit_spellcheck: e.currentTarget.checked })} />
-        Check spelling in commit and tag messages
-      </label>
-      <label class="form-checkbox" style="margin-top:8px">
-        <input type="checkbox" checked={s().reduce_motion} onChange={e => updateAppSettings({ reduce_motion: e.currentTarget.checked })} />
-        Reduce motion (animations and transitions)
-      </label>
-      <p class="settings-hint">Motion is also reduced when the operating system asks for it.</p>
-    </div>
+      <span class="form-label" id="settings-motion-title">Motion</span>
+      <div class="filter-scope" role="radiogroup" aria-labelledby="settings-motion-title" onKeyDown={onMotionKey}>
+        <For each={MOTIONS}>
+          {(o) => (
+            <button class="scope-btn" role="radio" aria-checked={s().motion === o.id} classList={{ active: s().motion === o.id }}
+              tabIndex={s().motion === o.id ? 0 : -1} onClick={() => updateAppSettings({ motion: o.id })}>{o.label}</button>
+          )}
+        </For>
+      </div>
+      <p class="settings-hint">System follows your operating system's reduced-motion setting.</p>
+    </>
   );
 }

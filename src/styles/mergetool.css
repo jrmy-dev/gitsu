@@ -5,24 +5,28 @@
   border-bottom: 1px solid var(--border); background: var(--bg-2);
 }
 .mt-nav { display: inline-flex; align-items: center; gap: 4px; }
-.mt-nav-label { font-size: 12px; color: var(--fg-2); font-variant-numeric: tabular-nums; padding: 0 4px; }
-.mt-hint { font-size: 11.5px; color: var(--fg-3); }
+.mt-nav-label { font-size: var(--fs-sm); color: var(--fg-2); font-variant-numeric: tabular-nums; padding: 0 4px; }
+.mt-hint { font-size: var(--fs-sm); color: var(--fg-3); }
 .mt-spacer { flex: 1; }
 .mt-dots { display: inline-flex; gap: 3px; max-width: 180px; flex-wrap: wrap; }
-.mt-dot { width: 8px; height: 8px; padding: 0; border-radius: 50%; border: 0; cursor: pointer; background: var(--removed); }
-.mt-dot.resolved, .mt-dot.edited { background: var(--added); }
-.mt-dot.current { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 3px var(--accent); }
+/* Progress in ink: an open conflict is not a removed line, a resolved one not an added line. */
+.mt-dot { width: 8px; height: 8px; padding: 0; border-radius: 50%; border: 0; cursor: pointer; background: var(--fg-4); }
+.mt-dot.resolved, .mt-dot.edited { background: var(--fg-2); }
+.mt-dot.current { box-shadow: 0 0 0 2px var(--bg-2), 0 0 0 3px var(--fg-2); }
 
 .mt-panes { display: grid; grid-template-columns: 1fr 1fr; flex: 1 1 45%; min-height: 120px; border-bottom: 1px solid var(--border); }
 .mt-panes.with-base { grid-template-columns: 1fr 1fr 1fr; }
 .mt-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .mt-pane + .mt-pane { border-left: 1px solid var(--border); }
 .mt-pane-header {
-  display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: 11.5px; color: var(--fg-3);
+  display: flex; align-items: center; gap: 8px; padding: 4px 10px; font-size: var(--fs-sm); color: var(--fg-3);
   background: var(--bg-2); border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+/* The header is a flex row, so the ellipsis has to live on its one text item. */
+.mt-pane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mt-side-a { color: var(--added); font-weight: 600; }
-.mt-side-b { color: var(--lane-1); font-weight: 600; }
+/* Mixed with the text colour so the B label stays above 4.5:1 in every theme. */
+.mt-side-b { color: color-mix(in oklch, var(--lane-1) 70%, var(--fg)); font-weight: 600; }
 .mt-pane-body {
   position: relative; flex: 1; min-height: 0; overflow: auto;
   font-family: var(--code-font, var(--font-mono)); font-size: var(--code-size, 12px); line-height: 1.6;
@@ -32,50 +36,94 @@
   display: grid; grid-template-columns: 44px 16px 1fr; width: 100%; padding: 0; border: 0; margin: 0;
   background: transparent; color: var(--fg-2); font: inherit; text-align: left;
 }
-.mt-ln { color: var(--fg-4); text-align: right; padding-right: 6px; user-select: none; font-size: 0.875em; }
-.mt-check { color: var(--accent); text-align: center; user-select: none; }
+.mt-ln { color: var(--fg-3); text-align: right; padding-right: 6px; user-select: none; font-size: 0.875em; }
+.mt-check { display: inline-flex; align-items: center; justify-content: center; color: var(--fg); user-select: none; }
 .mt-code { white-space: pre; padding-right: 12px; tab-size: var(--code-tab-size, 4); }
 .mt-auto { background: color-mix(in oklch, var(--added) 12%, transparent); }
 .mt-auto-other { background: color-mix(in oklch, var(--fg) 4%, transparent); }
 .mt-auto-other .mt-code { opacity: 0.6; text-decoration: line-through; text-decoration-color: color-mix(in oklch, var(--fg) 30%, transparent); }
 .mt-auto-base { background: color-mix(in oklch, var(--fg) 5%, transparent); }
 .mt-conflict { background: color-mix(in oklch, var(--fg) 7%, transparent); border-left: 2px solid color-mix(in oklch, var(--fg) 30%, transparent); }
-.mt-conflict.current { background: color-mix(in oklch, var(--fg) 12%, transparent); border-left-color: var(--accent); }
+.mt-conflict.current { background: color-mix(in oklch, var(--fg) 12%, transparent); border-left-color: var(--focus-ring); }
 /* Conflicting rows wear the hue of their pane (A green, B purple) rather than the danger red, with the word chips one shade stronger. */
 .mt-pane-a .mt-conflict { background: color-mix(in oklch, var(--added) 13%, transparent); border-left-color: color-mix(in oklch, var(--added) 65%, transparent); }
-.mt-pane-a .mt-conflict.current { background: color-mix(in oklch, var(--added) 20%, transparent); border-left-color: var(--accent); }
+.mt-pane-a .mt-conflict.current { background: color-mix(in oklch, var(--added) 20%, transparent); border-left-color: var(--focus-ring); }
 .mt-pane-b .mt-conflict { background: color-mix(in oklch, var(--lane-1) 13%, transparent); border-left-color: color-mix(in oklch, var(--lane-1) 65%, transparent); }
-.mt-pane-b .mt-conflict.current { background: color-mix(in oklch, var(--lane-1) 20%, transparent); border-left-color: var(--accent); }
-.mt-pane.mt-pane-a .mt-conflict .wd-change { background: color-mix(in oklch, var(--added) 50%, transparent); }
-.mt-pane.mt-pane-b .mt-conflict .wd-change { background: color-mix(in oklch, var(--lane-1) 50%, transparent); }
+.mt-pane-b .mt-conflict.current { background: color-mix(in oklch, var(--lane-1) 20%, transparent); border-left-color: var(--focus-ring); }
+/* Opaque word chips: syntax colours on a 50% tint fell below 3:1 in light themes. oklab keeps the hue: an oklch mix
+   with the warm neutral turned green and purple chips brown. */
+.mt-pane.mt-pane-a .mt-conflict .wd-change { background: color-mix(in oklab, var(--added) 22%, var(--bg-2)); color: var(--fg); border-radius: 2px; }
+.mt-pane.mt-pane-b .mt-conflict .wd-change { background: color-mix(in oklab, var(--lane-1) 22%, var(--bg-2)); color: var(--fg); border-radius: 2px; }
 .mt-line-pick { cursor: pointer; }
-.mt-line-pick:hover { background: color-mix(in oklch, var(--accent) 12%, transparent); }
-.mt-line-pick:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-.mt-line-pick.picked { background: color-mix(in oklch, var(--added) 22%, transparent); }
+.mt-line-pick:hover { background: color-mix(in oklch, var(--fg) 6%, transparent); }
+.mt-line-pick:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* Opaque and light: the 22% wash over the conflict tint took the code and line numbers below 4.5:1. */
+.mt-line-pick.picked { background: color-mix(in oklab, var(--added) 10%, var(--bg)); }
+.mt-line-pick.picked .mt-ln { color: var(--fg-2); }
 .mt-gap { height: 3px; background: color-mix(in oklch, var(--fg) 12%, transparent); }
-.mt-gap-conflict { height: auto; padding: 0 10px 0 60px; font-size: 11px; color: var(--fg-3); font-style: italic; background: transparent; }
+.mt-gap-conflict { height: auto; padding: 0 10px 0 60px; font-size: var(--fs-xs); color: var(--fg-3); background: transparent; }
 .mt-tag {
-  position: absolute; right: 6px; top: 1px; font-size: 10px; color: var(--added); pointer-events: none;
-  font-family: var(--font-sans, inherit);
+  position: absolute; right: 6px; top: 1px; font-size: var(--fs-2xs, 10px); color: var(--added); pointer-events: none;
+  font-family: var(--font-ui);
 }
 
 .mt-output { display: flex; flex-direction: column; flex: 1 1 55%; min-height: 160px; }
 .mt-output-header { color: var(--fg-2); overflow: visible; }
-.mt-counter { font-size: 11.5px; color: var(--added); }
-.mt-counter.bad { color: var(--removed); }
+/* Open markers are work left, not an error: ink, with the small warning icon carrying the hue. */
+.mt-counter { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); color: var(--fg-3); }
+.mt-counter.bad { color: var(--fg-2); font-weight: 500; }
+.mt-counter-icon, .conflict-status-icon { display: inline-flex; flex-shrink: 0; color: var(--warn, var(--fix)); }
 .mt-output-host { flex: 1; min-height: 0; overflow: hidden; }
 .mt-output-host .cm-editor { height: 100%; }
 .mt-out-conflict { background: color-mix(in oklch, var(--added) 10%, transparent); }
-.mt-out-conflict.unresolved { background: color-mix(in oklch, var(--removed) 14%, transparent); }
-.mt-out-conflict.current { box-shadow: inset 2px 0 0 var(--accent); }
-.mt-out-conflict.empty { background: transparent; box-shadow: inset 0 2px 0 color-mix(in oklch, var(--accent) 70%, transparent); }
+/* Unresolved is pending, not removed: a warn wash and edge, never the deleted-lines pink. */
+.mt-out-conflict.unresolved { background: color-mix(in oklab, var(--warn) 8%, transparent); box-shadow: inset 2px 0 0 var(--warn); }
+.mt-out-conflict.unresolved.marker { color: var(--fg-3); }
+.mt-out-conflict.current { box-shadow: inset 2px 0 0 var(--focus-ring); }
+.mt-out-conflict.empty { background: transparent; box-shadow: inset 0 2px 0 var(--fg-3); }
 
 /* Edit mode of the resolver: the conflicted file with line numbers and the marker lines tinted by side. */
-.conflict-edit-legend { flex-shrink: 0; padding: 5px 12px; font-size: 11.5px; color: var(--fg-3); background: var(--bg-2); border-bottom: 1px solid var(--border); }
+.conflict-edit-legend { flex-shrink: 0; padding: 5px 12px; font-size: var(--fs-sm); color: var(--fg-3); background: var(--bg-2); border-bottom: 1px solid var(--border); }
 .conflict-editor-host { flex: 1; min-height: 160px; overflow: hidden; }
 .conflict-editor-host .cm-editor { height: 100%; }
-.conflict-editor-host .cm-content { font-family: var(--font-mono); font-size: 12px; }
+.conflict-editor-host .cm-content { font-family: var(--font-mono); font-size: var(--fs-sm); }
 .mt-edit-marker { background: color-mix(in oklch, var(--fg) 12%, transparent); font-weight: 600; }
 .mt-edit-current { background: color-mix(in oklch, var(--added) 13%, transparent); }
 .mt-edit-incoming { background: color-mix(in oklch, var(--lane-1) 13%, transparent); }
 .mt-edit-base { background: color-mix(in oklch, var(--fg) 5%, transparent); }
+
+/* Plain resolver views: a line-number gutter, and the lines a side changed from Base tinted in that side's hue. The body is as
+   wide as the longest line, so a tint runs the whole scrolled width instead of stopping at the pane edge. */
+.conflict-pane-code.has-gutter { padding: 8px 8px 8px 0; }
+.conflict-pane-code .cpl-body { display: block; width: max-content; min-width: 100%; }
+.conflict-pane-code .cpl { display: block; min-height: 20px; }
+.conflict-pane-code .cpl-ln { display: inline-block; width: 36px; padding-right: 8px; box-sizing: border-box; text-align: right; color: var(--fg-4); user-select: none; font-variant-numeric: tabular-nums; }
+.conflict-pane-code .cpl.changed-current { background: color-mix(in oklch, var(--added) 12%, transparent); }
+.conflict-pane-code .cpl.changed-incoming { background: color-mix(in oklch, var(--lane-1) 14%, transparent); }
+/* On a change tint the line number needs a stronger ink: fg-4 fell to 4.0-4.5 there and fg-3 to 4.43 in Nord. */
+.conflict-pane-code .cpl:is(.changed-current, .changed-incoming) .cpl-ln { color: var(--fg-2); }
+/* The pane scrolls, but its one-line header never shrinks: at the minimum size it was cut to its lower half. */
+.conflict-pane > .conflict-pane-header { flex-shrink: 0; }
+/* One pane-header system in the resolver: the Current/Incoming/Both panes read like the merge tool's (UI font, small). */
+.conflict-pane-header { font-family: var(--font-ui); font-size: var(--fs-sm); }
+/* Resolver panes, like the merge tool's: only the role word is coloured, the rest of the header is quiet text (two classes
+   with the later sheet replace tokens.css's whole-header colour). The chosen pane keeps its top border, no check. */
+.conflict-pane-header.conflict-ours, .conflict-pane-header.conflict-theirs { color: var(--fg-3); }
+.conflict-pane-header.conflict-ours .side { color: var(--added); font-weight: 600; }
+.conflict-pane-header.conflict-theirs .side { color: color-mix(in oklab, var(--lane-1) 70%, var(--fg)); font-weight: 600; }
+.conflict-pane-header code, .mt-pane-title code { font-family: var(--font-mono); font-size: 0.95em; }
+.conflict-empty { font-size: var(--fs-md); }
+.conflict-file-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+
+/* Interactive rebase: a dropped commit strikes its subject in quiet ink; its SHA, author and action keep full contrast. */
+.rebase-row .rebase-subject { color: var(--fg); }
+.rebase-row.dropped .rebase-subject { color: var(--fg-3); text-decoration: line-through; text-decoration-color: var(--fg-4); }
+/* The move arrows (rebase and cherry-pick rows) show on the row being pointed at or worked in; still focusable at rest
+   (opacity, not display). */
+:is(.rebase-row, .cp-row) .row-move { opacity: 0; }
+:is(.rebase-row, .cp-row):is(:hover, :focus-within, .focused) .row-move { opacity: 1; }
+/* The current row: an inset bar, not a 1.12:1 tint; the keyboard focus adds the ring. */
+.rebase-row:focus-visible, .cp-panel .cp-row:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.rebase-row.focused, .cp-panel .cp-row.focused { background: transparent; box-shadow: inset 2px 0 0 var(--focus-ring); }
+/* The cherry-pick notice stays mounted (live region) and takes no room while empty. */
+.cp-notice:empty { display: none; }

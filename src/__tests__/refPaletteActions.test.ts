@@ -72,17 +72,27 @@ describe('ref and settings palette actions', () => {
 
   it('needs a checked-out branch for branch-only actions', () => {
     useRepo({ branch: 'HEAD' });
-    for (const id of ['branch.setUpstream', 'branch.pushTo', 'branch.pushAllRemotes', 'branch.squashMerge', 'link.openBranch', 'branch.fastForward']) {
+    for (const id of ['branch.setUpstream', 'branch.pushTo', 'branch.pushAllRemotes', 'branch.squashMerge', 'link.openBranch', 'branch.fastForward',
+      'push', 'forcePush', 'pull', 'pullFastForward', 'pullMerge', 'pullRebase']) {
       expect(actionState(getAction(id)!).reason).toMatch(/detached/);
     }
     expect(actionState(getAction('link.openRepo')!).enabled).toBe(true);
+  });
+
+  it('refuses the remote twin of the checked-out branch in the checkout picker', async () => {
+    useRepo();
+    const rows = await getPicker('checkout')!.load() as PickerItem[];
+    const reason = (id: string) => rows.find(r => r.id === id)?.disabledReason;
+    expect(reason('l:main')).toBe('Checked out');
+    expect(reason('r:origin/main')).toBe('Checked out');
+    expect(reason('r:origin/feature')).toBeUndefined();
   });
 
   it('fast-forwards the current branch only when it is strictly behind', () => {
     useRepo({ behind: 0 });
     expect(actionState(getAction('branch.fastForward')!).reason).toBe('The branch is not behind its upstream');
     useRepo({ behind: 2, ahead: 1 });
-    expect(actionState(getAction('branch.fastForward')!).reason).toMatch(/commits of its own/);
+    expect(actionState(getAction('branch.fastForward')!).reason).toMatch(/commits not on its upstream/);
     useRepo({ behind: 2 });
     expect(actionState(getAction('branch.fastForward')!).enabled).toBe(true);
   });
@@ -95,7 +105,7 @@ describe('ref and settings palette actions', () => {
     expect(activeModal()).toEqual({ name: 'push-to', props: { branch: null } });
     getAction('settings.appearance')!.run();
     expect(activeModal()).toEqual({ name: 'settings', props: 'appearance' });
-    getAction('signing.generateKey')!.run();
+    getAction('settings.signing')!.run();
     expect(activeModal()).toEqual({ name: 'settings', props: 'signing' });
     getAction('repoSettings')!.run();
     expect(activeModal()).toEqual({ name: 'repo-settings', props: 'r1' });
@@ -118,7 +128,7 @@ describe('ref and settings palette actions', () => {
   it('lists local branches to fast-forward or delete with the reason they cannot be', async () => {
     useRepo();
     const ff = (await getPicker('branch-fast-forward')!.load()) as PickerItem[];
-    expect(ff.map(i => [i.id, i.disabledReason])).toEqual([['main', 'Up to date'], ['feature', undefined], ['local-only', 'No upstream']]);
+    expect(ff.map(i => [i.id, i.disabledReason])).toEqual([['main', 'Up to date with origin/main'], ['feature', undefined], ['local-only', 'No upstream']]);
     const del = (await getPicker('branch-delete-remote')!.load()) as PickerItem[];
     expect(del.map(i => [i.id, i.disabledReason])).toEqual([['main', 'Checked out'], ['feature', undefined], ['local-only', 'No upstream']]);
   });
@@ -136,7 +146,7 @@ describe('ref and settings palette actions', () => {
   it('pushes a picked tag to every remote', async () => {
     useRepo();
     const items = (await getPicker('tag-push')!.load()) as PickerItem[];
-    expect(items).toEqual([{ id: 'v1.0.0', label: 'v1.0.0', detail: 'abcdef1' }]);
+    expect(items).toEqual([{ id: 'v1.0.0', label: 'v1.0.0', detail: 'abcdef1', detailMono: true, mono: true }]);
     await getPicker('tag-push')!.pick(items[0]);
     expect(mockInvoke).toHaveBeenCalledWith('cmd_push_tag_remotes', { repoId: 'r1', tag: 'v1.0.0', remotes: null, interactive: true });
   });
@@ -145,8 +155,11 @@ describe('ref and settings palette actions', () => {
 describe('ref helpers', () => {
   it('explains why a branch cannot be fast-forwarded or deleted', () => {
     expect(fastForwardBlocker(branch({ behind: 1 }))).toBeUndefined();
-    expect(fastForwardBlocker(branch({ behind: 1, ahead: 1 }))).toBe('Has commits of its own');
+    expect(fastForwardBlocker(branch({ behind: 1, ahead: 1 }))).toBe('Has commits not on origin/feature');
     expect(fastForwardBlocker(branch({ upstream: null }))).toBe('No upstream');
+    // Only ahead: nothing to merge or rebase, so no "has commits not on" wording.
+    expect(fastForwardBlocker(branch({ ahead: 2 }))).toBe('Ahead of origin/feature');
+    expect(fastForwardBlocker(branch({}))).toBe('Up to date with origin/feature');
     expect(deleteBlocker(branch({ is_head: true }), false)).toBe('Checked out');
     expect(deleteBlocker(branch({ upstream: null }), false)).toBeUndefined();
     expect(deleteBlocker(branch({ upstream: null }), true)).toBe('No upstream');

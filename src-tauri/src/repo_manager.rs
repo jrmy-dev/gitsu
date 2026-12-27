@@ -293,9 +293,11 @@ fn status_of(repo: &git2::Repository) -> RepoStatus {
     let (ahead, behind) = ahead_behind(repo);
 
     // FETCH_HEAD lives in the common dir, which differs from `.git` for linked worktrees.
+    // A fresh clone has no FETCH_HEAD: its remote-tracking reflogs date the clone instead.
     let last_fetch = std::fs::metadata(common_dir(repo).join("FETCH_HEAD"))
         .ok()
         .and_then(|m| m.modified().ok())
+        .or_else(|| newest_mtime(&common_dir(repo).join("logs").join("refs").join("remotes"), 4))
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs());
 
@@ -312,6 +314,19 @@ fn status_of(repo: &git2::Repository) -> RepoStatus {
         content_key: format!("{:016x}", content.finish()),
         common_dir: normalize_path(&common_dir(repo).to_string_lossy()),
     }
+}
+
+/// Newest modification time of the files under `dir`, `depth` folder levels deep at most
+/// (remote names and branch names with slashes nest the reflogs).
+fn newest_mtime(dir: &Path, depth: u32) -> Option<std::time::SystemTime> {
+    std::fs::read_dir(dir).ok()?.flatten().filter_map(|entry| {
+        let meta = entry.metadata().ok()?;
+        if meta.is_dir() {
+            (depth > 0).then(|| newest_mtime(&entry.path(), depth - 1)).flatten()
+        } else {
+            meta.modified().ok()
+        }
+    }).max()
 }
 
 /// Changed working-tree files whose size and modification time enter the content key.
@@ -671,6 +686,25 @@ mod tests {
         assert_eq!((restaged.staged_count, restaged.unstaged_count), (staged.staged_count, staged.unstaged_count));
         assert_ne!(restaged.content_key, staged.content_key, "index rewritten");
         assert_eq!(key().content_key, restaged.content_key, "stable without changes");
+    }
+
+    #[test]
+    fn last_fetch_after_a_clone_comes_from_the_remote_reflogs() {
+        let origin = make_git_repo();
+        let git = |dir: &Path, args: &[&str]| {
+            let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        };
+        std::fs::write(origin.path().join("a.txt"), "1\n").unwrap();
+        git(origin.path(), &["add", "."]);
+        git(origin.path(), &["-c", "user.name=T", "-c", "user.email=t@t", "commit", "-qm", "init"]);
+        assert_eq!(check_repo(&p(&origin)).unwrap().last_fetch, None, "no remote, never fetched");
+
+        let parent = tempfile::tempdir().unwrap();
+        git(parent.path(), &["clone", "-q", &p(&origin), "clone"]);
+        let clone = parent.path().join("clone");
+        assert!(!clone.join(".git").join("FETCH_HEAD").exists());
+        assert!(check_repo(clone.to_str().unwrap()).unwrap().last_fetch.is_some());
     }
 
     #[test]

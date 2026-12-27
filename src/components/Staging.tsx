@@ -1,11 +1,11 @@
-import { createSignal, createEffect, createMemo, createResource, For, Show, onCleanup, onMount } from 'solid-js';
+import { createSignal, createEffect, createMemo, createResource, For, Show, onCleanup, type JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { registerDropTarget, useDraggable } from '../dnd';
 import type { DropInfo } from '../dnd';
 import type { DragSource } from '../stores/dragStore';
 import { dragging, dragSource } from '../stores/dragStore';
 import {
-  repoVersion, selectedCommitSha, selectedFilePath,
+  notifyRepoChanged, openRepos, repoVersion, selectedCommitSha, selectedFilePath,
 } from '../stores/repoStore';
 import { openModal } from '../stores/appStore';
 import {
@@ -14,23 +14,26 @@ import {
 import type { WorkdirEntry, WorkdirSnapshot } from '../stores/workdirStore';
 import type { FileDiff } from '../utils/diffParser';
 import { splitPath } from '../utils/diffParser';
-import { discardPrompt, discardUndoNote, statusCode, statusClass, statusTitle } from '../utils/fileStatus';
+import { discardPrompt, discardUndoParts, statusCode, statusClass, statusTitle } from '../utils/fileStatus';
 import { discardCoverage, reportUndoCoverage, type UndoCoverage } from '../utils/discardUndo';
 import { toastError, errorMessage } from '../utils/errorHandler';
 import { useConfirm } from './ConfirmDialog';
 import { Composer } from './Composer';
 import { exclusive } from '../gitActions';
-import { fitMenu } from '../utils/menuPlacement';
-import { focusFirstMenuItem, handleMenuKey, isContextMenuKey, menuPointFor } from '../utils/a11y';
+import { isContextMenuKey, menuPointFor } from '../utils/a11y';
+import { MenuItem as MenuRow, MenuSection, MenuSep, MenuShell, SubmenuItem } from './graph/GraphMenu';
 import { lfsTrackTargets, type LfsTrackTarget } from '../utils/lfs';
 import { showToast } from './Toast';
+import { LoadError } from './LoadError';
+import { Icon } from '../icons';
 import { AIWorkingBar } from './ai/AIWorkingBar';
 import { openFileView } from '../stores/fileViewStore';
 import { confirmDestructive } from '../utils/destructive';
 import { toOpState } from './RepoStateBanner';
 import { copyFilePath, folderOf, openDiffTool, openInEditor, openMergeTool, openTerminal, revealInFileManager } from '../externalTools';
 import { stashPaths } from '../stashActions';
-import { ActionMenu, FileListBar, FolderRow } from './FileListParts';
+import { activeOperationLabel, stashBlockedReason } from '../stores/operationState';
+import { FileListBar, FolderRow } from './FileListParts';
 import {
   buildFileTree, filterFiles, flattenTree, folderActions, folderFiles, loadFileListPrefs, reuseRows, ROW_LIMIT, saveFileListPrefs, sortFiles, treeIndent,
   type FileListPrefs, type TreeFolder, type TreeRow,
@@ -43,23 +46,42 @@ interface StagingProps { repoId: string | null }
 
 const EMPTY: WorkdirSnapshot = { staged: [], unstaged: [], conflicted: [] };
 
-interface MenuState { x: number; y: number; entry: WorkdirEntry; /** Opened from the keyboard: the first item takes focus. */ keyboard?: boolean }
+interface MenuState { x: number; y: number; entry: WorkdirEntry }
 interface FolderMenuState { x: number; y: number; side: WorkdirEntry['side']; folder: TreeFolder<WorkdirEntry> }
 
 /** A context menu entry; `'-'` is a separator. */
-export type MenuItem = '-' | { label: string; run: () => void; danger?: boolean; /** Full name for screen readers when the label leans on a group heading. */ aria?: string };
-/** The file menu also carries short group headings. */
-type FileMenuItem = MenuItem | { heading: string };
+export type MenuItem = '-' | { label: string; run: () => void; danger?: boolean; /** Full name for screen readers when the label leans on a group heading. */ aria?: string; /** Why the row is unavailable; the row stays listed, disabled. */ reason?: string | null };
+/** The file menu also carries short group headings, and submenus (LFS, Ignore) that keep it short enough for 1024x640. */
+type FileMenuItem = MenuItem | { heading: string } | { submenu: string; items: (MenuItem | { heading: string })[] };
 
-/** File actions beyond staging: mode change, ignore rules, rename, delete. */
-function fileMenuItems(repoId: string, e: WorkdirEntry, extra: MenuItem[] = []): FileMenuItem[] {
+/** Why a filtered bulk action is unavailable: the filter hides every file it would act on. */
+export const NO_FILE_SHOWN = 'No file shown by the filter';
+
+/** Label of a header bulk action: on the whole list, or on the `shown` files a filter leaves. */
+export function bulkLabel(verb: 'Stage' | 'Unstage' | 'Discard', shown: number | null): string {
+  if (shown === null) return verb === 'Discard' ? 'Discard all' : `${verb} all`;
+  // "Stage 0 shown" read as a count to act on; the unavailable button names the act and its title says why.
+  if (shown === 0) return verb === 'Discard' ? 'Discard shown…' : `${verb} shown`;
+  return `${verb} ${shown} shown${verb === 'Discard' ? '…' : ''}`;
+}
+
+/**
+ * The selection checkbox of a conflicted row. `checked` is a getter: the row is rendered once, so a
+ * plain value would freeze the box at the selection it was created with.
+ */
+export function conflictPick(selected: () => ReadonlySet<string>, path: string, toggle: () => void): { checked: boolean; toggle: () => void } {
+  return { get checked() { return selected().has(path); }, toggle };
+}
+
+/** File actions beyond staging: tools, mode change, stash, rename, LFS and ignore rules (the danger group is added last by the menu). */
+function fileMenuItems(repoId: string, e: WorkdirEntry, extra: MenuItem[] = [], onTrackLfs?: (t: LfsTrackTarget) => void): FileMenuItem[] {
   const items: FileMenuItem[] = [...extra];
   const onDisk = e.status !== 'Deleted';
   items.push('-');
   if (onDisk) items.push({ label: 'Open in external editor', run: () => void openInEditor(repoId, e.path) });
-  if (e.side === 'conflicted') items.push({ label: 'Open in merge tool', run: () => void openMergeTool(repoId, e.path) });
+  if (e.side === 'conflicted') items.push({ label: 'External merge tool…', run: () => void openMergeTool(repoId, e.path) });
   else if (e.status !== 'Untracked') {
-    items.push({ label: 'Open in diff tool', run: () => void openDiffTool(repoId, { path: e.path, side: e.side === 'staged' ? 'staged' : 'unstaged' }) });
+    items.push({ label: 'Open in external diff tool', run: () => void openDiffTool(repoId, { path: e.path, side: e.side === 'staged' ? 'staged' : 'unstaged' }) });
   }
   if (onDisk) items.push({ label: 'Reveal in file manager', run: () => void revealInFileManager(repoId, e.path) });
   items.push({ label: 'Open terminal here', run: () => void openTerminal(repoId, folderOf(e.path)) });
@@ -69,22 +91,24 @@ function fileMenuItems(repoId: string, e: WorkdirEntry, extra: MenuItem[] = []):
   }
   if (e.side === 'conflicted') return items;
   const tracked = e.status !== 'Untracked' && !(e.side === 'staged' && e.status === 'Added');
-  items.push('-', { heading: 'Ignore' });
-  for (const c of ignoreChoices(e.path)) {
-    items.push({ label: c.label, aria: `Ignore ${c.label}`, run: () => void ignorePath(repoId, e.path, c.target) });
+  items.push('-', { label: 'Stash this file…', run: () => void stashPaths(repoId, [e.path]), reason: stashBlockedReason() });
+  if (e.status !== 'Deleted') items.push({ label: 'Rename or move…', run: () => void renamePath(repoId, e.path) });
+  items.push('-');
+  // The submenu names the product once; its rows are the targets.
+  if (onTrackLfs && !e.lfs) {
+    items.push({ submenu: 'Track with Git LFS', items: lfsTrackTargets(e.path).map(t => ({ label: t.label, aria: `Track with Git LFS: ${t.label}`, run: () => onTrackLfs(t) })) });
   }
-  items.push({ label: 'On this machine only (.git/info/exclude)', run: () => void ignorePath(repoId, e.path, 'file', { localOnly: true }) });
+  const ignore: (MenuItem | { heading: string })[] = ignoreChoices(e.path).map(c => ({ label: c.label, aria: `Ignore ${c.label}`, run: () => void ignorePath(repoId, e.path, c.target) }));
+  // Before the heading below, which would otherwise claim it.
+  ignore.push({ label: 'On this machine only (.git/info/exclude)', run: () => void ignorePath(repoId, e.path, 'file', { localOnly: true }) });
   if (tracked) {
-    items.push('-', { heading: 'Stop tracking and ignore' });
+    ignore.push({ heading: 'Ignore and stop tracking' });
     for (const c of ignoreChoices(e.path)) {
-      items.push({ label: `${c.label}…`, aria: `Stop tracking and ignore ${c.label}`, run: () => void ignorePath(repoId, e.path, c.target, { untrack: true }), danger: true });
+      // Not red: the file stays on disk, and the confirm says so.
+      ignore.push({ label: `${c.label}…`, aria: `Ignore and stop tracking ${c.label}`, run: () => void ignorePath(repoId, e.path, c.target, { untrack: true }) });
     }
   }
-  items.push('-', { label: 'Stash this file…', run: () => void stashPaths(repoId, [e.path]) });
-  if (e.status !== 'Deleted') {
-    items.push({ label: 'Rename / move…', run: () => void renamePath(repoId, e.path) });
-    items.push({ label: 'Move to trash…', run: () => void deletePath(repoId, e.path), danger: true });
-  }
+  items.push({ submenu: 'Ignore', items: ignore });
   return items;
 }
 
@@ -93,6 +117,8 @@ export function Staging(props: StagingProps) {
   const [snap,    setSnap]    = createSignal<WorkdirSnapshot>(EMPTY);
   const [stats,   setStats]   = createSignal<Map<string, FileDiff>>(new Map());
   const [loadErr, setLoadErr] = createSignal<string | null>(null);
+  // False until the first status of this repository arrives: an empty snapshot then means "not read yet", not "clean".
+  const [loaded,  setLoaded]  = createSignal(false);
   const [busy,    setBusy]    = createSignal(false);
   const [menu,    setMenu]    = createSignal<MenuState | null>(null);
   const [folderMenu, setFolderMenu] = createSignal<FolderMenuState | null>(null);
@@ -102,6 +128,10 @@ export function Staging(props: StagingProps) {
   const [collapsed, setCollapsed] = createSignal<Set<string>>(new Set());
   const updatePrefs = (p: FileListPrefs) => { setListPrefs(p); saveFileListPrefs('staging', p); };
   const shown = (list: WorkdirEntry[]) => sortFiles(filterFiles(list, filter()), listPrefs().sort);
+  // With a filter, bulk actions act on the files the lists show, never on hidden ones.
+  const filtering = () => !!filter().trim();
+  const visibleStaged = () => filterFiles(snap().staged, filter());
+  const visibleUnstaged = () => filterFiles(snap().unstaged, filter());
   const toggleFolder = (side: string, path: string, collapse?: boolean) => {
     const key = `${side}:${path}`;
     const next = new Set(collapsed());
@@ -109,20 +139,21 @@ export function Staging(props: StagingProps) {
     if (fold) next.add(key); else next.delete(key);
     setCollapsed(next);
   };
-  let stagedEl!: HTMLDivElement;
-  let unstagedEl!: HTMLDivElement;
+  // Signals: during conflicts the sections mount and unmount, and their drop targets follow.
+  const [stagedEl, setStagedEl] = createSignal<HTMLDivElement>();
+  const [unstagedEl, setUnstagedEl] = createSignal<HTMLDivElement>();
 
   let shownRepo: string | null = null;
   createEffect(() => {
     const id = props.repoId;
     const version = repoVersion();
     // Clear on repo switch (but not on refreshes, to avoid flicker).
-    if (id !== shownRepo) { shownRepo = id; setSnap(EMPTY); setStats(new Map()); setLoadErr(null); }
+    if (id !== shownRepo) { shownRepo = id; setSnap(EMPTY); setStats(new Map()); setLoadErr(null); setLoaded(false); }
     if (!id) return;
     fetchWorkdirStatus(id, version).then(
       s => {
         if (props.repoId !== id || repoVersion() !== version) return;
-        setSnap(s); setLoadErr(null);
+        setSnap(s); setLoadErr(null); setLoaded(true);
       },
       e => {
         if (props.repoId !== id) return;
@@ -161,8 +192,8 @@ export function Staging(props: StagingProps) {
     async (repoId) => toOpState(await invoke<string>('cmd_get_operation_state', { repoId }).catch(() => 'clean')),
   );
   const sideVersion = (action: 'ours' | 'theirs') => conflictOp() === 'rebase'
-    ? (action === 'ours' ? 'the upstream (the branch being rebased onto)' : 'your commit’s')
-    : (action === 'ours' ? 'the current branch’s' : 'the incoming');
+    ? (action === 'ours' ? 'the upstream (the branch being rebased onto)' : "your commit's")
+    : (action === 'ours' ? "the current branch's" : 'the incoming');
   async function bulkConflicts(action: 'ours' | 'theirs' | 'resolved') {
     const paths = [...conflictSel()];
     if (!paths.length) return;
@@ -170,7 +201,9 @@ export function Staging(props: StagingProps) {
     if (action !== 'resolved') {
       const ok = await confirmDestructive({
         title: `Take the ${action === 'ours' ? 'current' : 'incoming'} version for ${n}?`,
-        message: `Each file is replaced by ${sideVersion(action)} version and staged; edits made to the conflicted files are lost.`,
+        message: paths.length === 1
+          ? `The file is replaced by ${sideVersion(action)} version and staged; edits made to it are lost.`
+          : `Each file is replaced by ${sideVersion(action)} version and staged; edits made to the conflicted files are lost.`,
         detail: paths.slice(0, 20).join('\n'),
         confirmLabel: action === 'ours' ? 'Take current' : 'Take incoming',
       });
@@ -189,6 +222,7 @@ export function Staging(props: StagingProps) {
   }, 'Could not mark as conflicted');
 
   const changesCount = () => snap().unstaged.length;
+  const aheadCount   = () => openRepos().find(r => r.id === props.repoId)?.ahead ?? 0;
   const stagedCount  = () => snap().staged.length;
 
   async function run(action: () => Promise<unknown>, errorTitle: string) {
@@ -206,12 +240,16 @@ export function Staging(props: StagingProps) {
 
   const stageFile   = (path: string) => run(() => invoke('cmd_stage_file',   { repoId: props.repoId, path }), `Failed to stage ${path}`);
   const unstageFile = (path: string) => run(() => invoke('cmd_unstage_file', { repoId: props.repoId, path }), `Failed to unstage ${path}`);
-  const stageAll    = () => run(() => invoke('cmd_stage_all',   { repoId: props.repoId }), 'Failed to stage all');
-  const unstageAll  = () => run(() => invoke('cmd_unstage_all', { repoId: props.repoId }), 'Failed to unstage all');
+  const stageAll    = () => (filtering()
+    ? run(() => invoke('cmd_stage_files', { repoId: props.repoId, paths: visibleUnstaged().map(e => e.path) }), 'Failed to stage the shown files')
+    : run(() => invoke('cmd_stage_all',   { repoId: props.repoId }), 'Failed to stage all'));
+  const unstageAll  = () => (filtering()
+    ? run(() => invoke('cmd_unstage_files', { repoId: props.repoId, paths: visibleStaged().map(e => e.path) }), 'Failed to unstage the shown files')
+    : run(() => invoke('cmd_unstage_all', { repoId: props.repoId }), 'Failed to unstage all'));
   const trackLfs    = (t: LfsTrackTarget) => run(async () => {
     await invoke('cmd_lfs_track', { repoId: props.repoId, pattern: t.pattern, literal: t.literal });
     showToast(`Tracking ${t.pattern} with Git LFS`, 'success', 'Staged from now on as LFS pointers.');
-  }, 'Track with LFS failed');
+  }, 'Track with Git LFS failed');
 
   async function discardFile(entry: WorkdirEntry) {
     if (entry.side === 'conflicted') return;
@@ -228,15 +266,20 @@ export function Staging(props: StagingProps) {
     );
   }
 
+  const discardable = () => (filtering() ? visibleUnstaged() : snap().unstaged).filter(e => e.status !== 'Untracked');
   async function discardAll() {
-    const tracked = snap().unstaged.filter(e => e.status !== 'Untracked');
+    const tracked = discardable();
     if (!tracked.length) return;
     const trackedPaths = tracked.map(e => e.path);
     const uncovered = await discardCoverage(props.repoId, trackedPaths);
+    // The paths Undo cannot restore go in the mono detail; the Undo note is a paragraph of its own.
+    const undo = discardUndoParts(uncovered, tracked.length, true, false);
     const ok = await confirm({
-      title: 'Discard all unstaged changes?',
-      message: `Unstaged changes in ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} will be lost. Untracked files are kept. ${discardUndoNote(uncovered, tracked.length)}`,
-      confirmLabel: 'Discard all',
+      title: filtering() ? 'Discard the unstaged changes of the shown files?' : 'Discard all unstaged changes?',
+      message: [`Unstaged changes to ${tracked.length} tracked file${tracked.length > 1 ? 's' : ''} are lost. Untracked files are kept.`, undo.lead].filter(Boolean).join('\n'),
+      detail: undo.detail,
+      note: undo.note,
+      confirmLabel: filtering() ? `Discard ${tracked.length} shown` : 'Discard all',
       dangerConfirm: true,
     });
     if (!ok) return;
@@ -247,35 +290,29 @@ export function Staging(props: StagingProps) {
   }
 
   createEffect(() => {
-    if (!stagedEl || !unstagedEl) return;
+    const staged = stagedEl();
+    const unstaged = unstagedEl();
     const sideOf = (info: DropInfo) => (info.sourcePayload as WorkdirEntry | undefined)?.side;
     const fromSide = (side: string) => (src: DragSource) => (src.payload as WorkdirEntry | undefined)?.side === side;
-    const cleanStaged = registerDropTarget(
-      stagedEl, { kind: 'stage', id: 'staged-panel' }, ['file'],
+    const cleanStaged = staged && registerDropTarget(
+      staged, { kind: 'stage', id: 'staged-panel' }, ['file'],
       (info: DropInfo) => { if (sideOf(info) === 'unstaged') stageFile(info.sourceId); },
       fromSide('unstaged'),
     );
-    const cleanUnstaged = registerDropTarget(
-      unstagedEl, { kind: 'unstage', id: 'unstaged-panel' }, ['file'],
+    const cleanUnstaged = unstaged && registerDropTarget(
+      unstaged, { kind: 'unstage', id: 'unstaged-panel' }, ['file'],
       (info: DropInfo) => { if (sideOf(info) === 'staged') unstageFile(info.sourceId); },
       fromSide('staged'),
     );
-    onCleanup(() => { cleanStaged(); cleanUnstaged(); });
+    onCleanup(() => { cleanStaged?.(); cleanUnstaged?.(); });
   });
 
-  // Context menu dismissal: any outside click, Escape, or scroll closes it.
+  // Escape and outside clicks are handled by MenuShell; a window switch closes the menus too, as before.
   createEffect(() => {
     if (!menu() && !folderMenu()) return;
     const close = () => { setMenu(null); setFolderMenu(null); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
-    window.addEventListener('mousedown', close);
-    window.addEventListener('keydown', onKey);
     window.addEventListener('blur', close);
-    onCleanup(() => {
-      window.removeEventListener('mousedown', close);
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('blur', close);
-    });
+    onCleanup(() => window.removeEventListener('blur', close));
   });
 
   // Counts come from the combined HEAD→workdir diff: misleading when a file is split across both lists.
@@ -304,12 +341,14 @@ export function Staging(props: StagingProps) {
     } else if (action === 'discard') {
       const includeStaged = side === 'staged';
       const untracked = files.filter(f => f.status === 'Untracked').length;
-      const undo = discardUndoNote(await discardCoverage(id, paths), paths.length);
+      const undo = discardUndoParts(await discardCoverage(id, paths), paths.length, true);
       const ok = await confirmDestructive({
         title: `Discard ${folder.path}/?`,
-        message: includeStaged
-          ? `The ${n} go back to their last committed state (staged and unstaged changes lost; new files deleted). ${undo}`
-          : `Unstaged changes to ${n} are lost${untracked ? `, and ${untracked} untracked file${untracked === 1 ? ' is' : 's are'} deleted` : ''}. ${undo}`,
+        message: [includeStaged
+          ? `The ${n} go back to their last committed state (staged and unstaged changes lost; new files deleted).`
+          : `Unstaged changes to ${n} are lost${untracked ? `, and ${untracked} untracked file${untracked === 1 ? ' is' : 's are'} deleted` : ''}.`, undo.lead].filter(Boolean).join('\n'),
+        detail: undo.detail,
+        note: undo.note,
         confirmLabel: 'Discard',
       });
       if (!ok) return;
@@ -321,9 +360,10 @@ export function Staging(props: StagingProps) {
     }
   }
 
+  const SIDE_LABELS: Record<WorkdirEntry['side'], string> = { staged: 'Staged files', unstaged: 'Unstaged files', conflicted: 'Conflicted files' };
+
   const FOLDER_LABELS: Record<string, string> = {
     stage: 'Stage folder', unstage: 'Unstage folder', discard: 'Discard folder…', stash: 'Stash folder…',
-    ignore: 'Ignore folder', 'ignore-untrack': 'Ignore folder and stop tracking…',
   };
 
   /**
@@ -352,6 +392,8 @@ export function Staging(props: StagingProps) {
     const visible = createMemo(() => (showAll() ? rows() : rows().slice(0, ROW_LIMIT)));
     return (
       <>
+      {/* List semantics, not listbox/option: rows hold their own checkbox and buttons. */}
+      <div class="staging-rows" role={tree() ? 'tree' : 'list'} aria-label={SIDE_LABELS[side]}>
       <For each={visible()}>
         {(row) => row.kind === 'folder'
           ? (
@@ -371,6 +413,7 @@ export function Staging(props: StagingProps) {
           )
           : renderRow(row.item, extraFor(row.item), row.depth < 0 ? undefined : row.depth + 1)}
       </For>
+      </div>
       <Show when={!showAll() && rows().length > ROW_LIMIT}>
         <button class="staging-action-btn wt-show-all" onClick={() => setShowAll(true)}>
           Show all {rows().length} rows ({rows().length - ROW_LIMIT} more)
@@ -380,6 +423,36 @@ export function Staging(props: StagingProps) {
     );
   };
   const countLabel = (list: WorkdirEntry[]) => (filter().trim() ? `${filterFiles(list, filter()).length}/${list.length}` : `${list.length}`);
+  // A clean tree gets one centred line instead of two boxed zeros.
+  const clean = () => loaded() && !loadErr() && changesCount() === 0 && stagedCount() === 0 && snap().conflicted.length === 0;
+  // Until the first status arrives (or when it failed) the sections would only show empty headers.
+  const loading = () => !loaded() && !loadErr() && !!props.repoId;
+  const failed = () => !!loadErr() && !loaded();
+  const conflicts = () => snap().conflicted.length > 0;
+  // During conflicts an empty Staged / Unstaged section has nothing to offer: it is left out.
+  const showStaged = () => !loading() && !failed() && (!conflicts() || stagedCount() > 0);
+  // A merge (or cherry-pick, revert) waiting for its commit with everything staged: an empty Unstaged header is noise too.
+  const concludingAllStaged = () => ['merging', 'cherry-picking', 'reverting'].includes(activeOperationLabel() ?? '')
+    && changesCount() === 0 && stagedCount() > 0 && !filter().trim();
+  const showUnstaged = () => !loading() && !failed() && (!conflicts() || changesCount() > 0) && !concludingAllStaged();
+  // One "no match" line for the whole list, not one per section.
+  const noMatch = () => {
+    if (!filter().trim()) return false;
+    const all = [snap().conflicted, snap().staged, snap().unstaged];
+    return all.some(l => l.length > 0) && all.every(l => filterFiles(l, filter()).length === 0);
+  };
+
+  /** A header bulk action; with a filter it names and acts on the shown files, and explains itself when none is shown. */
+  const bulkButton = (verb: 'Stage' | 'Unstage' | 'Discard', shownCount: () => number, action: () => void, cls: string, title?: string): JSX.Element => {
+    const label = () => bulkLabel(verb, filtering() ? shownCount() : null);
+    const none = () => filtering() && shownCount() === 0;
+    return (
+      <button class={`staging-action-btn ${cls}`} disabled={busy()} aria-disabled={none() ? 'true' : undefined} aria-label={label()}
+        title={none() ? NO_FILE_SHOWN : filtering() ? undefined : title} onClick={() => { if (!none()) action(); }}>
+        <span class="lbl-full">{label()}</span><span class="lbl-short" aria-hidden="true">{verb}</span>
+      </button>
+    );
+  };
 
   // Explicit attributes (not a spread) so Solid keeps selected/disabled/stat reactive.
   const renderRow = (e: WorkdirEntry, extra: Pick<FileRowProps, 'onToggle' | 'onDiscard' | 'pick'> & { onSelect?: () => void }, depth?: number) => (
@@ -391,7 +464,7 @@ export function Staging(props: StagingProps) {
       disabled={busy()}
       onSelect={extra.onSelect ?? (() => selectWorkdirFile(e.path, e.side))}
       onContextMenu={(ev: MouseEvent) => { ev.preventDefault(); setMenu({ x: ev.clientX, y: ev.clientY, entry: e }); }}
-      onMenuKey={(el: HTMLElement) => setMenu({ ...menuPointFor(el), entry: e, keyboard: true })}
+      onMenuKey={(el: HTMLElement) => setMenu({ ...menuPointFor(el), entry: e })}
       onToggle={extra.onToggle}
       onDiscard={extra.onDiscard}
       pick={extra.pick}
@@ -399,9 +472,12 @@ export function Staging(props: StagingProps) {
   );
 
   return (
-    <div class="staging-panel" classList={{ 'is-busy': busy() }}>
+    <div class="staging-panel" classList={{ 'is-busy': busy(), 'status-failed': !!loadErr() && !loaded(), 'is-clean': clean() }}>
+      {/* A first read that failed has nothing else to show: the error takes the centre; a failed refresh sits above the lists. */}
       <Show when={loadErr()}>
-        <div class="wt-error" title={loadErr()!}>Could not read status: {loadErr()}</div>
+        <div classList={{ 'wt-clean': failed(), 'is-error': failed() }}>
+          <LoadError title="Could not read the status" error={loadErr()} fallback="Could not read the status" onRetry={notifyRepoChanged} />
+        </div>
       </Show>
       <AIWorkingBar staged={stagedCount()} changes={changesCount()} disabled={busy()} />
 
@@ -415,82 +491,103 @@ export function Staging(props: StagingProps) {
       <Show when={props.repoId && (snap().staged.length + snap().unstaged.length + snap().conflicted.length > 0 || filter())}>
         <FileListBar prefs={listPrefs()} onPrefs={updatePrefs} filter={filter()} onFilter={setFilter} />
       </Show>
+      <Show when={noMatch()}>
+        <p class="staging-empty-hint wt-no-match">No files match “{filter()}” <button class="staging-action-btn accent" onClick={() => setFilter('')}>Clear filter</button></p>
+      </Show>
 
       <Show when={snap().conflicted.length > 0}>
         <div class="staging-section wt-conflicts">
           <div class="staging-section-header">
-            <span class="staging-label wt-label-conflict">CONFLICTS</span>
+            <span class="staging-label wt-label-conflict">Conflicts</span>
             <span class="staging-count">{countLabel(snap().conflicted)}</span>
-            <Show when={conflictSel().size === 0}>
+            {/* With a selection the header carries its count and the way out; Select all returns once it is cleared. "Resolve
+                conflicts…" is not repeated here: the operation banner, shown whenever files conflict, carries it, and a row opens it. */}
+            <Show when={conflictSel().size === 0} fallback={
+              <>
+                <span class="wt-sel-count">{conflictSel().size} selected</span>
+                <button class="staging-action-btn wt-sel-clear" aria-label="Clear" title="Clear the selection" onClick={() => setConflictSel(new Set<string>())}>{Icon.cross(10)}</button>
+              </>
+            }>
               <button class="staging-action-btn" disabled={busy()} title="Select every conflicted file"
                 onClick={() => setConflictSel(new Set(snap().conflicted.map(e => e.path)))}>Select all</button>
             </Show>
-            <button class="staging-action-btn accent" onClick={() => openModal('conflicts')}>Resolve…</button>
           </div>
           <Show when={conflictSel().size > 0}>
             <div class="wt-bulk-row">
-              <span class="wt-bulk-label">{conflictSel().size} selected</span>
-              <button class="staging-action-btn wt-bulk-danger" disabled={busy()} onClick={() => void bulkConflicts('ours')} title={`Replace the selected files with ${sideVersion('ours')} version`}>Take current</button>
-              <button class="staging-action-btn wt-bulk-danger" disabled={busy()} onClick={() => void bulkConflicts('theirs')} title={`Replace the selected files with ${sideVersion('theirs')} version`}>Take incoming</button>
+              <span class="wt-take" role="group" aria-label="Take a version for the selected files">
+                <span class="wt-take-label" aria-hidden="true">Take</span>
+                <button class="staging-action-btn wt-bulk-danger" disabled={busy()} aria-label="Take current" onClick={() => void bulkConflicts('ours')} title={`Replace the selected files with ${sideVersion('ours')} version`}>Current</button>
+                <button class="staging-action-btn wt-bulk-danger" disabled={busy()} aria-label="Take incoming" onClick={() => void bulkConflicts('theirs')} title={`Replace the selected files with ${sideVersion('theirs')} version`}>Incoming</button>
+              </span>
               <button class="staging-action-btn" disabled={busy()} onClick={() => void bulkConflicts('resolved')} title="Stage the selected files as they are on disk">Mark resolved</button>
-              <button class="staging-action-btn" onClick={() => setConflictSel(new Set<string>())}>Clear</button>
             </div>
           </Show>
           <div class="staging-body">
             {renderEntries(() => snap().conflicted, 'conflicted', (e) => ({
               onSelect: () => openModal('conflicts'),
-              pick: { checked: conflictSel().has(e.path), toggle: () => toggleConflict(e.path) },
+              pick: conflictPick(conflictSel, e.path, () => toggleConflict(e.path)),
             }))}
           </div>
         </div>
       </Show>
 
+      <Show when={loading()}>
+        <div class="wt-clean is-loading" role="status">{Icon.spinner(14)}<span>Reading the working tree…</span></div>
+      </Show>
+      <Show when={conflicts() && !showStaged() && !showUnstaged() && !loading() && !failed()}>
+        <p class="staging-empty-hint">Nothing else changed. Resolve the conflicts to continue.</p>
+      </Show>
+
+      <Show when={showStaged()}>
       <div
         class="staging-section wt-staged"
-        ref={el => stagedEl = el}
+        ref={setStagedEl}
         classList={{ 'gitsu-drop-target-accept': isAccepting() }}
       >
         <div class="staging-section-header">
-          <span class="staging-label">STAGED</span>
-          <span class="staging-count">{countLabel(snap().staged)}</span>
+          <span class="staging-label">Staged</span>
+          <Show when={loaded() && snap().staged.length > 0}><span class="staging-count">{countLabel(snap().staged)}</span></Show>
           <Show when={stagedCount() > 0}>
-            <button class="staging-action-btn" disabled={busy()} aria-label="Unstage all" onClick={unstageAll}><span class="lbl-full">Unstage all</span><span class="lbl-short" aria-hidden="true">Unstage</span></button>
+            {bulkButton('Unstage', () => visibleStaged().length, unstageAll, 'accent')}
           </Show>
         </div>
         <div class="staging-body" classList={{ empty: stagedCount() === 0 }}>
-          <Show when={stagedCount() === 0}>
+          {/* Only point at the list below when it has files; a clean tree gets the single line under Unstaged. */}
+          <Show when={loaded() && !loadErr() && stagedCount() === 0 && changesCount() > 0}>
             <p class="staging-empty-hint">No staged files. Tick a file below or drag it here.</p>
-          </Show>
-          <Show when={filter() && snap().staged.length > 0 && filterFiles(snap().staged, filter()).length === 0}>
-            <p class="staging-empty-hint">No files match “{filter()}”. <button class="staging-action-btn accent" onClick={() => setFilter('')}>Clear filter</button></p>
           </Show>
           {renderEntries(() => snap().staged, 'staged', (e) => ({ onToggle: () => unstageFile(e.path) }))}
         </div>
       </div>
+      </Show>
 
+      <Show when={showUnstaged()}>
       <div
         class="staging-section staging-changes"
-        ref={el => unstagedEl = el}
+        ref={setUnstagedEl}
         classList={{ 'gitsu-drop-target-accept': isAccepting() }}
       >
         <div class="staging-section-header">
-          <span class="staging-label">UNSTAGED</span>
-          <span class="staging-count">{countLabel(snap().unstaged)}</span>
+          <span class="staging-label">Unstaged</span>
+          <Show when={loaded() && snap().unstaged.length > 0}><span class="staging-count">{countLabel(snap().unstaged)}</span></Show>
           <Show when={snap().unstaged.some(e => e.status !== 'Untracked')}>
-            <button class="staging-action-btn wt-danger" disabled={busy()} aria-label="Discard all" onClick={discardAll} title="Discard all unstaged changes to tracked files"><span class="lbl-full">Discard all</span><span class="lbl-short" aria-hidden="true">Discard</span></button>
+            {bulkButton('Discard', () => discardable().length, discardAll, 'wt-danger', 'Discard all unstaged changes to tracked files')}
           </Show>
           <button class="staging-action-btn" disabled={busy() || !props.repoId} title="Create a new file" aria-label="New file"
-            onClick={() => { if (props.repoId) void newFile(props.repoId); }}>+ File</button>
+            onClick={() => { if (props.repoId) void newFile(props.repoId); }}>{Icon.plus(10)}File</button>
           <Show when={changesCount() > 0}>
-            <button class="staging-action-btn accent" disabled={busy()} aria-label="Stage all" onClick={stageAll}><span class="lbl-full">Stage all</span><span class="lbl-short" aria-hidden="true">Stage</span></button>
+            {bulkButton('Stage', () => visibleUnstaged().length, stageAll, 'accent')}
           </Show>
         </div>
         <div class="staging-body">
-          <Show when={changesCount() === 0 && stagedCount() === 0 && !loadErr()}>
-            <p class="staging-empty-hint">Working tree clean.</p>
-          </Show>
-          <Show when={filter() && snap().unstaged.length > 0 && filterFiles(snap().unstaged, filter()).length === 0}>
-            <p class="staging-empty-hint">No files match “{filter()}”. <button class="staging-action-btn accent" onClick={() => setFilter('')}>Clear filter</button></p>
+          <Show when={clean()}>
+            <div class="wt-clean" role="status">
+              <span>Working tree clean</span>
+              <Show when={aheadCount() > 0}><span class="wt-clean-sub">{aheadCount()} commit{aheadCount() === 1 ? '' : 's'} to push</span></Show>
+              {/* The header and its "+ File" are hidden on a clean tree: the action stays reachable here. */}
+              <button class="staging-action-btn wt-clean-new" disabled={busy() || !props.repoId}
+                onClick={() => { if (props.repoId) void newFile(props.repoId); }}>{Icon.plus(10)}New file…</button>
+            </div>
           </Show>
           {renderEntries(() => snap().unstaged, 'unstaged', (e) => ({
             onToggle: () => stageFile(e.path),
@@ -498,27 +595,45 @@ export function Staging(props: StagingProps) {
           }))}
         </div>
       </div>
+      </Show>
 
-      <Composer repoId={props.repoId} stagedCount={stagedCount()} changesCount={changesCount()} conflictedCount={snap().conflicted.length} />
+      <Composer repoId={props.repoId} stagedCount={stagedCount()} changesCount={changesCount()} conflictedCount={snap().conflicted.length}
+        status={loadErr() ? 'error' : loaded() ? 'ready' : 'loading'} />
 
       <Show when={folderMenu()} keyed>
-        {(fm) => (
-          <ActionMenu
-            x={fm.x}
-            y={fm.y}
-            onClose={() => setFolderMenu(null)}
-            items={[
-              ...folderActions(fm.side, folderFiles(fm.folder)).map((a): MenuItem => ({
-                label: FOLDER_LABELS[a] ?? a,
-                danger: a === 'discard' || a === 'ignore-untrack',
-                run: () => void folderAction(a, fm.side, fm.folder),
-              })),
-              '-',
-              { label: 'Open terminal here', run: () => { if (props.repoId) void openTerminal(props.repoId, fm.folder.path); } },
-              { label: 'Reveal in file manager', run: () => { if (props.repoId) void revealInFileManager(props.repoId, fm.folder.path); } },
-            ]}
-          />
-        )}
+        {(fm) => {
+          const actions = folderActions(fm.side, folderFiles(fm.folder));
+          const close = () => setFolderMenu(null);
+          const act = (a: string) => () => { close(); void folderAction(a, fm.side, fm.folder); };
+          const local = (fn: (repoId: string) => void) => () => { close(); if (props.repoId) fn(props.repoId); };
+          return (
+            <MenuShell x={fm.x} y={fm.y} onClose={close} label={`Folder ${fm.folder.path}`}>
+              <For each={actions.filter(a => a !== 'discard' && !a.startsWith('ignore'))}>
+                {(a) => {
+                  const reason = a === 'stash' ? stashBlockedReason() : null;
+                  return <MenuRow label={FOLDER_LABELS[a] ?? a} disabled={!!reason} title={reason ?? undefined} onClick={act(a)} />;
+                }}
+              </For>
+              <Show when={actions.includes('ignore')}>
+                <SubmenuItem label="Ignore">
+                  <MenuRow label="This folder" ariaLabel="Ignore this folder" onClick={act('ignore')} />
+                  <Show when={actions.includes('ignore-untrack')}>
+                    <MenuSection label="Ignore and stop tracking" />
+                    <MenuRow label="This folder…" ariaLabel="Ignore and stop tracking this folder" onClick={act('ignore-untrack')} />
+                  </Show>
+                </SubmenuItem>
+              </Show>
+              <MenuSep />
+              <MenuRow label="Open terminal here" onClick={local(id => void openTerminal(id, fm.folder.path))} />
+              <MenuRow label="Reveal in file manager" onClick={local(id => void revealInFileManager(id, fm.folder.path))} />
+              {/* Untracking keeps the files on disk: only discarding is red, alone in the last group. */}
+              <Show when={actions.includes('discard')}>
+                <MenuSep />
+                <MenuRow label={FOLDER_LABELS.discard} danger onClick={act('discard')} />
+              </Show>
+            </MenuShell>
+          );
+        }}
       </Show>
 
       {/* Keyed: the item handlers run after onClose() has cleared the menu. */}
@@ -532,7 +647,7 @@ export function Staging(props: StagingProps) {
             onUnstage={() => unstageFile(m.entry.path)}
             onDiscard={() => discardFile(m.entry)}
             onResolve={() => openModal('conflicts')}
-            onTrackLfs={trackLfs}
+            onTrash={() => { if (props.repoId) void deletePath(props.repoId, m.entry.path); }}
             onHistory={() => { if (props.repoId) void openFileView(props.repoId, m.entry.path, 'history'); }}
             onBlame={() => { if (props.repoId) void openFileView(props.repoId, m.entry.path, 'blame'); }}
             onEdit={() => { if (props.repoId) void openFileView(props.repoId, m.entry.path, 'file', { edit: true }); }}
@@ -540,7 +655,7 @@ export function Staging(props: StagingProps) {
             extra={props.repoId
               ? fileMenuItems(props.repoId, m.entry, m.entry.side === 'staged' && resolved().has(m.entry.path)
                 ? ['-', { label: 'Mark as conflicted again', run: () => void unresolve(m.entry.path) }]
-                : [])
+                : [], trackLfs)
               : []}
           />
         )}
@@ -567,7 +682,7 @@ interface FileRowProps {
   depth?:         number;
 }
 
-function FileRow(props: FileRowProps) {
+export function FileRow(props: FileRowProps) {
   const dnd = useDraggable(() => ({ kind: 'file', id: props.entry.path, payload: props.entry, label: props.entry.path }));
   const parts = () => splitPath(props.entry.path);
   const isStaged = () => props.entry.side === 'staged';
@@ -590,44 +705,52 @@ function FileRow(props: FileRowProps) {
     <div
       class="file-row wt-row"
       classList={{ selected: props.selected }}
+      role={props.depth ? 'treeitem' : 'listitem'}
+      aria-level={props.depth || undefined}
+      aria-current={props.selected ? 'true' : undefined}
       tabIndex={props.onToggle || props.pick ? -1 : 0}
       aria-label={`${name()}, ${statusTitle(props.entry.status)}`}
       onMouseDown={dnd.onMouseDown}
       onClick={() => props.onSelect()}
       onKeyDown={onKeyDown}
       onContextMenu={props.onContextMenu}
-      title={`${props.entry.path} — ${statusTitle(props.entry.status)}`}
+      title={`${props.entry.path} · ${statusTitle(props.entry.status)}`}
       data-path={props.entry.path}
       data-side={props.entry.side}
       style={props.depth ? { 'padding-left': treeIndent(props.depth) } : undefined}
     >
       <Show when={props.pick}>
         {(pk) => (
-          <input
-            type="checkbox"
-            class="file-row-check"
-            checked={pk().checked}
-            disabled={props.disabled}
-            title="Select for Take current / Take incoming / Mark resolved"
-            aria-label={`Select ${name()}`}
-            onMouseDown={e => e.stopPropagation()}
-            onClick={e => e.stopPropagation()}
-            onChange={e => { e.currentTarget.checked = pk().checked; pk().toggle(); }}
-          />
+          <label class="file-row-check-hit" onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
+            <input
+              type="checkbox"
+              class="file-row-check"
+              checked={pk().checked}
+              disabled={props.disabled}
+              data-tip="Select for Current / Incoming / Mark resolved"
+              aria-label={`Select ${name()}`}
+              onMouseDown={e => e.stopPropagation()}
+              onClick={e => e.stopPropagation()}
+              onChange={e => { e.currentTarget.checked = pk().checked; pk().toggle(); }}
+            />
+          </label>
         )}
       </Show>
       <Show when={props.onToggle} fallback={<Show when={!props.pick}><span class="wt-check-spacer" /></Show>}>
-        <input
-          type="checkbox"
-          class="file-row-check"
-          checked={isStaged()}
-          disabled={props.disabled}
-          title={isStaged() ? 'Unstage file' : 'Stage file'}
-          aria-label={`${isStaged() ? 'Unstage' : 'Stage'} ${name()}`}
-          onMouseDown={e => e.stopPropagation()}
-          onClick={e => e.stopPropagation()}
-          onChange={e => { e.currentTarget.checked = isStaged(); props.onToggle?.(); }}
-        />
+        {/* The label widens the 14px box to a 24px target; the checkbox is the row's only stage control. */}
+        <label class="file-row-check-hit" onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()}>
+          <input
+            type="checkbox"
+            class="file-row-check"
+            checked={isStaged()}
+            disabled={props.disabled}
+            title={isStaged() ? 'Unstage file' : 'Stage file'}
+            aria-label={`${isStaged() ? 'Unstage' : 'Stage'} ${name()}`}
+            onMouseDown={e => e.stopPropagation()}
+            onClick={e => e.stopPropagation()}
+            onChange={e => { e.currentTarget.checked = isStaged(); props.onToggle?.(); }}
+          />
+        </label>
       </Show>
       <span class={`file-status-badge wt-stat-${statusClass(props.entry.status)}`}>{statusCode(props.entry.status)}</span>
       <span class="file-path">
@@ -643,16 +766,6 @@ function FileRow(props: FileRowProps) {
         </span>
       </Show>
       <span class="wt-row-actions" onMouseDown={e => e.stopPropagation()}>
-        <Show when={props.onToggle}>
-          <button
-            class="wt-icon-btn"
-            title={isStaged() ? 'Unstage file' : 'Stage file'}
-            aria-hidden="true"
-            tabIndex={-1}
-            disabled={props.disabled}
-            onClick={e => { e.stopPropagation(); props.onToggle?.(); }}
-          >{isStaged() ? '−' : '+'}</button>
-        </Show>
         <Show when={props.onDiscard}>
           <button
             class="wt-icon-btn wt-danger"
@@ -679,7 +792,7 @@ interface FileContextMenuProps {
   onUnstage: () => void;
   onDiscard: () => void;
   onResolve: () => void;
-  onTrackLfs: (target: LfsTrackTarget) => void;
+  onTrash:   () => void;
   onHistory: () => void;
   onBlame:   () => void;
   onEdit:    () => void;
@@ -693,71 +806,53 @@ function FileContextMenu(props: FileContextMenuProps) {
   const pick = (fn: () => void) => () => { props.onClose(); fn(); };
   const path = props.state.entry.path;
   const copyPath = () => navigator.clipboard.writeText(path).catch(err => toastError(err, 'Copy failed'));
-  let menuEl!: HTMLDivElement;
-  const opener = document.activeElement as HTMLElement | null;
-  // A mouse-opened menu keeps focus on the container: a ring on the first item would look like a selection.
-  onMount(() => { fitMenu(menuEl, props.state.x, props.state.y); if (props.state.keyboard) focusFirstMenuItem(menuEl); else menuEl.focus({ preventScroll: true }); });
-  onCleanup(() => { if (opener?.isConnected && (!document.activeElement || document.activeElement === document.body || menuEl.contains(document.activeElement))) opener.focus({ preventScroll: true }); });
+  const renderItem = (item: FileMenuItem): JSX.Element => (item === '-'
+    ? <MenuSep />
+    : 'heading' in item
+      ? <MenuSection label={item.heading} />
+      : 'submenu' in item
+        ? <SubmenuItem label={item.submenu}><For each={item.items}>{renderItem}</For></SubmenuItem>
+        : <MenuRow label={item.label} ariaLabel={item.aria} danger={item.danger} disabled={!!item.reason} title={item.reason ?? undefined} onClick={pick(item.run)} />);
 
   return (
-    <div
-      ref={menuEl}
-      role="menu"
-      class="wt-menu"
-      tabindex="-1"
-      onKeyDown={ev => { if (ev.key === 'Tab') { ev.preventDefault(); props.onClose(); } else handleMenuKey(ev, menuEl); }}
-      style={{ left: `${props.state.x}px`, top: `${props.state.y}px` }}
-      onMouseDown={ev => ev.stopPropagation()}
-      onContextMenu={ev => ev.preventDefault()}
-    >
+    <MenuShell x={props.state.x} y={props.state.y} onClose={props.onClose} label={path}>
       <Show when={e().side !== 'conflicted'}>
-        <button role="menuitem" class="wt-menu-item" onClick={pick(props.onOpen)}>Show diff</button>
+        <MenuRow label="Show diff" onClick={pick(props.onOpen)} />
       </Show>
       <Show when={e().side === 'unstaged'}>
-        <button role="menuitem" class="wt-menu-item" onClick={pick(props.onStage)}>Stage file</button>
+        <MenuRow label="Stage file" onClick={pick(props.onStage)} />
       </Show>
       <Show when={e().side === 'staged'}>
-        <button role="menuitem" class="wt-menu-item" onClick={pick(props.onUnstage)}>Unstage file</button>
-        <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(props.onDiscard)}>Discard all changes…</button>
+        <MenuRow label="Unstage file" onClick={pick(props.onUnstage)} />
       </Show>
       <Show when={e().side === 'conflicted'}>
-        <button role="menuitem" class="wt-menu-item" onClick={pick(props.onResolve)}>Resolve conflicts…</button>
+        <MenuRow label="Resolve conflicts…" onClick={pick(props.onResolve)} />
       </Show>
-      <Show when={e().side === 'unstaged'}>
-        <button role="menuitem" class="wt-menu-item wt-danger" onClick={pick(props.onDiscard)}>
-          {e().status === 'Untracked' ? 'Delete permanently…' : 'Discard changes…'}
-        </button>
-      </Show>
-      <Show when={e().side !== 'conflicted' && !e().lfs}>
-        <div class="wt-menu-sep" />
-        <For each={lfsTrackTargets(path)}>
-          {(t) => (
-            <button role="menuitem" class="wt-menu-item" onClick={pick(() => props.onTrackLfs(t))}>
-              Track with LFS: {t.label}
-            </button>
-          )}
-        </For>
-      </Show>
-      <div class="wt-menu-sep" />
       <Show when={e().status !== 'Untracked' && e().status !== 'Added'}>
-        <button role="menuitem" class="wt-menu-item" onClick={pick(props.onHistory)}>File history</button>
+        <MenuRow label="File history" onClick={pick(props.onHistory)} />
       </Show>
       <Show when={e().status !== 'Deleted'}>
-        <button role="menuitem" class="wt-menu-item" onClick={pick(props.onBlame)}>Blame</button>
+        {/* A file not in HEAD has no committed line to blame, as it has no history. */}
+        <Show when={e().status !== 'Untracked' && e().status !== 'Added'}>
+          <MenuRow label="Blame" onClick={pick(props.onBlame)} />
+        </Show>
         <Show when={e().side !== 'conflicted'}>
-          <button role="menuitem" class="wt-menu-item" onClick={pick(props.onEdit)}>Edit file</button>
+          <MenuRow label="Edit file" onClick={pick(props.onEdit)} />
         </Show>
       </Show>
-      <For each={props.extra}>
-        {(item) => item === '-'
-          ? <div class="wt-menu-sep" />
-          : 'heading' in item
-          ? <div class="wt-menu-heading" role="presentation">{item.heading}</div>
-          : <button role="menuitem" class="wt-menu-item" classList={{ 'wt-danger': !!item.danger }} aria-label={item.aria} onClick={pick(item.run)}>{item.label}</button>}
-      </For>
-      <div class="wt-menu-sep" />
-      <button role="menuitem" class="wt-menu-item" onClick={pick(copyPath)}>Copy relative path</button>
-      <button role="menuitem" class="wt-menu-item" onClick={pick(props.onCopyAbsolute)}>Copy absolute path</button>
-    </div>
+      <For each={props.extra}>{renderItem}</For>
+      <MenuSep />
+      <MenuRow label="Copy relative path" onClick={pick(copyPath)} />
+      <MenuRow label="Copy absolute path" onClick={pick(props.onCopyAbsolute)} />
+      {/* One danger group, last: the recoverable trash first in plain ink, the unrecoverable action last in red. */}
+      <Show when={e().side !== 'conflicted'}>
+        <MenuSep />
+        <Show when={e().status !== 'Deleted'}>
+          <MenuRow label="Move to trash…" onClick={pick(props.onTrash)} />
+        </Show>
+        <MenuRow label={e().side === 'staged' ? 'Discard all changes…' : e().status === 'Untracked' ? 'Delete from disk…' : 'Discard changes…'}
+          danger onClick={pick(props.onDiscard)} />
+      </Show>
+    </MenuShell>
   );
 }

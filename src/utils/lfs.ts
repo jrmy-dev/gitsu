@@ -73,5 +73,5 @@ export const LFS_ACTIONS: { action: LfsActionName; label: string; busy: string; 
   { action: 'push',     label: 'Push',     busy: 'Pushing…',  done: 'LFS objects pushed',      hint: 'Upload the LFS objects of the current branch' },
   { action: 'fetch',    label: 'Fetch',    busy: 'Fetching…', done: 'LFS objects fetched',     hint: 'Download LFS objects without checking them out' },
   { action: 'prune',    label: 'Prune',    busy: 'Pruning…',  done: 'Old LFS objects pruned',  hint: 'Delete local LFS objects that are no longer needed' },
-  { action: 'checkout', label: 'Checkout', busy: 'Working…',  done: 'LFS files checked out',   hint: 'Replace pointer files with downloaded LFS content' },
+  { action: 'checkout', label: 'Check out', busy: 'Checking out…', done: 'LFS files checked out',   hint: 'Replace pointer files with downloaded LFS content' },
 ];

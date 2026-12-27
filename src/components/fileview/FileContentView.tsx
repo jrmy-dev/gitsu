@@ -2,7 +2,7 @@
 // choice, image preview, and the editor for working-tree files.
 import { OverflowMenu } from '../OverflowMenu';
 import { createToolbarFit, hiddenAt } from '../../utils/toolbarFit';
-import { createEffect, createSignal, For, lazy, on, onCleanup, onMount, Show, Suspense } from 'solid-js';
+import { createEffect, createResource, createSignal, For, lazy, on, onCleanup, onMount, Show, Suspense } from 'solid-js';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { repoVersion } from '../../stores/repoStore';
@@ -18,6 +18,10 @@ import { showToast } from '../Toast';
 import { CodeText, createTextHighlighter } from './shared';
 import { ImageDiff } from './ImageDiff';
 import { createFindHost, FindBar } from '../FindBar';
+import { LoadError } from '../LoadError';
+import { linkUnavailableReason, type RemoteInfo } from '../../utils/remotes';
+import { LoadingState } from '../Diff';
+import { binaryNotice } from '../../utils/diffNotice';
 
 const FileEditor = lazy(() => import('./FileEditor'));
 
@@ -38,11 +42,15 @@ export const ENCODINGS: { label: string; value: string }[] = [
   { label: 'EUC-KR (Korean)', value: 'euc-kr' },
 ];
 
+/** "utf-8" and "UTF-8", "shift_jis" and "Shift_JIS": one encoding under the label spellings of the selector and the backend. */
+const sameEncoding = (a: string, b: string | undefined) => !!b && a.replace(/[\s_-]/g, '').toLowerCase() === b.replace(/[\s_-]/g, '').toLowerCase();
+
 /** Max size the editor accepts (the backend refuses larger writes too). */
 const MAX_EDIT_BYTES = 2 * 1024 * 1024;
 const LARGE_FILE_LINES = 5000;
 
-export function FileContentView(props: { repoId: string; path: string; rev: string; edit: boolean }): JSX.Element {
+/** `onBinary`: told whether the loaded file is binary, so the panel can disable Blame for it. */
+export function FileContentView(props: { repoId: string; path: string; rev: string; edit: boolean; onBinary?: (binary: boolean) => void }): JSX.Element {
   const key = () => `${props.repoId}:${props.path}`;
   const [encoding, setEncoding] = createSignal<string | null>(chosenEncoding.get(key()) ?? null);
   const [file, setFile] = createSignal<FileContentDTO | null>(null);
@@ -67,6 +75,15 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
       e => { if (id === req) { setFile(null); setError(errorMessage(e, 'Could not read the file')); } },
     );
   }));
+
+  // The path is absent from that revision (backend: "'x' does not exist in commit …"): a state, not a failure.
+  const missing = () => props.rev !== WORKTREE && /does not exist in (this )?commit/i.test(error() ?? '');
+  const revLabel = (rev: string) => (rev === 'HEAD' ? 'HEAD' : rev.slice(0, 7));
+  // Same check as the commit menu: without a recognised hosting remote the link buttons would only fail on click.
+  const [remotes] = createResource(() => props.repoId, id => invoke<RemoteInfo[] | null>('cmd_get_remotes', { repoId: id }).catch(() => null));
+  const linkReason = () => { const r = remotes(); return (r ? linkUnavailableReason(r, null) : null) ?? undefined; };
+
+  createEffect(() => { const f = file(); if (f) props.onBinary?.(f.binary); });
 
   const text = () => file()?.text ?? null;
   const lines = () => (text() ?? '').split('\n').map(l => l.replace(/\r$/, ''));
@@ -95,6 +112,8 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
     showToast('This file cannot be edited', 'info', why);
     setEditing(false);
   });
+
+  const detected = () => { const f = file(); return f && f.text !== null ? `${f.encoding}${f.bom ? ' (BOM)' : ''}` : null; };
 
   function pickEncoding(value: string) {
     const v = value || null;
@@ -145,7 +164,7 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
   });
 
   const fit = createToolbarFit(4);
-  createEffect(() => { file(); inEditor(); preview(); fit.refit(); });
+  createEffect(() => { file(); inEditor(); preview(); linkReason(); fit.refit(); });
 
   function onPreviewClick(e: MouseEvent) {
     const a = (e.target as HTMLElement | null)?.closest?.('a');
@@ -159,12 +178,14 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
 
   return (
     <div class="dv-content fv-file" ref={rootEl}>
-      <div class="dv-toolbar has-overflow" data-hide={fit.level()} ref={fit.bind} style={{ display: inEditor() ? 'none' : undefined }}>
+      {/* No toolbar over an error: nothing it holds applies to a file that could not be read. */}
+      <div class="dv-toolbar has-overflow" data-hide={fit.level()} ref={fit.bind} style={{ display: inEditor() || error() ? 'none' : undefined }}>
         <Show when={inEditor() ? null : file()}>
           {(f) => (
             <span class="fv-file-meta">
               {formatBytes(f().size)}
-              <Show when={f().text !== null}> · {detectEol(f().text!, 'lf').toUpperCase()} · {f().encoding}{f().bom ? ' (BOM)' : ''}</Show>
+              {/* The encoding is read on the selector beside it, not repeated here. */}
+              <Show when={f().text !== null}> · {detectEol(f().text!, 'lf').toUpperCase()}</Show>
               <Show when={f().lfs_pointer}> · Git LFS pointer</Show>
             </span>
           )}
@@ -173,11 +194,12 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
         <div class="diff-toolbar-right">
           <Show when={!inEditor()}>
             <Show when={!file()?.binary}>
-              <label class="fv-encoding" title="Text encoding used to read this file">
-                <span>Encoding</span>
+              <label class="fv-encoding" title={encoding() ? 'Text encoding used to read this file' : 'Text encoding, detected from the file (UTF-8 unless a BOM says otherwise)'}>
+                <span class="sr-only">Encoding</span>
                 <select class="form-input" value={encoding() ?? ''} onChange={e => pickEncoding(e.currentTarget.value)}>
-                  <option value="">Auto (UTF-8 / BOM)</option>
-                  <For each={ENCODINGS}>{(enc) => <option value={enc.value}>{enc.label}</option>}</For>
+                  {/* In auto mode the first option names the detected encoding, so the list does not offer it a second time. */}
+                  <option value="">{!encoding() && detected() ? detected() : 'Auto (UTF-8 / BOM)'}</option>
+                  <For each={ENCODINGS.filter(enc => encoding() || !sameEncoding(enc.value, file()?.encoding))}>{(enc) => <option value={enc.value}>{enc.label}</option>}</For>
                 </select>
               </label>
             </Show>
@@ -190,21 +212,21 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
             <Show when={!file()?.binary}>
               <button class="diff-tool-btn tb-p4" disabled={text() === null} onClick={copy}>Copy</button>
             </Show>
-            <button class="diff-tool-btn tb-p3" onClick={() => void showFileViewTab('blame')}>Blame</button>
-            <Show when={props.rev !== WORKTREE}>
+            {/* No hosting remote: no link to copy or open, so neither control is offered. */}
+            <Show when={props.rev !== WORKTREE && remotes.state === 'ready' && !linkReason()}>
               <button class="diff-tool-btn tb-p2" title="Select lines first to link to them" onClick={() => void linkTo(copyHostingLink)()}>Copy link</button>
               <button class="diff-tool-btn tb-p1" title="Select lines first to link to them" onClick={() => void linkTo(openHostingLink)()}>Open on the web</button>
             </Show>
             <Show when={props.rev === WORKTREE}>
-              <button class="diff-tool-btn accent" disabled={editable() !== true} title={editable() === true ? 'Edit this file' : String(editable())}
-                onClick={() => setEditing(true)}>Edit</button>
+              {/* aria-disabled, not disabled: the reason in the title stays reachable from the keyboard. */}
+              <button class="diff-tool-btn accent" aria-disabled={editable() !== true ? 'true' : undefined} title={editable() === true ? 'Edit this file' : String(editable())}
+                onClick={() => { if (editable() === true) setEditing(true); }}>Edit</button>
             </Show>
             <OverflowMenu items={[
-              ...(props.rev !== WORKTREE ? [
+              ...(props.rev !== WORKTREE && remotes.state === 'ready' && !linkReason() ? [
                 { label: 'Open on the web', hidden: 1, onClick: () => void linkTo(openHostingLink)() },
                 { label: 'Copy link', hidden: 2, onClick: () => void linkTo(copyHostingLink)() },
               ] : []),
-              { label: 'Blame', hidden: 3, onClick: () => void showFileViewTab('blame') },
               ...(file()?.binary ? [] : [{ label: 'Copy', hidden: 4, disabled: text() === null, onClick: copy }]),
             ].filter(it => hiddenAt(fit.level(), it.hidden))} />
           </Show>
@@ -213,14 +235,19 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
       </div>
 
       <Show when={!error()} fallback={
-        <div class="dv-empty dv-error">
-          <div>{error()}</div>
-          <Show when={props.rev !== WORKTREE}>
+        <Show when={missing()} fallback={
+          <div class="dv-empty">
+            <LoadError title="Could not read the file" error={error()} fallback="Could not read the file" onRetry={() => setReloadTick(t => t + 1)} />
+          </div>
+        }>
+          <div class="dv-empty dv-state fv-missing">
+            <div class="dv-state-title">Not in this commit</div>
+            <div class="dv-state-sub"><code class="fv-missing-path">{props.path}</code> does not exist in {revLabel(props.rev)}.</div>
             <button class="diff-tool-btn" onClick={() => void showFileViewTab('file', WORKTREE)}>Show working tree version</button>
-          </Show>
-        </div>
+          </div>
+        </Show>
       }>
-        <Show when={file()} fallback={<div class="dv-empty">Loading…</div>}>
+        <Show when={file()} fallback={<LoadingState text="Loading file…" />}>
           {(f) => (
             <Show when={inEditor()} fallback={
               <>
@@ -235,9 +262,14 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
                   <div class="dv-notice">Some bytes are not valid {f().encoding} and are shown as �. Pick the file's encoding above.</div>
                 </Show>
                 <Show when={!isImagePath(props.path) || f().lfs_pointer} fallback={
-                  <ImageDiff repoId={props.repoId} old={null} new={{ rev: props.rev, path: props.path }} />
+                  <ImageDiff repoId={props.repoId} old={null} new={{ rev: props.rev, path: props.path }} single />
                 }>
-                  <Show when={!f().binary} fallback={<div class="dv-empty">Binary file: no text to show.</div>}>
+                  <Show when={!f().binary} fallback={
+                    <div class="dv-empty dv-state">
+                      <div class="dv-state-title">Binary file</div>
+                      <div class="dv-state-sub">{binaryNotice()}</div>
+                    </div>
+                  }>
                     <Show when={!f().too_large} fallback={<div class="dv-empty">This file is too large to display ({formatBytes(f().size)}).</div>}>
                       <Show when={!preview()} fallback={
                         // innerHTML is safe here: renderMarkdown sanitizes with DOMPurify.
@@ -266,7 +298,7 @@ export function FileContentView(props: { repoId: string; path: string; rev: stri
               </div>
               </>
             }>
-              <Suspense fallback={<div class="dv-empty">Loading editor…</div>}>
+              <Suspense fallback={<LoadingState text="Loading editor…" />}>
                 <FileEditor
                   repoId={props.repoId}
                   path={props.path}

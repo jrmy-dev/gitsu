@@ -3,24 +3,33 @@ import { branchLabel, isDetachedBranch } from '../utils/refNames';
 import type { JSX } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { getVersion } from '@tauri-apps/api/app';
-import { getActiveRepo, bisect, repoVersion } from '../stores/repoStore';
+import { getActiveRepo, bisect, repoVersion, unreadableRepoId } from '../stores/repoStore';
 import { recentAction, terminalOpen, setTerminalOpen, openModal } from '../stores/appStore';
 import { formatRelativeSecs, repoStateLabel } from '../utils/shellUtils';
 import { shortcutHint } from '../shortcuts';
 import { busyOp, runPull, runPush } from '../gitActions';
 import { TaskIndicator } from './TaskIndicator';
-import { DEFAULT_ZOOM, resetZoom, zoom } from '../stores/zoomStore';
+import { DEFAULT_ZOOM, effectiveScale, interfaceScale, resetZoom, zoom } from '../stores/zoomStore';
 import { activityOpen, setActivityOpen } from '../stores/activityStore';
 import { ConflictPredictionIndicator } from './ConflictPredictionIndicator';
 import { launchItems, launchState, startLaunchSummary } from '../hosting/launchpad';
 import { launchCounts, launchCountsLabel } from '../utils/launchpadExtras';
 import { changeSummary } from './graph/graphModel';
+import { headUpstream } from '../stores/headStore';
+import { activeRemotes } from '../stores/remotesStore';
+import { Icon } from '../icons';
 
 export function StatusBar(): JSX.Element {
   const repo   = () => getActiveRepo();
   const ahead  = () => repo()?.ahead  ?? 0;
   const behind = () => repo()?.behind ?? 0;
   const synced = () => ahead() === 0 && behind() === 0;
+
+  // ↑/↓ and "Up to date" only mean something when HEAD tracks a remote branch.
+  /** undefined while unknown (loading, failed or another repo's answer), null without an upstream. */
+  const upstream = headUpstream;
+  // Without a remote, "No upstream" and "Never fetched" describe nothing that can be fixed by pushing or fetching.
+  const noRemote = () => activeRemotes()?.length === 0;
 
   // Re-render "x minutes ago" without waiting for a repo change.
   const [now, setNow] = createSignal(Date.now() / 1000);
@@ -45,6 +54,7 @@ export function StatusBar(): JSX.Element {
     if (label) return label;
     return bisect().active ? 'bisecting' : null;
   };
+  const sentence = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`;
 
   // Uncommitted changes are a normal state (neutral colour); only conflicts are alarming.
   const changes = () => {
@@ -54,34 +64,55 @@ export function StatusBar(): JSX.Element {
   };
   const conflicted = () => repo()?.conflicted_count ?? 0;
   const syncBusy = () => busyOp() !== null;
+  // A repository Gitsu cannot read has no working tree, counts or fetch time to report: those were stale or zero.
+  const unreadable = () => !!repo() && unreadableRepoId() === repo()!.id;
   const [version] = createResource(() => getVersion().catch(() => null));
 
   return (
     <div class="statusbar">
       <Show when={repo()?.missing ? undefined : repo()} fallback={
-        <span class="sb-mono sb-muted">{repo()?.missing ? `${repo()!.name} — folder not found` : 'No repository open'}</span>
+        // Empty with no repository or a missing folder: the welcome screen, or the tab pill and the main view, already say so.
+        <span class="sb-mono sb-muted" />
       }>
         {(r) => (
           <>
-            <span class="sb-dot" classList={{ dirty: r().is_dirty }} title={r().is_dirty ? 'Uncommitted changes' : 'Working tree clean'} />
             <span class="sb-mono sb-branch" title="Current branch">{branchLabel(r().branch, stateLabel())}</span>
-            <span class="sb-sep">·</span>
-            <button
-              class="sb-mono sb-sync-btn"
-              classList={{ 'sb-ahead': ahead() > 0, 'sb-muted': ahead() === 0 }}
-              title={ahead() > 0 ? `Push ${ahead()} commit${ahead() === 1 ? '' : 's'}` : 'Nothing to push'}
-              aria-label={ahead() > 0 ? `Push ${ahead()} commit${ahead() === 1 ? '' : 's'}` : 'Nothing to push'}
-              disabled={ahead() === 0 || syncBusy()}
-              onClick={() => { void runPush(); }}
-            >↑{ahead()}</button>
-            <button
-              class="sb-mono sb-sync-btn"
-              classList={{ 'sb-behind': behind() > 0, 'sb-muted': behind() === 0 }}
-              title={behind() > 0 ? `Pull ${behind()} commit${behind() === 1 ? '' : 's'}` : 'Nothing to pull'}
-              aria-label={behind() > 0 ? `Pull ${behind()} commit${behind() === 1 ? '' : 's'}` : 'Nothing to pull'}
-              disabled={behind() === 0 || syncBusy()}
-              onClick={() => { void runPull(); }}
-            >↓{behind()}</button>
+            <Show when={!unreadable()}>
+            <Show when={!noRemote()} fallback={
+              <>
+                <span class="sb-sep">·</span>
+                <span class="sb-muted sb-no-upstream" title="Add a remote to push and fetch">No remote</span>
+              </>
+            }>
+              {/* A detached HEAD has no branch to track: "No upstream" would ask for a fix that does not apply. */}
+              <Show when={upstream() !== null || isDetachedBranch(r().branch)} fallback={
+                <>
+                  <span class="sb-sep">·</span>
+                  <span class="sb-muted sb-no-upstream" title="This branch does not track a remote branch">No upstream</span>
+                </>
+              }>
+                {/* Only a count to act on is shown: "Up to date" on the right covers zero. */}
+                <Show when={ahead() > 0 || behind() > 0}><span class="sb-sep">·</span></Show>
+                <Show when={ahead() > 0}>
+                  <button
+                    class="sb-mono sb-sync-btn sb-ahead"
+                    title={`Push ${ahead()} commit${ahead() === 1 ? '' : 's'}`}
+                    aria-label={`Push ${ahead()} commit${ahead() === 1 ? '' : 's'}`}
+                    disabled={syncBusy()}
+                    onClick={() => { void runPush(); }}
+                  >↑{ahead()}</button>
+                </Show>
+                <Show when={behind() > 0}>
+                  <button
+                    class="sb-mono sb-sync-btn sb-behind"
+                    title={`Pull ${behind()} commit${behind() === 1 ? '' : 's'}`}
+                    aria-label={`Pull ${behind()} commit${behind() === 1 ? '' : 's'}`}
+                    disabled={syncBusy()}
+                    onClick={() => { void runPull(); }}
+                  >↓{behind()}</button>
+                </Show>
+              </Show>
+            </Show>
             <Show when={changes()}>
               <span class="sb-sep">·</span>
               <span class="sb-mono sb-changes">{changes()}</span>
@@ -94,11 +125,12 @@ export function StatusBar(): JSX.Element {
               {(label) => (
                 <>
                   <span class="sb-sep">·</span>
-                  <span class="sb-mono sb-state">{label()}</span>
+                  <span class="sb-mono sb-state">{sentence(label())}</span>
                 </>
               )}
             </Show>
             <ConflictPredictionIndicator />
+            </Show>
           </>
         )}
       </Show>
@@ -117,22 +149,28 @@ export function StatusBar(): JSX.Element {
         <span class="sb-sep">·</span>
       </Show>
 
-      <Show when={repo() && !repo()!.missing}>
-        <span class="sb-mono sb-muted" title="Last fetch from remote">last fetch · {formatRelativeSecs(repo()?.last_fetch, now())}</span>
-        <span class="sb-sep">·</span>
-        <span class="sb-mono sb-muted sb-sync">
-          <span class="sb-sync-dot" classList={{ synced: synced() }} />
-          {synced() ? 'synced' : [behind() > 0 ? `${behind()} to pull` : '', ahead() > 0 ? `${ahead()} to push` : ''].filter(Boolean).join(', ')}
-        </span>
+      <Show when={repo() && !repo()!.missing && !noRemote() && !unreadable()}>
+        <span class="sb-mono sb-muted" title="Last fetch from remote">{repo()?.last_fetch ? `Fetched ${formatRelativeSecs(repo()?.last_fetch, now())}` : 'Never fetched'}</span>
+        {/* The ↑/↓ buttons already carry the counts: the right side only says when there is nothing to do,
+            and only once a fetch could tell (before it, the upstream may well be ahead). */}
+        <Show when={upstream() && synced() && repo()?.last_fetch}>
+          <span class="sb-sep">·</span>
+          <span class="sb-mono sb-muted sb-sync">Up to date</span>
+        </Show>
       </Show>
 
-      <Show when={zoom() !== DEFAULT_ZOOM}>
+      {/* What the user sees is scale × zoom; the click resets the Ctrl zoom, or opens the scale setting when only that is set. */}
+      <Show when={effectiveScale() !== 100}>
         <button
           class="sb-terminal-toggle sb-zoom"
-          onClick={resetZoom}
-          title={`Zoom ${zoom()}% — click to reset (${shortcutHint('zoomReset')})`}
-          aria-label={`Zoom ${zoom()} percent, reset to 100`}
-        >{zoom()}%</button>
+          onClick={() => zoom() !== DEFAULT_ZOOM ? resetZoom() : openModal('settings', 'appearance')}
+          title={zoom() !== DEFAULT_ZOOM
+            ? `Interface scale ${interfaceScale()}% × zoom ${zoom()}%: click to reset the zoom (${shortcutHint('zoomReset')})`
+            : `Interface scale ${interfaceScale()}%: click to change it in Settings`}
+          aria-label={zoom() !== DEFAULT_ZOOM
+            ? `Scale ${effectiveScale()} percent, reset the zoom to 100`
+            : `Interface scale ${interfaceScale()} percent, open Appearance settings`}
+        >{effectiveScale()}%</button>
       </Show>
       <Show when={launchLabel()}>
         {(label) => (
@@ -148,6 +186,7 @@ export function StatusBar(): JSX.Element {
         onClick={() => setActivityOpen(v => !v)}
         title={`Activity log: operations, Git commands and hooks${shortcutHint('activityLog') ? ` (${shortcutHint('activityLog')})` : ''}`}
       >
+        {Icon.activity(11)}
         Activity
       </button>
       <button
@@ -168,7 +207,7 @@ export function StatusBar(): JSX.Element {
           <button
             class="sb-version"
             onClick={() => openModal('whats-new')}
-            title={`Gitsu ${v()} — what's new`}
+            title={`Gitsu ${v()}: what's new`}
             aria-label={`Gitsu version ${v()}, show what's new`}
           >v{v()}</button>
         )}

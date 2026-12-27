@@ -7,10 +7,12 @@ import { clearSignatures } from '../stores/signatures';
 import { ConfigRow, ConfigScopeSwitch, useConfigScope, useConfigValues } from './GitConfigEditor';
 import { AllowedSignersHelper } from './AllowedSignersHelper';
 import { LoadError } from './LoadError';
+import { PathCode } from './primitives';
 import { AccountKeyUpload, GpgKeyGenerator, SshKeyGenerator } from './SigningKeyTools';
 import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
-import { errorMessage, toastError } from '../utils/errorHandler';
+import { Icon } from '../icons';
+import { errorMessage, stripOsErrorCode, toastError } from '../utils/errorHandler';
 import { settled } from '../utils/resource';
 import { SIGNING_FIELDS } from '../utils/gitConfig';
 import { formatLabel, sshSigningKeyValue, type GpgKey, type SignFormat, type SigningKeys, type SigningTest, type SshPublicKey } from '../utils/signing';
@@ -89,14 +91,22 @@ export function SigningSettings(): JSX.Element {
     return !!current && candidates.some(c => !!c && (c.toUpperCase() === current || (c.length >= 16 && c.toUpperCase().endsWith(current.replace(/^0X/, '')))));
   };
 
+  // A hex fingerprint shows its last 16 digits (the long key id), an SSH one its tail; the full value is in the tooltip.
+  const shortFingerprint = (fp: string) => (fp.length <= 16 ? fp : /^[0-9A-F]+$/i.test(fp) ? fp.slice(-16) : `…${fp.slice(-16)}`);
+
+  // The key in use says so in words, and its Use button would change nothing.
+  const CurrentMark = () => <span class="sg-key-current">{Icon.check(12)} Current</span>;
+
   function GpgRow(p: { key: GpgKey; fmt: SignFormat }) {
+    const current = () => format() === p.fmt && isCurrent([p.key.fingerprint, p.key.key_id]);
     return (
-      <div class="sg-key" classList={{ current: format() === p.fmt && isCurrent([p.key.fingerprint, p.key.key_id]) }}>
+      <div class="sg-key" classList={{ current: current() }}>
         <div class="sg-key-main">
           <span class="sg-key-name">{p.key.uids[0] ?? p.key.key_id}{p.key.expired ? ' (expired)' : p.key.revoked ? ' (revoked)' : !p.key.can_sign ? ' (cannot sign)' : ''}</span>
-          <span class="sg-key-meta">{formatLabel(p.fmt)} · {p.key.algorithm} · {p.key.fingerprint}</span>
+          <span class="sg-key-meta">{formatLabel(p.fmt)} · {p.key.algorithm} · <code title={p.key.fingerprint}>{shortFingerprint(p.key.fingerprint)}</code></span>
         </div>
-        <button class="btn-secondary rm-btn" disabled={!p.key.can_sign || p.key.expired || p.key.revoked} onClick={() => void useKey(p.fmt, p.key.fingerprint)}>Use</button>
+        <Show when={current()}><CurrentMark /></Show>
+        <button class="btn-secondary rm-btn" disabled={current() || !p.key.can_sign || p.key.expired || p.key.revoked} onClick={() => void useKey(p.fmt, p.key.fingerprint)}>Use</button>
         <Show when={p.fmt === 'openpgp'}>
           <button class="btn-secondary rm-btn" onClick={() => void copy(exportGpg(p.key.fingerprint), 'Public key')}>Copy public key</button>
         </Show>
@@ -106,13 +116,17 @@ export function SigningSettings(): JSX.Element {
 
   function SshRow(p: { key: SshPublicKey; agent: boolean }) {
     const value = () => sshSigningKeyValue(p.key);
+    const current = () => format() === 'ssh' && isCurrent([value(), p.key.path, `key::${p.key.public_key}`]);
     return (
-      <div class="sg-key" classList={{ current: format() === 'ssh' && isCurrent([value(), p.key.path, `key::${p.key.public_key}`]) }}>
+      <div class="sg-key" classList={{ current: current() }}>
         <div class="sg-key-main">
           <span class="sg-key-name">{p.key.comment || p.key.path || p.key.key_type}{p.agent ? ' (agent)' : p.key.has_private_key ? '' : ' (public key only)'}</span>
-          <span class="sg-key-meta">SSH · {p.key.key_type} · {p.key.fingerprint}{p.key.path ? ` · ${p.key.path}` : ''}</span>
+          {/* The path on its own line: beside the fingerprint the meta wrapped to three lines at 1024px. */}
+          <span class="sg-key-meta">SSH · {p.key.key_type} · <code title={p.key.fingerprint}>{shortFingerprint(p.key.fingerprint)}</code></span>
+          <Show when={p.key.path}>{(path) => <span class="sg-key-meta"><PathCode path={path()} /></span>}</Show>
         </div>
-        <button class="btn-secondary rm-btn" onClick={() => void useKey('ssh', value())}>Use</button>
+        <Show when={current()}><CurrentMark /></Show>
+        <button class="btn-secondary rm-btn" disabled={current()} onClick={() => void useKey('ssh', value())}>Use</button>
         <button class="btn-secondary rm-btn" onClick={() => void copy(p.key.public_key, 'Public key')}>Copy public key</button>
       </div>
     );
@@ -127,25 +141,43 @@ export function SigningSettings(): JSX.Element {
     if (ok) await useKey(fmt, value);
   }
 
-  const [showGpgGen, setShowGpgGen] = createSignal(false);
-  const [showSshGen, setShowSshGen] = createSignal(false);
+  // A segment always has one value: GPG is preselected so the section never shows an empty control.
+  const [genKind, setGenKind] = createSignal<'gpg' | 'ssh'>('gpg');
+  // The OS error code is for a bug report, not for the sentence: it waits under Details.
+  const configError = () => errorMessage(values.error, 'Could not read the Git config');
+  const configErrorShort = () => stripOsErrorCode(configError());
+  const keysState = (): 'loading' | 'error' | 'ready' => (keys.error ? 'error' : settled(keys) ? 'ready' : 'loading');
 
   return (
-    <div class="settings-section modal-form" style="padding-top:8px">
+    <div class="settings-section modal-form">
+      <h3 class="settings-section-title">Signing in Gitsu</h3>
       <label class="form-checkbox">
         <input type="checkbox" checked={appSettings().gpg_sign_commits} onChange={e => updateAppSettings({ gpg_sign_commits: e.currentTarget.checked })} />
         Sign commits made in Gitsu
       </label>
-      <label class="form-checkbox" style="margin-top:6px">
+      <label class="form-checkbox">
         <input type="checkbox" checked={appSettings().gpg_sign_tags} onChange={e => updateAppSettings({ gpg_sign_tags: e.currentTarget.checked })} />
         Sign annotated tags made in Gitsu
       </label>
-      <p class="settings-hint">Gitsu also signs when the Git config below asks for it (commit.gpgsign, tag.gpgSign). Lightweight tags cannot be signed.</p>
+      <p class="settings-hint">Gitsu also signs when the Git config below sets <code>commit.gpgSign</code> or <code>tag.gpgSign</code>. Lightweight tags cannot be signed.</p>
 
       <div class="sg-section">
+        <h3>Git config</h3>
         <ConfigScopeSwitch scope={scope()} onChange={setScope} />
-        <Show when={!values.error} fallback={<LoadError error={values.error} fallback="Could not read the Git config" onRetry={() => void refetch()} />}>
-          <For each={SIGNING_FIELDS}>{(f) => <ConfigRow field={f} scope={scope()} values={settled(values)} onSaved={() => { void refetch(); void refetchRepoPrograms(); void clearSignatures(); }} />}</For>
+        <Show when={!settled(values) && !values.error}><p class="settings-hint">Reading Git config…</p></Show>
+        <Show when={!values.error} fallback={<>
+          <LoadError error={configErrorShort()} fallback="Could not read the Git config" onRetry={() => void refetch()} />
+          <Show when={configErrorShort() !== configError()}>
+            <details class="lc-details"><summary>Details</summary><pre class="raw-detail">{configError()}</pre></details>
+          </Show>
+        </>}>
+          <For each={SIGNING_FIELDS}>{(f) => <>
+            <ConfigRow field={f} scope={scope()} values={settled(values)} onSaved={() => { void refetch(); void refetchRepoPrograms(); void clearSignatures(); }} />
+            {/* Under the Signature format row it follows from: after the last row it read as a hint of tag.gpgSign. */}
+            <Show when={f.key === 'gpg.format' && format() === 'ssh' && sshSupport()}>
+              {(warning) => <p class="settings-hint warn" role="status">{Icon.warning(12)}<span>{warning()}</span></p>}
+            </Show>
+          </>}</For>
         </Show>
       </div>
 
@@ -166,24 +198,30 @@ export function SigningSettings(): JSX.Element {
         )}
       </Show>
 
-      <AllowedSignersHelper keys={settled(keys)} onChanged={() => { void refetch(); }} />
-      <Show when={format() === 'ssh' && sshSupport()}>
-        {(warning) => <p class="settings-hint error" role="alert">SSH signing may not work on this computer: {warning()}</p>}
-      </Show>
+      {/* Both depend on the config that failed to load: one line says so instead of two sections of dead controls. */}
+      <Show when={!values.error} fallback={<p class="settings-hint">Allowed signers and test signing appear once the Git config can be read.</p>}>
+      <AllowedSignersHelper keys={settled(keys)} keysState={keysState()} onChanged={() => { void refetch(); }} />
 
       <div class="sg-section">
         <h3>Test signing</h3>
         <div class="lc-row">
           <button class="btn-secondary" disabled={testing()} onClick={() => void runTest()}>{testing() ? 'Signing…' : 'Sign a test message'}</button>
-          <span class="lc-dim">{formatLabel(format())} · {effective('user.signingkey') ?? 'default key (your name and e-mail)'}</span>
+          {/* SSH has no default key: Git refuses to sign without user.signingkey. Format and key are only stated once
+              the config has been read: the openpgp fallback of format() is not a fact about this config. */}
+          <span class="lc-dim">{!settled(values) ? 'Reading Git config…'
+            : <>{formatLabel(format())} · {effective('user.signingkey') ?? (format() === 'ssh' ? 'no key set: choose one below' : 'default key (your name and email)')}</>}</span>
         </div>
-        <Show when={test()}>{(t) => <p class="sg-result" classList={{ ok: t().ok, fail: !t().ok }} role="status">{t().ok ? '✓ ' : '✕ '}{t().message}</p>}</Show>
+        <Show when={test()}>{(t) => <p class="sg-result" classList={{ ok: t().ok, fail: !t().ok }} role="status"><span class="sg-result-icon" aria-hidden="true">{t().ok ? Icon.check(12) : Icon.cross(12)}</span>{t().message}</p>}</Show>
       </div>
+      </Show>
 
       <div class="sg-section">
         <div class="lc-row">
-          <h3 class="lc-grow">Available keys</h3>
-          <button class="btn-secondary rm-btn" disabled={keys.loading} onClick={() => { void refetchKeys(); void clearSignatures(); }}>Refresh</button>
+          <h3 class="settings-section-title lc-grow">Available keys</h3>
+          {/* The load error row carries its own Retry: one recovery action, not two. */}
+          <Show when={!keys.error}>
+            <button class="btn-secondary" disabled={keys.loading} onClick={() => { void refetchKeys(); void clearSignatures(); }}>Refresh</button>
+          </Show>
         </div>
         <Show when={settled(keys)} fallback={keys.error ? <LoadError error={keys.error} fallback="Could not list the signing keys" onRetry={() => void refetchKeys()} /> : <p class="settings-hint">Looking for keys…</p>}>
           {(k) => (
@@ -204,7 +242,8 @@ export function SigningSettings(): JSX.Element {
             <Show when={k().gpg_error}>
               {(raw) => (
                 <details class="lc-details">
-                  <summary class="settings-hint error">GnuPG could not list the keys.</summary>
+                  {/* Usually GnuPG is just not installed: a notice in ink with the warning icon, not a red error sentence. */}
+                  <summary class="settings-hint sg-gpg-notice"><span class="sg-warn-icon" aria-hidden="true">{Icon.warning(12)}</span>GnuPG could not list the keys.</summary>
                   <pre class="raw-detail">{raw()}</pre>
                 </details>
               )}
@@ -222,18 +261,20 @@ export function SigningSettings(): JSX.Element {
       </div>
 
       <div class="sg-section">
-        <div class="lc-row">
-          <h3 class="lc-grow">Create a key</h3>
-          <div class="filter-scope" role="group" aria-label="Key type">
-            <button class="scope-btn" classList={{ active: showGpgGen() }} aria-pressed={showGpgGen()} onClick={() => { setShowGpgGen(v => !v); setShowSshGen(false); }}>GPG key</button>
-            <button class="scope-btn" classList={{ active: showSshGen() }} aria-pressed={showSshGen()} onClick={() => { setShowSshGen(v => !v); setShowGpgGen(false); }}>SSH key</button>
+        <h3 class="settings-section-title">Create a key</h3>
+        {/* The type is the form's first field, labelled like the others; in the heading row it read as a view switch. */}
+        <div class="gc-scope">
+          <span class="form-label" id="sg-key-type-label">Key type</span>
+          <div class="filter-scope" role="group" aria-labelledby="sg-key-type-label">
+            <button class="scope-btn" classList={{ active: genKind() === 'gpg' }} aria-pressed={genKind() === 'gpg'} onClick={() => setGenKind('gpg')}>GPG key</button>
+            <button class="scope-btn" classList={{ active: genKind() === 'ssh' }} aria-pressed={genKind() === 'ssh'} onClick={() => setGenKind('ssh')}>SSH key</button>
           </div>
         </div>
-        <Show when={showGpgGen()}>
-          <GpgKeyGenerator onCreated={(fpr) => { setShowGpgGen(false); void refetchKeys(); void useKeyPrompt('openpgp', fpr); }} />
+        <Show when={genKind() === 'gpg'}>
+          <GpgKeyGenerator onCreated={(fpr) => { void refetchKeys(); void useKeyPrompt('openpgp', fpr); }} />
         </Show>
-        <Show when={showSshGen()}>
-          <SshKeyGenerator onCreated={(key) => { setShowSshGen(false); void refetchKeys(); void useKeyPrompt('ssh', key.public_path); }} />
+        <Show when={genKind() === 'ssh'}>
+          <SshKeyGenerator onCreated={(key) => { void refetchKeys(); void useKeyPrompt('ssh', key.public_path); }} />
         </Show>
       </div>
 

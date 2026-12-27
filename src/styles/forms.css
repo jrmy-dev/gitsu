@@ -4,13 +4,13 @@
    ============================================================ */
 
 /* ── Tokens ────────────────────────────────────────────────────────────── */
-/* Same hue and lightness in both themes: the primary button no longer flips between coral and red. */
+/* Red is reserved for destructive actions and errors, so the primary is ink: the text colour as a fill. */
 :root,
 :root:not([data-theme="light"]),
 :root[data-theme="light"] {
-  --btn-primary-bg: oklch(0.57 0.18 30);
-  --btn-primary-bg-hover: oklch(0.51 0.18 30);
-  --btn-primary-fg: #ffffff;
+  --btn-primary-bg: var(--fg);
+  --btn-primary-bg-hover: color-mix(in oklch, var(--fg) 86%, var(--bg));
+  --btn-primary-fg: var(--bg);
   --btn-danger-bg: var(--danger-strong);
   --btn-danger-bg-hover: color-mix(in oklch, var(--danger-strong) 85%, black);
   --btn-h: 32px;
@@ -20,59 +20,137 @@
   --field-bg: var(--control-bg);
   --field-border: var(--control-border);
   --field-border-hover: var(--control-border-hover);
-  --placeholder: oklch(0.58 0.005 60);
+  /* 5.5:1 on --bg-2: a placeholder is the only hint some fields carry (WCAG 1.4.3). */
+  --placeholder: oklch(0.66 0.005 60);
 }
 :root[data-theme="light"] {
   --scrim: oklch(0.20 0.01 60 / 0.52);
   --field-bg: var(--control-bg);
   --field-border: var(--control-border);
   --field-border-hover: var(--control-border-hover);
-  --placeholder: oklch(0.60 0.005 60);
+  --placeholder: oklch(0.47 0.005 60);
 }
+/* Fields without their own placeholder rule fell back to the browser grey (about 3.2:1). */
+::placeholder { color: var(--placeholder); opacity: 1; }
 
 /* ── Modal frame ───────────────────────────────────────────────────────── */
 .modal-frame {
   border: 1px solid var(--border-strong);
-  max-height: min(82vh, calc(100vh - 32px));
+  /* 82vh left New repository 31px short at 1400x900; 48px of scrim each side is enough air. */
+  max-height: min(88vh, calc(100vh - 48px));
 }
-.modal-title { font-size: 14.5px; }
-.modal-close-btn { width: 30px; height: 30px; font-size: 20px; line-height: 1; color: var(--fg-2); }
+/* The Settings frame keeps 16px top and bottom so the grouped nav fits at 640px high. */
+.modal-frame:has(.settings-layout) { max-height: calc(100vh - 32px); }
+/* An <h2> for assistive technology, drawn like the former <div>. */
+/* Balanced lines: a long title wraps into two even lines instead of leaving one word alone. */
+.modal-title { margin: 0; font-size: var(--fs-lg); text-wrap: balance; }
+.modal-close-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; line-height: 1; color: var(--fg-2); }
 /* Fade at the fold: only the bottom padding is masked, so short bodies are untouched. */
 .modal-body {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 14px), transparent);
   padding-bottom: 20px;
 }
+/* An error scrolled into view clears the 14px fade and the 20px bottom padding. */
+.modal-body .form-error { scroll-margin-bottom: 24px; }
 
 /* A confirm / credential prompt or a second modal opened above a modal: the lower frame recedes instead of bleeding through. */
 .modal-backdrop:has(~ .modal-backdrop) > .modal-frame,
 body:has(.confirm-backdrop:not(.motion-ghost), .cred-backdrop:not(.motion-ghost)) .modal-backdrop > .modal-frame {
-  filter: brightness(0.6) blur(1px);
+  /* Dimmed but opaque: opacity let the app window show through the lower frame; a blur read as a rendering glitch. */
+  filter: brightness(0.6);
+  opacity: 1;
 }
+:root[data-theme="light"] .modal-backdrop:has(~ .modal-backdrop) > .modal-frame,
+:root[data-theme="light"] body:has(.confirm-backdrop:not(.motion-ghost), .cred-backdrop:not(.motion-ghost)) .modal-backdrop > .modal-frame {
+  filter: brightness(0.9);
+}
+/* The frame under a confirm is already dimmed (above): a second veil took the app to near-black. */
+body:has(.modal-backdrop) .confirm-backdrop { background: transparent; }
 
 .confirm-dialog {
   width: 440px;
   border-color: var(--border-strong);
 }
-.confirm-head { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+/* Three buttons need more room than two; the extra choice takes the left slot so Cancel stays next to the primary. */
+.confirm-dialog.has-extra { width: 480px; }
+/* Outranks the 440px card: a 50-character SSH fingerprint and its copy button fit on one line. */
+.confirm-dialog.cred-dialog { width: 480px; }
+.confirm-actions > .confirm-extra { order: -1; margin-right: auto; }
+/* The icon sits on the first title line, so a title that wraps keeps it at the top (20px line, 18px icon). */
+.confirm-head { display: flex; align-items: flex-start; gap: 10px; margin: 0 0 8px; }
 .confirm-head .confirm-title { margin: 0; }
-.confirm-icon { display: inline-flex; flex-shrink: 0; color: var(--removed); }
-.confirm-dialog.is-danger { border-top: 3px solid var(--removed); }
-.confirm-dialog.is-danger .confirm-title { color: var(--removed); }
-.confirm-actions { margin-top: 16px; }
-.confirm-message + .confirm-actions { margin-top: 4px; }
+/* Danger is said twice, no more: this icon and the danger button. The title stays --fg. */
+.confirm-icon { display: inline-flex; flex-shrink: 0; margin-top: 1px; color: var(--danger); }
+.confirm-actions { margin-top: 16px; flex-wrap: wrap; row-gap: 8px; }
+/* Same shell as ModalFrame: --bg card, 18px inset, 15px title and a --bg-2 footer band. The band bleeds
+   to the card edges through negative margins, so no overflow clipping cuts full-width fields or long bodies.
+   Which one to use: a confirm card asks one question (no ×, Escape cancels); a ModalFrame holds a form (header, ×). */
+.confirm-dialog { background: var(--bg); padding: 18px 18px 0; }
+.confirm-title { font-size: var(--fs-lg); font-weight: 600; line-height: 20px; text-wrap: balance; }
+.confirm-message { font-size: var(--fs-md); }
+.confirm-actions {
+  margin: 16px -18px 0; padding: 12px 18px; gap: 10px;
+  background: var(--bg-2); border-top: 1px solid var(--border);
+  /* polish.css rounds the card at --radius-xl; the band sits inside its 1px border. */
+  border-radius: 0 0 calc(var(--radius-xl) - 1px) calc(var(--radius-xl) - 1px);
+}
+.confirm-message, .confirm-message-more { text-wrap: pretty; }
+/* What happens leads; what is lost and whether Undo helps follow, quieter. */
+.confirm-message:has(+ .confirm-message-more) { margin-bottom: 0; }
+.confirm-message-more { margin: var(--space-md) 0 14px; font-size: var(--fs-sm); line-height: 1.5; color: var(--fg-3); white-space: pre-wrap; }
+.confirm-message-more:has(+ .confirm-message-more) { margin-bottom: 0; }
+:is(.confirm-message, .confirm-message-more) + .confirm-actions { margin-top: 4px; }
+
+/* Prompt shell. The field is a block: inline, its 10px bottom margin added to the footer's 16px and its line box
+   left an empty band above the footer. The first field sits 12px under the title, as in a ModalFrame body. */
+.confirm-dialog .prompt-input { display: block; margin: 0; }
+.confirm-dialog > .confirm-title + :is(.form-label, .prompt-input),
+.confirm-dialog > .confirm-head + :is(.form-label, .modal-form) { margin-top: 12px; }
+/* Prose values (stash message, lock reason, tab name) in the UI font; refs, paths and patterns stay mono.
+   Outranks tokens.css `.form-input.mono` and App.css `.prompt-textarea` sizes. */
+.prompt-input.prompt-input-prose { font-family: var(--font-ui); font-size: var(--fs-md); }
+/* "Ctrl+Enter to apply": keys drawn like the palette's, on the card colour so they stand out of the footer band. */
+.confirm-actions .prompt-footer-hint .palette-kbd { background: var(--bg); }
+
+/* One caption style for the values a confirm or credential prompt shows (dialogContent.css loads later: (0,2,0)). */
+.confirm-dialog .confirm-detail-label, .cred-dialog .cred-field-label {
+  margin: 0 0 4px; font-size: var(--fs-xs); font-weight: 500; color: var(--fg-3);
+}
+/* Rejected credentials: one load-error line in the sentence's place; the icon sits on the first text line. */
+.cred-dialog .cred-rejected { margin: 0; padding: 0; align-items: flex-start; }
+.cred-dialog .cred-rejected > .load-error-icon { margin-top: calc((1lh - 14px) / 2); }
+/* Password reveal: a square icon button at the field's height instead of a 56px "Show" text button. */
+.cred-dialog .cred-secret > .cred-toggle { min-width: 0; width: var(--btn-h); padding: 0; color: var(--fg-2); }
+/* Key types such as ssh-rsa stay whole instead of breaking at the hyphen. */
+.cred-dialog .cred-keytype { font-family: var(--font-mono); font-size: 0.95em; white-space: nowrap; }
+/* Commit ids inside prose (confirm messages, prompt messages, modal subtitles) read as code, like everywhere else. */
+:is(.confirm-dialog, .modal-subtitle) .prose-sha { font-family: var(--font-mono); font-size: 0.95em; }
+/* An id is one token: it never wraps inside itself, and the prose around it is not auto-hyphenated. */
+.prose-sha { white-space: nowrap; }
+.confirm-dialog :is(.confirm-message, .confirm-message-more, .confirm-warning, .confirm-note) { hyphens: manual; }
+/* In a 15/600 title the id keeps the title's weight; mono runs wide, so it steps down a little more. */
+.confirm-title .prose-sha { font-weight: inherit; font-size: 0.94em; }
+/* A detail that lists sentences (what a removal loses) reads as prose; the ids inside it stay mono. */
+.confirm-dialog .confirm-detail.confirm-detail-prose { font-family: var(--font-ui); }
 
 /* ── Buttons ───────────────────────────────────────────────────────────── */
 .btn-primary {
   background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
 }
-.btn-primary:hover:not(:disabled) { background: var(--btn-primary-bg-hover); }
-.btn-primary:disabled {
+.btn-primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--btn-primary-bg-hover); }
+/* The only owner of the disabled primary: a readable label in a visible frame, so it never reads as an empty box.
+   aria-disabled too: a button kept focusable so its reason stays reachable looks the same. */
+.btn-primary:is(:disabled, [aria-disabled="true"]) {
   background: var(--bg-3);
-  color: var(--fg-disabled);
-  box-shadow: inset 0 0 0 1px var(--border);
+  color: var(--fg-3);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
   cursor: not-allowed;
+}
+/* A running primary keeps its fill: grey would read as refused, not as working. */
+.btn-primary[aria-busy="true"]:disabled {
+  background: var(--btn-primary-bg); color: var(--btn-primary-fg); box-shadow: none; opacity: .8; cursor: progress;
 }
 /* Destructive confirm: a real danger variant, never the accent. */
 .btn-primary.confirm-danger,
@@ -80,11 +158,22 @@ body:has(.confirm-backdrop:not(.motion-ghost), .cred-backdrop:not(.motion-ghost)
   background: var(--btn-danger-bg);
   color: #ffffff;
 }
-.btn-primary.confirm-danger:hover:not(:disabled),
-.btn-primary.is-danger:hover:not(:disabled) { background: var(--btn-danger-bg-hover); }
+.btn-primary.confirm-danger:hover:not(:disabled):not([aria-disabled="true"]),
+.btn-primary.is-danger:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--btn-danger-bg-hover); }
+/* A running destructive primary keeps the danger fill: the accent fill of the running rule above said "safe" mid-reset. */
+.btn-primary.confirm-danger[aria-busy="true"]:disabled,
+.btn-primary.is-danger[aria-busy="true"]:disabled { background: var(--btn-danger-bg); color: #ffffff; }
 .btn-secondary { color: var(--fg); border-color: var(--field-border); background: var(--bg-2); }
-.btn-secondary:hover:not(:disabled) { background: var(--bg-3); border-color: var(--field-border-hover); }
-.btn-secondary.danger { color: var(--removed); border-color: color-mix(in oklch, var(--removed) 45%, var(--field-border)); }
+.btn-secondary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--bg-3); border-color: var(--field-border-hover); }
+.btn-secondary.danger { color: var(--danger); border-color: color-mix(in oklch, var(--danger) 45%, var(--field-border)); }
+/* A disabled secondary is a quieter outline, never a fill: a filled grey box read as a pressed or selected button.
+   Full opacity keeps its label legible (disabled labels are exempt from 1.4.3, but still read). */
+.btn-secondary:is(:disabled, [aria-disabled="true"]) { opacity: 1; background: transparent; color: var(--fg-3); border-color: var(--border); cursor: not-allowed; }
+
+/* Radio rows share the checkbox row height; the group sits 4px under its caption. Scoped to this list of radio rows:
+   other radiogroups (swatches, icons, segmented tabs) lay out in rows. */
+.modal-frame .modal-form .nb-base-radios { display: flex; flex-direction: column; margin-top: 4px; }
+.modal-frame .modal-form .nb-base-radios > .form-checkbox { min-height: 28px; }
 
 /* Same height as the neighbouring 32px inputs (Show, Browse, Copy...). */
 :is(.modal-footer, .confirm-actions, .cred-secret, .cred-mono-row, .modal-form-row, .form-row) > :is(.btn-primary, .btn-secondary, .btn-danger),
@@ -97,15 +186,17 @@ body:has(.confirm-backdrop:not(.motion-ghost), .cred-backdrop:not(.motion-ghost)
   white-space: nowrap;
 }
 
-/* Why a primary is disabled. */
+/* At 150% zoom and more the buttons wrap instead of leaving a frame that hides overflow. */
+.modal-footer { flex-wrap: wrap; row-gap: 8px; }
+
+/* Why a primary is disabled: it wraps rather than being cut, since it is the only place the reason is written. */
 .modal-why {
+  flex: 1 1 160px;
   margin-right: auto;
-  font-size: 11.5px;
+  font-size: var(--fs-sm);
   color: var(--fg-3);
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  text-wrap: pretty;
 }
 
 /* ── Focus: keyboard only, one ring ────────────────────────────────────── */
@@ -134,46 +225,53 @@ body:has(.confirm-backdrop:not(.motion-ghost), .cred-backdrop:not(.motion-ghost)
   color: var(--placeholder);
   opacity: 1;
 }
+/* A placeholder is a prose hint even in a mono field: only the typed value is code. */
+.form-input.mono::placeholder { font-family: var(--font-ui); }
 .form-input:focus, .input:focus, .select:focus,
 .form-input.invalid:focus, .input.invalid:focus { box-shadow: none; }
 .form-input:focus-visible, .input:focus-visible, .select:focus-visible {
   border-color: var(--focus-ring);
-  box-shadow: 0 0 0 2px var(--focus-halo);
+  /* 40%, not the 25% halo: a 1px border change alone is a weak focus cue. */
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus-ring) 40%, transparent);
 }
 .form-input:focus:not(:focus-visible), .input:focus:not(:focus-visible), .select:focus:not(:focus-visible) {
   border-color: var(--field-border-hover);
 }
+/* Disabled is a finished state: solid and filled, never the dashed look of a drop target. */
 .form-input:disabled, .input:disabled, .select:disabled {
-  background: transparent;
-  border-style: dashed;
+  /* background-color, not the shorthand: a disabled select keeps its chevron. */
+  background-color: var(--bg-2);
+  border-color: var(--border-strong);
   color: var(--fg-disabled);
-  opacity: 0.6;
   cursor: not-allowed;
 }
 /* Read-only values are real values: solid, quiet, selectable. */
 .form-input[readonly], .input[readonly] {
   background: var(--bg-2);
-  border-color: var(--border);
+  /* The control frame keeps the field boundary at 3:1; fill and text carry the read-only look. */
+  border-color: var(--control-border);
   color: var(--fg-2);
   cursor: default;
 }
-.form-input[readonly]:focus-visible, .input[readonly]:focus-visible { box-shadow: none; border-color: var(--field-border); }
 
+/* At rest an invalid field has only its danger border: a halo on every invalid field read as several focused fields. */
 .form-input.invalid, .form-input[aria-invalid="true"],
 .input.invalid, .input[aria-invalid="true"] {
-  border-color: var(--removed);
-  background: var(--field-bg);
+  border-color: var(--danger);
+  /* background-color, not the shorthand: an invalid select keeps its chevron. */
+  background-color: var(--field-bg);
+  box-shadow: none;
 }
 .form-input.invalid:focus-visible, .form-input[aria-invalid="true"]:focus-visible,
 .input.invalid:focus-visible, .input[aria-invalid="true"]:focus-visible {
-  border-color: var(--removed);
-  box-shadow: 0 0 0 2px color-mix(in oklch, var(--removed) 28%, transparent);
+  border-color: var(--danger);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--danger) 18%, transparent);
 }
 .form-error {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.4;
-  color: var(--removed);
+  color: var(--danger);
   font-weight: 500;
 }
 /* A state, not a field: "already merged", "nothing to do"... */
@@ -181,15 +279,15 @@ body:has(.confirm-backdrop:not(.motion-ghost), .cred-backdrop:not(.motion-ghost)
   margin: 0;
   padding: 8px 10px;
   border-radius: var(--radius-md);
-  border-left: 3px solid var(--fg-4);
+  /* No coloured side stripe: the tone is the text colour (or a leading 14px icon), never a decorative bar. */
+  border: 1px solid var(--border);
   background: var(--bg-2);
   color: var(--fg-2);
-  font-size: 12px;
+  font-size: var(--fs-sm);
   line-height: 1.45;
 }
-.form-note.info { border-left-color: var(--chore); }
-.form-note.warn { border-left-color: var(--fix); }
-.form-note.danger { border-left-color: var(--removed); }
+.form-note.warn { color: var(--fg); }
+.form-note.danger { color: var(--danger); }
 
 textarea.form-input, textarea.input {
   height: auto;
@@ -202,22 +300,37 @@ textarea.form-input.resizable { resize: vertical; }
 .modal-frame textarea:not(.resizable), .confirm-dialog textarea:not(.resizable) { resize: none; }
 
 input[type="number"].form-input { font-variant-numeric: tabular-nums; }
-input[type="number"].form-input::-webkit-inner-spin-button { opacity: 0.5; }
+/* Native spinners were a second control style inside the kit; arrow keys still step the value. */
+input[type="number"].form-input::-webkit-inner-spin-button,
+input[type="number"].form-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 
 /* Native selects look like the custom inputs: same height, border and a chevron. */
 select.form-input, select.input, select.select {
-  -webkit-appearance: none;
-  appearance: none;
   height: var(--btn-h);
   padding: 0 28px 0 10px;
   cursor: pointer;
+}
+/* One stroked chevron, drawn like the app's 1.5px icons: two thin gradient bands that stay theme- and
+   palette-aware. Datalist fields get the same chevron instead of the native black triangle. */
+select.form-input, select.input, select.select, .form-input[list]:not([readonly]) {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 28px;
   background-image:
-    linear-gradient(45deg, transparent 50%, var(--fg-3) 50%),
-    linear-gradient(135deg, var(--fg-3) 50%, transparent 50%);
+    linear-gradient(45deg, transparent calc(50% - .75px), var(--fg-3) calc(50% - .75px), var(--fg-3) calc(50% + .75px), transparent calc(50% + .75px)),
+    linear-gradient(135deg, transparent calc(50% - .75px), var(--fg-3) calc(50% - .75px), var(--fg-3) calc(50% + .75px), transparent calc(50% + .75px));
   background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
   background-size: 5px 5px, 5px 5px;
   background-repeat: no-repeat;
 }
+/* A disabled select's chevron recedes with its value, in the disabled text ink. The longhand keeps the disabled
+   background-color above. */
+select.form-input:disabled, select.input:disabled, select.select:disabled {
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - .75px), var(--fg-disabled) calc(50% - .75px), var(--fg-disabled) calc(50% + .75px), transparent calc(50% + .75px)),
+    linear-gradient(135deg, transparent calc(50% - .75px), var(--fg-disabled) calc(50% - .75px), var(--fg-disabled) calc(50% + .75px), transparent calc(50% + .75px));
+}
+.form-input[list]::-webkit-calendar-picker-indicator { display: none !important; }
 select.form-input option, select.input option { background: var(--bg-2); color: var(--fg); }
 
 /* Launchpad checkboxes and Issues filters sat inside `.hx-filters input { flex: 1 1 180px }`,
@@ -228,10 +341,29 @@ select.form-input option, select.input option { background: var(--bg-2); color: 
 .hx-check { cursor: pointer; }
 
 .modal-form > .form-note { margin-top: 10px; }
-.conflict-chip { min-height: 26px; }
-.conflict-chip.active { border-color: var(--accent); color: var(--fg); font-weight: 600; }
+/* Conflict and mode chips are the app's one segmented control: no accent fill, no outline, no weight change. */
+.conflict-chips, .wt-mode {
+  display: inline-flex; gap: 2px; padding: 2px; border: 0; border-radius: var(--radius-md);
+  background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border);
+}
+.wt-mode { align-self: flex-start; }
+.conflict-chip {
+  height: 24px; padding: 0 10px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--fg-3); font-size: var(--fs-sm); font-weight: 500;
+}
+.conflict-chip:hover:not(:disabled) { background: transparent; color: var(--fg-2); }
+.conflict-chip.active, .conflict-chip.active:hover:not(:disabled) {
+  background: var(--seg-active-bg, var(--bg-3)); color: var(--fg); box-shadow: var(--elev-1);
+}
 .conflict-chip:disabled { opacity: 0.5; cursor: not-allowed; }
-.newtag-annotated-row .newtag-notes-btn { margin-top: 12px; }
+/* Option rows own their spacing (no inline margins); the New tag AI button matches the 32px fields. */
+.modal-form > .newtag-annotated-row { margin-top: 12px; }
+.modal-form > .form-option { margin-top: 12px; }
+/* Checkbox rows in a dialog share one pitch: 28px rows on the form's 4px gap. `.form-option` opens a group after a
+   field; the checkboxes that follow it in the same group take no extra margin. */
+.modal-frame :is(.modal-form:not(.settings-section):not(.repo-settings), .lc-details) > .form-checkbox { min-height: 28px; display: flex; align-items: center; }
+.modal-form > .form-checkbox.form-option + .form-checkbox.form-option { margin-top: 0; }
+.newtag-annotated-row .newtag-notes-btn { min-height: var(--btn-h); padding: 0 10px; font-size: var(--fs-md); }
 .lc-row > :is(.btn-primary, .btn-secondary) {
   min-height: var(--btn-h);
   display: inline-flex;
@@ -245,20 +377,44 @@ label.form-label { display: block; margin-bottom: 4px; }
 label.form-label.merge-into-label { margin: 0; }
 .modal-form > .form-label { margin-bottom: 0; }
 .lc-row > .form-label, .model-label-row .form-label { margin-bottom: 0; }
+/* Dialog labels and hints read like the Settings ones; one gap opens each field group, so a label sits
+   closer to its own field than to the one above. */
+.modal-frame .form-label, .confirm-dialog .form-label { font-size: var(--fs-sm); font-weight: 500; color: var(--fg-2); }
+.modal-frame .settings-hint { color: var(--fg-3); }
+.modal-form > .form-label:not(:first-child),
+.modal-form > :is(.lc-grid2, .lc-license-row):not(:first-child) { margin-top: 12px; }
+/* Group headings in a dialog form (submodule settings): one step above the field labels, a gap before each new group. */
+/* Settings sections (also .modal-form) keep their own heading rhythm from App.css. */
+.modal-form:not(.settings-section) > .settings-section-title:not(:first-child) { margin-top: 16px; }
+/* In the credential forms the rhythm rule already opens the first field: the sentence keeps no extra bottom margin. */
+.cred-dialog .modal-form > .confirm-message { margin-bottom: 0; }
+/* A disabled option is dimmed as a whole, not only its box. */
+.form-checkbox:has(input:disabled) { color: var(--fg-disabled); cursor: default; }
 
-/* ── Settings navigation: all 15 tabs stay reachable at the minimum window height ── */
+/* ── Settings navigation: neutral selection, so a real error is the only red on the page ── */
+.settings-nav-item:hover:not(.active) { background: color-mix(in oklch, var(--fg) 4%, transparent); color: var(--fg); }
+.settings-nav-item.active { background: color-mix(in oklch, var(--fg) 10%, transparent); color: var(--fg); font-weight: 500; }
+/* 15 tabs under 3 group headings fit the 484px nav at 640px high: 15 × 26 + 64 of headings + 8 of padding = 462. */
 @media (max-height: 900px) {
-  .settings-nav { padding: 6px 8px; gap: 0; }
-  .settings-nav-item { padding: 4px 10px; font-size: 12.5px; }
-}
-@media (max-height: 720px) {
-  .settings-nav { padding: 4px 8px; }
-  .settings-nav-item { padding: 3px 10px; font-size: 12px; line-height: 1.3; }
+  .settings-nav { padding: 4px 8px; gap: 0; }
+  .settings-nav-item { min-height: 26px; padding: 3px 10px; font-size: var(--fs-md); line-height: 20px; }
 }
 
-/* Section titles inside the Accounts tab share one style and rhythm. */
-.settings-accounts .settings-section-title { margin: 0; }
-.settings-accounts .settings-divider { margin: 6px 0; }
+/* Settings segments: the app's segmented control, at the 28px height of the neighbouring fields. */
+.settings-content :is(.filter-scope, .repo-picker-tabs),
+/* Dialogs too: a lone idle account chip on a grey fill without a frame read as disabled. */
+.modal-frame .repo-picker-tabs {
+  display: inline-flex; gap: 2px; padding: 2px; border: 0; border-radius: var(--radius-md);
+  background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border);
+}
+.settings-content .scope-btn {
+  height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--fg-3); font-size: var(--fs-sm); font-weight: 500;
+}
+.settings-content .scope-btn:hover:not(:disabled) { background: transparent; color: var(--fg-2); }
+.settings-content .scope-btn.active, .settings-content .scope-btn[aria-pressed="true"], .settings-content .scope-btn[aria-selected="true"] {
+  background: var(--seg-active-bg, var(--bg-3)); color: var(--fg); box-shadow: var(--elev-1);
+}
 
 /* The reason a primary is disabled sits at the far left of the footer; Cancel and the primary never move. */
 .modal-footer > .modal-why, .confirm-actions > .modal-why { order: -1; margin-right: auto; }
@@ -269,20 +425,35 @@ label.form-label.merge-into-label { margin: 0; }
 .lc-details > .lc-grid2 { margin-top: 4px; align-items: start; }
 .lc-details > .lc-grid2 > div > .form-label { min-height: 16px; }
 
+/* The picker's error rows: the icon sits on the message's first line, not centred on the message and its Details. */
+.repo-picker-panel > .repo-picker-error { align-items: flex-start; }
+.repo-picker-panel > .repo-picker-error > .load-error-icon { flex: none; margin-top: calc((1lh - 14px) / 2); }
+/* A non-blocking warning under the clone URL: the confirm's warning line, at field-hint size. */
+.repo-picker-panel .confirm-warning { margin: 4px 0 0; font-size: var(--fs-sm); font-weight: 400; }
+.repo-picker-panel .confirm-warning-icon { margin-top: calc((1lh - 12px) / 2); }
+
 /* Raw backend or git output kept behind a "Details" disclosure. */
 .raw-detail {
-  margin: 4px 0 0; padding: 6px 8px; background: var(--bg-2); color: var(--fg-2); border-radius: 6px;
-  font-family: var(--font-mono); font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto;
+  margin: 4px 0 0; padding: 6px 8px; background: var(--bg-2); color: var(--fg-2); border-radius: var(--radius-md);
+  font-family: var(--font-mono); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 120px; overflow: auto;
 }
 .modal-form > .lc-details + .form-label { margin-top: 12px; }
+/* A hint or error as the first line starts where a first field label does, right under the body padding. */
+.modal-form > :is(.modal-hint, .load-error):first-child { margin-top: 0; padding-top: 0; }
+/* A field hint in a text prompt sits as close to its field as an error does. */
+.confirm-dialog .modal-hint.prompt-hint { margin-top: 4px; }
+/* An empty picker list reads from the field edge, like every other dialog line (outranks App.css and shell.css). */
+.repo-picker .repo-picker-empty { text-align: left; padding: 12px 0; }
+.repo-picker .lc-account-list > .repo-picker-empty { padding: 12px 10px; }
+/* The log plate keeps a keyboard ring, at the field rings' weight and inside its own edge. */
+.logs-view:focus-visible { outline: 1px solid var(--focus-ring); outline-offset: -1px; }
 
-/* Trust decisions: warning colour, and the risky button is quiet while Cancel keeps the focus. */
-.confirm-dialog.is-warn, .cred-dialog.cred-warn { border-top: 3px solid var(--fix); }
-.confirm-dialog.is-warn .confirm-title, .cred-dialog.cred-warn .confirm-title { color: var(--fix); }
-.confirm-dialog.is-warn .confirm-icon, .cred-dialog.cred-warn .confirm-icon { color: var(--fix); }
-.cred-dialog.cred-danger .confirm-icon { color: var(--removed); }
-.btn-primary.confirm-warn { background: transparent; color: var(--fg); box-shadow: inset 0 0 0 1px var(--border-strong); }
-.btn-primary.confirm-warn:hover:not(:disabled) { background: var(--bg-3); }
+/* Trust decisions (unknown host, certificate, untrusted repository): one grammar with the confirm. The icon
+   carries the warning colour, the title stays --fg, and the trust button is the default ink primary, while
+   Cancel keeps the focus. The cred selectors outrank the older dialogContent.css rules. */
+.confirm-dialog.is-warn .confirm-icon, .cred-dialog.cred-warn .confirm-icon { color: var(--warn, var(--fix)); }
+.cred-dialog.cred-danger .confirm-icon { color: var(--danger); }
+.cred-dialog.cred-danger { border-color: var(--border-strong); }
 
 .modal-backdrop.modal-backdrop-top { align-items: flex-start; padding-top: 12vh; }
 
@@ -290,7 +461,36 @@ label.form-label.merge-into-label { margin: 0; }
 .lc-license-row { display: grid; grid-template-columns: 1fr; gap: 10px; }
 .lc-license-row.with-holder { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 84px; }
 .lc-license-row > div { display: flex; flex-direction: column; min-width: 0; }
-/* A choice that discards work (checkout dialog: reset over local commits). */
-.form-checkbox.diverged-danger { color: var(--removed); }
+/* Settings, sidebar sections and repository settings: rows at the Settings pitch, and an "on" switch in ink like
+   every other checked state (D6), so the accent does not fill a whole column of rows. Same selectors as polish.css, later. */
+.sidebar-sections .form-checkbox { min-height: 28px; }
+.settings-content .form-checkbox > input[type="checkbox"]:checked,
+.repo-settings .form-checkbox > input[type="checkbox"]:checked,
+.sidebar-sections .form-checkbox > input[type="checkbox"]:checked { border-color: var(--fg); background: var(--fg); }
+.settings-content .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
+.repo-settings .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
+.sidebar-sections .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) {
+  border-color: color-mix(in oklch, var(--fg) 82%, var(--bg)); background: color-mix(in oklch, var(--fg) 82%, var(--bg));
+}
+.settings-content .form-checkbox > input[type="checkbox"]:checked::before,
+.repo-settings .form-checkbox > input[type="checkbox"]:checked::before,
+.sidebar-sections .form-checkbox > input[type="checkbox"]:checked::before { background: var(--bg); }
+/* A hint under a switch row starts under the label text it explains, past the 28px track and the 10px gap. */
+:is(.settings-content, .repo-settings) .form-checkbox:has(> input[type="checkbox"]) + .settings-hint { padding-left: calc(28px + 10px); }
+
+/* Diverged checkout: options on one rhythm, their follow-up fields and hints under the option text. */
+.modal-form .diverged-option { margin-top: 8px; }
+.modal-form .diverged-indent { margin-left: 22px; }
+.modal-form input.diverged-indent { width: calc(100% - 22px); }
+/* A choice that discards work (reset over local commits): ink at rest like its siblings, danger once aimed at or chosen. */
+.form-checkbox.diverged-danger:is(:hover, :has(input:checked)) { color: var(--danger); }
 /* Prefilled prompt values are selected on open: use the app's tint, not the native blue. */
 .prompt-input::selection { background: color-mix(in oklch, var(--focus-ring) 35%, transparent); color: inherit; }
+
+/* A tag message being read: text on the page, not a disabled-looking field. A message is prose, in the face of
+   its editor and of every commit message. */
+.tag-message-body {
+  margin: 0; max-height: 40vh; overflow: auto;
+  font-family: var(--font-ui); font-size: var(--fs-md); line-height: var(--lh-normal, 1.5);
+  color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere;
+}

@@ -186,7 +186,7 @@ try {
     cmd_ai_compose_prepare: composeDraft(),
   });
   // The label shortens to "Compose" when the panel is narrow: match the button by its tooltip.
-  await page.locator('.ai-working-bar button[title^="Split the working changes"]').click();
+  await page.locator('.ai-working-bar button:is([title^="Split the working changes"], [data-tip^="Split the working changes"])').click();
   await page.locator('.ai-file-path').first().waitFor({ timeout: 10_000 });
   await settle(900);
   await capture('ai-compose');
@@ -232,8 +232,10 @@ try {
   await toolbar('Merge').click();
   await dialog().locator('select').selectOption('feature/pricing');
   await dialog().getByRole('button', { name: 'Merge', exact: true }).click();
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().waitFor({ timeout: 15_000 });
-  await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
+  // One conflicted file shows no file rail: its hunk header names it.
+  const conflictFile = page.locator('.conflict-file-row, .conflict-hunk-label', { hasText: 'pricing.ts' }).first();
+  await conflictFile.waitFor({ timeout: 15_000 });
+  if (await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).count()) await page.locator('.conflict-file-row', { hasText: 'pricing.ts' }).first().click();
   await page.locator('.conflict-chip', { hasText: /^Current$/ }).click();
   await settle(900);
   await capture('conflicts');

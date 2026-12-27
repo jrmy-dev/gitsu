@@ -8,6 +8,7 @@ import type { Seg } from '../../utils/highlight';
 import { applyWordRanges, wordDiffPair } from '../../utils/wordDiff';
 import type { MergeRegion } from '../../utils/diff3';
 import type { Resolution } from '../../utils/mergeTool';
+import { Icon } from '../../icons';
 
 export type PaneSide = 'a' | 'b' | 'base';
 
@@ -86,7 +87,7 @@ export function MergePane(props: {
                     const content = (
                       <>
                         <span class="mt-ln">{n + 1}</span>
-                        <span class="mt-check" aria-hidden="true">{isPicked() ? '✓' : ''}</span>
+                        <span class="mt-check" aria-hidden="true">{isPicked() ? Icon.check(10) : ''}</span>
                         <span class="mt-code"><CodeText text={display(line())} segs={segs()} /></span>
                       </>
                     );

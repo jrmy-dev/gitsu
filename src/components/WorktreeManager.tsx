@@ -1,4 +1,4 @@
-import { createEffect, createSignal, createResource, For, Show } from 'solid-js';
+import { createEffect, createSignal, createResource, createUniqueId, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { exclusive } from '../gitActions';
 import { open as dialogOpen } from '@tauri-apps/plugin-dialog';
@@ -8,6 +8,7 @@ import { toastError } from '../utils/errorHandler';
 import { activeModal } from '../stores/appStore';
 import { getActiveRepo, openRepos, repoVersion } from '../stores/repoStore';
 import { inheritWorktreeView } from '../utils/worktreeView';
+import { displayPath } from '../actions/pickers';
 import { validateRefName } from '../utils/refNames';
 import { looksLikeSha, suggestWorktreePath, worktreeLeaf } from '../utils/repoTools';
 import {
@@ -30,7 +31,10 @@ export function WorktreeManager(props: WorktreeManagerProps) {
   const [newPath, setNewPath] = createSignal('');
   const [pathEdited, setPathEdited] = createSignal(false);
   const [newBranch, setNewBranch] = createSignal('');
-  const [startPoint, setStartPoint] = createSignal(preset ?? 'HEAD');
+  // A commit picked in the graph shows short, as everywhere else; git still receives the full id.
+  const presetShort = preset && looksLikeSha(preset) ? preset.slice(0, 7) : null;
+  const [startPoint, setStartPoint] = createSignal(presetShort ?? preset ?? 'HEAD');
+  const startRef = () => (presetShort && startPoint().trim() === presetShort ? preset! : startPoint().trim());
   const [mode, setMode] = createSignal<Mode>('new');
   const [openAfter, setOpenAfter] = createSignal(true);
   const [busy, setBusy] = createSignal(false);
@@ -65,7 +69,7 @@ export function WorktreeManager(props: WorktreeManagerProps) {
   const refForPath = () => (mode() === 'detached' ? startPoint() : newBranch()) || 'worktree';
   const suggestedPath = () => {
     const repo = getActiveRepo();
-    return repo ? suggestWorktreePath(repo.path, refForPath()) : '';
+    return repo ? displayPath(suggestWorktreePath(repo.path, refForPath())) : '';
   };
   const path = () => (pathEdited() ? newPath() : suggestedPath());
 
@@ -87,7 +91,7 @@ export function WorktreeManager(props: WorktreeManagerProps) {
       const dir = await dialogOpen({ directory: true, multiple: false, title: 'Choose a folder for the new worktree' });
       if (typeof dir === 'string') {
         // git creates the final directory itself; suggest a sibling named after the branch.
-        setNewPath(`${dir.replace(/[\\/]+$/, '')}/${worktreeLeaf(refForPath())}`);
+        setNewPath(displayPath(`${dir.replace(/[\\/]+$/, '')}/${worktreeLeaf(refForPath())}`));
         setPathEdited(true);
       }
     } catch (e) {
@@ -110,7 +114,7 @@ export function WorktreeManager(props: WorktreeManagerProps) {
               repoId: props.repoId,
               path: target,
               newBranch: mode() === 'new' ? newBranch().trim() : null,
-              startPoint: startPoint().trim() || 'HEAD',
+              startPoint: startRef() || 'HEAD',
             });
           }
           created = true;
@@ -151,6 +155,7 @@ export function WorktreeManager(props: WorktreeManagerProps) {
     }
   }
 
+  const id = createUniqueId();
   const withBusy = async (fn: () => Promise<void>) => {
     setBusy(true);
     try { await fn(); } finally { setBusy(false); refetch(); }
@@ -171,7 +176,8 @@ export function WorktreeManager(props: WorktreeManagerProps) {
           <div style="flex:1" />
           <button class="btn-secondary" disabled={busy()} onClick={props.onClose}>Close</button>
           <Show when={!showCreate()}>
-            <button class="btn-secondary" disabled={busy()} onClick={() => setShowCreate(true)}>New worktree…</button>
+            {/* First focus on the dialog's purpose, never on a maintenance action such as Prune. */}
+            <button class="btn-secondary" autofocus disabled={busy()} onClick={() => setShowCreate(true)}>New worktree…</button>
           </Show>
         </>
       }
@@ -179,34 +185,34 @@ export function WorktreeManager(props: WorktreeManagerProps) {
       <div class="wt-manager">
         <Show when={showCreate()}>
           <div class="wt-create modal-form">
-            <div class="wt-mode">
-              <button class="conflict-chip" classList={{ active: mode() === 'new' }} onClick={() => { setMode('new'); setNewBranch(''); }}>New branch</button>
-              <button class="conflict-chip" classList={{ active: mode() === 'existing' }} onClick={() => { setMode('existing'); setNewBranch(freeBranches()[0] ?? ''); }}>Existing branch</button>
-              <button class="conflict-chip" classList={{ active: mode() === 'detached' }} onClick={() => setMode('detached')}>Detached commit</button>
+            <div class="wt-mode" role="group" aria-label="Worktree source">
+              <button class="conflict-chip" classList={{ active: mode() === 'new' }} aria-pressed={mode() === 'new'} onClick={() => { setMode('new'); setNewBranch(''); }}>New branch</button>
+              <button class="conflict-chip" classList={{ active: mode() === 'existing' }} aria-pressed={mode() === 'existing'} onClick={() => { setMode('existing'); setNewBranch(freeBranches()[0] ?? ''); }}>Existing branch</button>
+              <button class="conflict-chip" classList={{ active: mode() === 'detached' }} aria-pressed={mode() === 'detached'} onClick={() => setMode('detached')}>Detached commit</button>
             </div>
             <Show when={mode() !== 'detached'}>
-              <label class="form-label">Branch</label>
+              <label class="form-label" for={`${id}-branch`}>Branch</label>
               <Show
                 when={mode() === 'existing'}
                 fallback={
-                  <input class="form-input mono" autofocus placeholder="feat/my-feature" value={newBranch()} onInput={e => setNewBranch(e.currentTarget.value)} />
+                  <input id={`${id}-branch`} class="form-input mono" autofocus placeholder="feat/my-feature" value={newBranch()} onInput={e => setNewBranch(e.currentTarget.value)} />
                 }
               >
-                <select class="form-input" value={newBranch()} onChange={e => setNewBranch(e.currentTarget.value)}>
+                <select id={`${id}-branch`} class="form-input" value={newBranch()} onChange={e => setNewBranch(e.currentTarget.value)}>
                   <For each={freeBranches()}>{(b) => <option value={b} selected={b === newBranch()}>{b}</option>}</For>
                 </select>
               </Show>
             </Show>
             <Show when={mode() !== 'existing'}>
-              <label class="form-label" style="margin-top:8px">{mode() === 'new' ? 'Starting from' : 'Commit, tag or branch'}</label>
-              <input class="form-input mono" placeholder="HEAD" value={startPoint()} onInput={e => setStartPoint(e.currentTarget.value)} />
+              <label class="form-label" style="margin-top:8px" for={`${id}-start`}>{mode() === 'new' ? 'Starting from' : 'Commit, tag or branch'}</label>
+              <input id={`${id}-start`} class="form-input mono" placeholder="HEAD" value={startPoint()} onInput={e => setStartPoint(e.currentTarget.value)} />
             </Show>
             <Show when={(newBranch() || mode() === 'detached') && branchError()}>
               <span class="form-error">{branchError()}</span>
             </Show>
-            <label class="form-label" style="margin-top:8px">Folder</label>
+            <label class="form-label" style="margin-top:8px" for={`${id}-folder`}>Folder</label>
             <div class="wt-path-row">
-              <input class="form-input mono" style="flex:1" placeholder="C:/path/to/new-worktree" value={path()} onInput={e => { setNewPath(e.currentTarget.value); setPathEdited(true); }} />
+              <input id={`${id}-folder`} class="form-input mono" style="flex:1" placeholder="C:/path/to/new-worktree" value={path()} onInput={e => { setNewPath(e.currentTarget.value); setPathEdited(true); }} />
               <button class="btn-secondary" onClick={pickFolder}>Browse…</button>
             </div>
             <label class="form-checkbox" style="margin-top:8px">
@@ -232,7 +238,7 @@ export function WorktreeManager(props: WorktreeManagerProps) {
             <div class="wt-row">
               <div class="wt-row-main">
                 <div class="wt-row-title">
-                  <span class="wt-path" title={wt.path}>{wt.path}</span>
+                  <span class="wt-path" title={displayPath(wt.path)}>{displayPath(wt.path)}</span>
                   <Show when={wt.is_main}><span class="wt-badge">main</span></Show>
                   <Show when={wt.is_locked}><span class="wt-badge wt-badge-warn" title={wt.lock_reason || 'Locked'}>locked</span></Show>
                   <Show when={wt.is_prunable}><span class="wt-badge wt-badge-bad">prunable</span></Show>
@@ -247,7 +253,10 @@ export function WorktreeManager(props: WorktreeManagerProps) {
                 <button class="btn-secondary" disabled={busy()} onClick={() => withBusy(() => (wt.is_locked ? unlockWorktree : lockWorktree)(props.repoId, wt))}>
                   {wt.is_locked ? 'Unlock' : 'Lock'}
                 </button>
-                <button class="btn-danger" disabled={busy() || wt.is_locked} title={wt.is_locked ? 'Unlock it first' : undefined} onClick={() => requestRemoveWorktree(props.repoId, wt)}>Remove…</button>
+                {/* Not red at rest: the removal confirm carries the danger. */}
+                {/* Locked: aria-disabled, not disabled, so keyboard and screen reader users still reach the reason. */}
+                <button class="btn-secondary" disabled={busy()} aria-disabled={wt.is_locked ? 'true' : undefined} title={wt.is_locked ? 'Unlock it first' : undefined}
+                  onClick={() => { if (!wt.is_locked) requestRemoveWorktree(props.repoId, wt); }}>Remove…</button>
               </Show>
             </div>
           )}

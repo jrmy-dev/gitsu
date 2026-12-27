@@ -425,6 +425,12 @@ pub async fn cmd_get_status(state: tauri::State<'_, crate::AppState>, repo_id: S
 }
 
 #[tauri::command]
+pub async fn cmd_prepared_commit_message(state: tauri::State<'_, crate::AppState>, repo_id: String) -> Result<Option<String>, String> {
+    let repo_path = repo_path_of(&state, &repo_id)?;
+    blocking(move || Ok(GitEngine::open_repo(&repo_path).map_err(user_error)?.prepared_commit_message())).await
+}
+
+#[tauri::command]
 pub async fn cmd_stage_file(state: tauri::State<'_, crate::AppState>, repo_id: String, path: String) -> Result<(), String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
     blocking_write(write_lock(&repo_path), move || GitEngine::stage_file(&repo_path, &path).map_err(user_error)).await
@@ -1339,7 +1345,7 @@ pub async fn cmd_get_ai_settings() -> Result<AISettingsInfo, String> {
 #[tauri::command]
 pub async fn cmd_generate_commit_message(state: tauri::State<'_, crate::AppState>, repo_id: String, template: String) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    let cfg = load_config().ok_or("AI not configured — open Settings · AI first")?;
+    let cfg = load_config().ok_or("AI not configured: open Settings › AI first")?;
     let st = crate::ai::styles::load();
     // The composer's template wins over the saved one.
     let req = ai::AiRequest::Commit { template: Some(template.clone()) };
@@ -1369,7 +1375,7 @@ pub async fn cmd_generate_commit_message(state: tauri::State<'_, crate::AppState
 #[tauri::command]
 pub async fn cmd_generate_pr_summary(state: tauri::State<'_, crate::AppState>, repo_id: String, base_sha: String, head_sha: String) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    let cfg = load_config().ok_or("AI not configured — open Settings · AI first")?;
+    let cfg = load_config().ok_or("AI not configured: open Settings › AI first")?;
     let st = crate::ai::styles::load();
     let style_key = format!("{:?}", st.style("pr"));
     let cache_key = format!("pr:{}:{}:{}:{}:{}:{}", cfg.provider.to_str(), cfg.model, base_sha, head_sha, st.max_input_tokens, style_key);
@@ -1392,7 +1398,7 @@ pub async fn cmd_generate_pr_summary(state: tauri::State<'_, crate::AppState>, r
 #[tauri::command]
 pub async fn cmd_generate_changelog(state: tauri::State<'_, crate::AppState>, repo_id: String, base_sha: String, head_sha: String) -> Result<String, String> {
     let repo_path = repo_path_of(&state, &repo_id)?;
-    let cfg = load_config().ok_or("AI not configured — open Settings · AI first")?;
+    let cfg = load_config().ok_or("AI not configured: open Settings › AI first")?;
     let cache_key = format!("changelog:{}:{}:{}:{}", cfg.provider.to_str(), cfg.model, base_sha, head_sha);
     if let Some(cached) = ai_cache::get(&cache_key) {
         return Ok(cached);

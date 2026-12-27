@@ -44,14 +44,15 @@ export function UpstreamDialog(props: { repoId: string } & UpstreamDialogProps) 
 
   return (
     <ModalFrame
-      title={`Set upstream for ${props.branch}`}
+      title={`Set upstream for “${props.branch}”`}
       width={480}
       busy={busy()}
       onSubmit={() => save(value().trim())}
       footer={
         <>
           <Show when={props.current}>
-            <button class="btn-danger" style="margin-right:auto" disabled={busy()} onClick={() => save(null)}>Unset upstream</button>
+            {/* Unsetting is a reversible setting, not a destructive action: no red. */}
+            <button class="btn-secondary" style="margin-right:auto" disabled={busy()} onClick={() => save(null)}>Unset upstream</button>
           </Show>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
           <button class="btn-primary" disabled={busy() || !!valueError()} onClick={() => save(value().trim())}>Set upstream</button>
@@ -62,7 +63,7 @@ export function UpstreamDialog(props: { repoId: string } & UpstreamDialogProps) 
         <p class="modal-hint upstream-current">
           {props.current ? <>Currently tracking <span class="mono">{props.current}</span>.</> : 'This branch does not track a remote branch yet.'}
         </p>
-        <p class="modal-hint upstream-help">Pull, push and the ahead / behind counts use the upstream.</p>
+        <p class="modal-hint upstream-help">Pull, push and the commit counts beside the branch use the upstream.</p>
         <label class="form-label" for="upstream-input">Remote branch</label>
         <input id="upstream-input" class="form-input mono" autofocus list="upstream-options" placeholder="origin/main" value={value()} onInput={e => setValue(e.currentTarget.value)} />
         <datalist id="upstream-options">
@@ -70,7 +71,7 @@ export function UpstreamDialog(props: { repoId: string } & UpstreamDialogProps) 
         </datalist>
         <Show when={value().trim() && valueError()}><span class="form-error">{valueError()}</span></Show>
         <Show when={!valueError() && !exists()}>
-          <p class="modal-hint">This branch does not exist on the remote yet (or was not fetched): it is created by the next push.</p>
+          <p class="modal-hint">This branch is not among the fetched remote branches: if it does not exist yet, the next push creates it.</p>
         </Show>
       </div>
     </ModalFrame>

@@ -49,7 +49,7 @@ export async function trackLfsPattern(): Promise<boolean> {
     validate: v => (v.trim() ? null : 'Enter a pattern'),
   });
   if (!pattern) return false;
-  return runLfsCommand('Track with LFS failed', async repoId => {
+  return runLfsCommand('Track with Git LFS failed', async repoId => {
     await invoke('cmd_lfs_track', { repoId, pattern, literal: false });
     return `Tracking ${pattern} with Git LFS`;
   });

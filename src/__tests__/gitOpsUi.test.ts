@@ -1,11 +1,18 @@
 import { describe, it, expect, vi } from 'vitest';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('../components/ConfirmDialog', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../components/ConfirmDialog')>()),
+  confirm: vi.fn(async () => true),
+}));
 
+import { invoke } from '@tauri-apps/api/core';
+import { confirm } from '../components/ConfirmDialog';
+import { setActiveRepoId, setOpenRepos, type ManagedRepo } from '../stores/repoStore';
 import { formatShortcut, matchShortcut, findShortcut, isEditableTarget } from '../shortcuts';
 import '../actions/appActions';
 import { validateRefName } from '../utils/refNames';
-import { describeReflogEntry, isMissingUpstreamError, syncSummary, undoMessage, undoSummary } from '../gitActions';
+import { describeReflogEntry, isMissingUpstreamError, isRepoBusy, runPush, syncSummary, undoMessage, undoSummary } from '../gitActions';
 
 const key = (k: string, mods: Partial<KeyboardEvent> = {}) => ({
   key: k, code: '', ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...mods,
@@ -91,9 +98,12 @@ describe('gitActions helpers', () => {
   });
   it('describes reflog entries', () => {
     expect(describeReflogEntry('commit: feat: add x')).toBe('Commit “feat: add x”');
-    expect(describeReflogEntry('commit (amend): fix')).toBe('Amend commit “fix”');
-    expect(describeReflogEntry('checkout: moving from main to dev')).toBe('Checkout: main → dev');
-    expect(describeReflogEntry('reset: moving to HEAD~1')).toBe('Reset (moving to HEAD~1)');
+    expect(describeReflogEntry('commit (amend): fix')).toBe('Amend of “fix”');
+    expect(describeReflogEntry('checkout: moving from main to dev')).toBe('Checkout of dev');
+    expect(describeReflogEntry('reset: moving to HEAD~1')).toBe('Reset to HEAD~1');
+    expect(describeReflogEntry('reset: moving main to origin/main')).toBe('Reset to origin/main');
+    expect(describeReflogEntry('pull: Fast-forward')).toBe('Pull');
+    expect(describeReflogEntry('pull --rebase origin main (finish): returning to refs/heads/main')).toBe('Pull from origin main');
   });
 });
 
@@ -108,12 +118,74 @@ describe('undo wording', () => {
     expect(undoMessage({ kind: 'discard' }, 'main')).toContain('discarded changes back');
     expect(undoMessage({ kind: 'delete-branch' }, 'main')).toContain('deleted branch back');
     expect(undoMessage({ kind: 'remove-remote' }, 'main')).toContain('removed remote back');
-    expect(undoMessage({ kind: 'head' }, 'main')).toBe('This moves main back to the state before:');
+    expect(undoMessage({ kind: 'head' }, 'main')).toBe('This moves main back to the state before the last operation.');
+    expect(undoMessage({ kind: 'head' }, 'main', '24113b9abcdef')).toBe('This moves main back to 24113b9.');
+    expect(undoMessage({ kind: 'discard' }, 'main')).not.toMatch(/:$/);
     expect(undoMessage({ kind: 'head' }, '')).toContain('HEAD');
   });
   it('says the local changes are stashed first when the undo would overwrite them', () => {
     const msg = undoMessage({ kind: 'head', requires_stash: true }, 'main');
     expect(msg).toContain('stashed first');
     expect(msg).toContain('main');
+  });
+});
+
+describe('publish', () => {
+  it('offers the remote the backend resolves and pushes there', async () => {
+    const pushes: unknown[] = [];
+    vi.mocked(invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'cmd_push') {
+        pushes.push(args);
+        if (pushes.length === 1) throw new Error('The current branch feat has no upstream branch');
+        return null;
+      }
+      if (cmd === 'cmd_publish_remote') return 'fork';
+      // The lock's release refreshes the repository: hand the same one back, as the backend does.
+      if (cmd === 'cmd_refresh_repo_status') return repo;
+      return null;
+    });
+    const repo: ManagedRepo = {
+      id: 'p1', path: 'C:/src/p', name: 'p', branch: 'feat', is_dirty: false, staged_count: 0, unstaged_count: 0,
+      ahead: 0, behind: 0, last_fetch: null, opened_at: 0, last_accessed_at: 0,
+    };
+    setOpenRepos([repo]);
+    setActiveRepoId('p1');
+    try {
+      await runPush(repo);
+      expect(vi.mocked(confirm)).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'Publish “feat” to fork?',
+        message: '“feat” has no upstream. It is pushed to fork and tracks fork/feat.',
+      }));
+      expect(pushes[1]).toMatchObject({ repoId: 'p1', remote: 'fork', branch: 'feat' });
+    } finally {
+      setActiveRepoId(null);
+      setOpenRepos([]);
+      vi.mocked(invoke).mockReset();
+    }
+  });
+
+  it('asks outside the push lock: the repository is not busy while the question is open', async () => {
+    let busyWhileAsked: boolean | undefined;
+    vi.mocked(confirm).mockImplementationOnce(async () => { busyWhileAsked = isRepoBusy('p2'); return false; });
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      if (cmd === 'cmd_push') throw new Error('The current branch feat has no upstream branch');
+      if (cmd === 'cmd_publish_remote') return 'origin';
+      return null;
+    });
+    const repo: ManagedRepo = {
+      id: 'p2', path: 'C:/src/q', name: 'q', branch: 'feat', is_dirty: false, staged_count: 0, unstaged_count: 0,
+      ahead: 0, behind: 0, last_fetch: null, opened_at: 0, last_accessed_at: 0,
+    };
+    setOpenRepos([repo]);
+    setActiveRepoId('p2');
+    try {
+      await runPush(repo);
+      expect(busyWhileAsked).toBe(false);
+      expect(vi.mocked(invoke).mock.calls.filter(([c]) => c === 'cmd_push')).toHaveLength(1);
+    } finally {
+      setActiveRepoId(null);
+      setOpenRepos([]);
+      vi.mocked(invoke).mockReset();
+    }
   });
 });

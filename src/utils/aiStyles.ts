@@ -3,20 +3,20 @@
 
 export type AiFeature = 'commit' | 'pr' | 'explain' | 'compose' | 'stash' | 'conflict';
 
-export const AI_FEATURES: { id: AiFeature; label: string }[] = [
-  { id: 'commit', label: 'Commit message' },
-  { id: 'compose', label: 'Compose commits' },
-  { id: 'explain', label: 'Explain' },
-  { id: 'pr', label: 'Pull request description' },
-  { id: 'stash', label: 'Stash message' },
-  { id: 'conflict', label: 'Conflict resolution' },
+// `tab` is the short name of the style tabs, which must fit on one row; `label` stays the full name in prompts and dialogs.
+export const AI_FEATURES: { id: AiFeature; label: string; tab: string }[] = [
+  { id: 'commit', label: 'Commit message', tab: 'Commit' },
+  { id: 'compose', label: 'Compose commits', tab: 'Compose' },
+  { id: 'explain', label: 'Explain', tab: 'Explain' },
+  { id: 'pr', label: 'Pull request description', tab: 'Pull request' },
+  { id: 'stash', label: 'Stash message', tab: 'Stash' },
+  { id: 'conflict', label: 'Conflict resolution', tab: 'Conflicts' },
 ];
 
-export type StylePreset = 'conventional' | 'imperative' | 'summary50' | 'no_body' | 'concise' | 'issue' | 'language';
+export type StylePreset = 'imperative' | 'summary50' | 'no_body' | 'concise' | 'issue' | 'language';
 
 export const STYLE_PRESETS: { id: StylePreset; label: string; hint: string }[] = [
-  { id: 'conventional', label: 'Conventional Commits', hint: 'type(scope): description' },
-  { id: 'imperative', label: 'Imperative mood', hint: '"Add", not "Added"' },
+  { id: 'imperative', label: 'Imperative mood', hint: '“Add”, not “Added”' },
   { id: 'summary50', label: '50-character summary', hint: 'Short first line' },
   { id: 'no_body', label: 'Summary only', hint: 'No body' },
   { id: 'concise', label: 'Concise', hint: 'No filler' },
@@ -24,7 +24,7 @@ export const STYLE_PRESETS: { id: StylePreset; label: string; hint: string }[] =
   { id: 'language', label: 'Respond in language', hint: 'e.g. French' },
 ];
 
-const MESSAGE_PRESETS: StylePreset[] = ['conventional', 'imperative', 'summary50', 'no_body', 'concise', 'issue', 'language'];
+const MESSAGE_PRESETS: StylePreset[] = ['imperative', 'summary50', 'no_body', 'concise', 'issue', 'language'];
 
 /** Presets a feature accepts (the backend ignores the others). */
 export function presetsFor(feature: AiFeature): StylePreset[] {
@@ -99,10 +99,10 @@ export function describePayload(s: PayloadSummary, featureLabel: string): { mess
   const files = `${s.files} file${s.files === 1 ? '' : 's'}`;
   const message =
     `${featureLabel} sends ${files} (${formatBytes(s.bytes)} in total) to ${s.provider} · ${s.model}.` +
-    (s.truncated ? ' The input is shortened to the maximum input size set in Settings · AI.' : '') +
+    (s.truncated ? ' The input is shortened to the maximum input size (Settings › AI › Max input tokens).' : '') +
     ' This is asked once per feature.';
   const lines = [`Endpoint: ${s.endpoint}`];
   if (s.file_names.length) lines.push(`Files: ${s.file_names.join(', ')}${s.files > s.file_names.length ? ', …' : ''}`);
-  if (s.excluded.length) lines.push(`Never sent (may contain secrets): ${s.excluded.join(', ')}`);
+  if (s.excluded.length) lines.push(`Not sent (may contain secrets): ${s.excluded.join(', ')}`);
   return { message, detail: lines.join('\n') };
 }

@@ -110,10 +110,17 @@ describe('submodule removal confirmation', () => {
   it('lists the work that would be lost and asks to remove anyway', () => {
     const c = removeSubmoduleConfirm(sub, ['1 uncommitted change', '2 stashes']);
     expect(c.confirmLabel).toBe('Remove anyway');
-    expect(c.detail).toBe('• 1 uncommitted change\n• 2 stashes');
+    expect(c.detail).toBe('1 uncommitted change\n2 stashes');
   });
   it('asks a plain confirmation when nothing would be lost', () => {
-    expect(removeSubmoduleConfirm(sub, []).confirmLabel).toBe('Remove');
+    const c = removeSubmoduleConfirm(sub, []);
+    expect(c.confirmLabel).toBe('Remove submodule');
+    // Nothing is lost: not a red confirm, and the message says why.
+    expect(c).not.toHaveProperty('dangerConfirm');
+    expect(c.message).toBe('Its folder and its repository under .git/modules are deleted, and the removal is staged with .gitmodules: commit it to finish. Nothing is lost: everything in it is on its remote.');
+  });
+  it('keeps the confirm red when work would be lost', () => {
+    expect(removeSubmoduleConfirm(sub, ['1 uncommitted change']).dangerConfirm).toBe(true);
   });
 });
 
@@ -134,23 +141,49 @@ describe('submodule pointer actions', () => {
     expect(discardChangesBlocker({ ...state, is_initialized: false, dirty: true })).toMatch(/Not initialized/);
   });
 
-  it('lists what discarding loses', () => {
-    const loss = { path: 'libs/lib', recorded_sha: 'abcdef0123', current_sha: 'fedcba9876', details: ['2 uncommitted changes', '1 commit at HEAD that no branch or remote has'] };
+  it('lists what discarding loses in the body, never on the value plate', () => {
+    const loss = { path: 'libs/lib', recorded_sha: 'abcdef0123', current_sha: 'abcdef0123', details: ['2 uncommitted changes'] };
     const c = discardSubmoduleConfirm('libs/lib', loss);
-    expect(c.message).toContain('(abcdef0)');
-    expect(c.detail).toBe('• 2 uncommitted changes\n• 1 commit at HEAD that no branch or remote has');
+    // The counts are the sentence that says what is deleted: no generic line followed by an "It loses" repeat.
+    expect(c.message).toBe('libs/lib is reset to the commit this repository records (abcdef0). It deletes 2 uncommitted changes. This cannot be undone.');
+    expect(discardSubmoduleConfirm('libs/lib', undefined).message).toContain('Its uncommitted changes and untracked files are deleted.');
+    // No pointer move: no value to show.
+    expect(c.detail).toBeUndefined();
     expect(c.dangerConfirm).toBe(true);
     expect(discardSubmoduleConfirm('libs/lib', undefined).detail).toBeUndefined();
+    expect(c).not.toHaveProperty('mono');
+  });
+
+  it('shows a moved pointer as one value line and names the recorded commit once', () => {
+    const loss = {
+      path: 'libs/lib', recorded_sha: 'c0ef5b3aa', current_sha: 'fedcba987',
+      details: ['The checked-out commit fedcba9 goes back to the recorded commit c0ef5b3', '2 uncommitted changes', '1 commit at HEAD that no branch or remote has'],
+    };
+    const c = discardSubmoduleConfirm('libs/lib', loss);
+    expect(c.detail).toBe('libs/lib  fedcba9 → c0ef5b3');
+    expect(c.message).not.toContain('c0ef5b3');
+    expect(c.message.split('\n')).toEqual([
+      'libs/lib is reset to the commit this repository records. It deletes 2 uncommitted changes and 1 commit at HEAD that no branch or remote has. This cannot be undone.',
+    ]);
   });
 
   it('warns before an update moves submodules back', () => {
-    const loss = (path: string) => ({ path, recorded_sha: 'a', current_sha: 'b', details: ['The checked-out commit bbbbbbb goes back to the recorded commit aaaaaaa'] });
+    const loss = (path: string, extra: string[] = []) => ({ path, recorded_sha: 'aaaaaaa0', current_sha: 'bbbbbbb1', details: ['The checked-out commit bbbbbbb goes back to the recorded commit aaaaaaa', ...extra] });
     const one = updateOverPointerConfirm([loss('libs/a')]);
-    expect(one.message).toContain('libs/a is on a commit this repository does not record');
-    expect(one.confirmLabel).toBe('Update anyway');
-    const two = updateOverPointerConfirm([loss('libs/a'), loss('libs/b')]);
-    expect(two.message).toContain('2 submodules are on commits');
+    expect(one.message).toBe('libs/a is on a commit this repository does not record. Updating checks out the recorded commit instead. To keep the new commit, commit the pointer change first.');
+    expect(one.detail).toBe('libs/a  bbbbbbb → aaaaaaa');
+    expect(one.confirmLabel).toBe('Move back and update');
+    // Nothing to lose besides the pointer: a warning, not a danger.
+    expect(one).toMatchObject({ warn: true, dangerConfirm: false });
+    const two = updateOverPointerConfirm([loss('libs/a', ['1 commit at HEAD that no branch or remote has']), loss('libs/b', ['Commits at HEAD could not be checked (boom)'])]);
+    expect(two.message.split('\n')).toEqual([
+      '2 submodules are on commits this repository does not record. Updating checks out the recorded commits instead. To keep the new commits, commit the pointer changes first.',
+      'libs/a loses 1 commit at HEAD that no branch or remote has.',
+      'libs/b: commits at HEAD could not be checked (boom). This cannot be undone.',
+    ]);
     expect(two.detail?.split('\n')).toHaveLength(2);
+    // A submodule loses commits: the confirm is a danger one.
+    expect(two).toMatchObject({ warn: false, dangerConfirm: true });
   });
 
   it('suggests one message for one pointer and a list for several', () => {

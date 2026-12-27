@@ -4,6 +4,7 @@ import type { JSX } from 'solid-js';
 import { treeIndent, type FileListPrefs, type FileSort, type TreeFolder } from '../utils/fileTree';
 import { focusFirstMenuItem, handleMenuKey, isContextMenuKey } from '../utils/a11y';
 import { fitMenu } from '../utils/menuPlacement';
+import { Icon } from '../icons';
 
 export function FileListBar(props: {
   prefs: FileListPrefs;
@@ -71,6 +72,7 @@ export function FolderRow<T>(props: {
       class="file-row wt-row wt-folder-row"
       tabIndex={0}
       role="treeitem"
+      aria-level={props.depth + 1}
       aria-expanded={!props.collapsed}
       aria-label={`Folder ${props.folder.path}, ${props.folder.count} file${props.folder.count === 1 ? '' : 's'}`}
       style={{ 'padding-left': treeIndent(props.depth) }}
@@ -79,7 +81,7 @@ export function FolderRow<T>(props: {
       onKeyDown={onKeyDown}
       onContextMenu={e => { e.preventDefault(); props.onMenu(e.clientX, e.clientY); }}
     >
-      <span class="wt-folder-chevron" classList={{ collapsed: props.collapsed }} aria-hidden="true">▾</span>
+      <span class="wt-folder-chevron" classList={{ collapsed: props.collapsed }} aria-hidden="true">{Icon.chev(10)}</span>
       <span class="wt-folder-name">{props.folder.name}/</span>
       <span class="staging-count">{props.folder.count}</span>
       <Show when={props.action}>

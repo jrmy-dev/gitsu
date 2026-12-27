@@ -78,7 +78,10 @@ pub struct Settings {
     pub toast_position: String,
     /// Spell checking in commit and tag messages.
     pub commit_spellcheck: bool,
+    /// Legacy flag, read only to migrate profiles that predate `motion`.
     pub reduce_motion: bool,
+    /// "system" (follow the OS), "on" or "off"; None until the user picks one.
+    pub motion: Option<String>,
     /// Interface zoom in percent.
     pub ui_scale: u32,
     /// OS notification when a long operation ends while the window is in the background.
@@ -205,6 +208,7 @@ impl Default for Settings {
             toast_position: "bottom-right".to_string(),
             commit_spellcheck: true,
             reduce_motion: false,
+            motion: None,
             ui_scale: 100,
             notify_background_ops: true,
             check_for_updates: true,
@@ -291,6 +295,7 @@ mod tests {
         assert_eq!(s.date_format, "relative");
         assert_eq!(s.toolbar_labels, "auto");
         assert!(s.commit_spellcheck && !s.reduce_motion);
+        assert!(s.motion.is_none());
         assert_eq!(s.ui_scale, 100);
         assert!(s.notify_background_ops && s.check_for_updates);
         assert!(s.group_worktree_tabs);
@@ -320,6 +325,16 @@ mod tests {
         assert!(!s.group_worktree_tabs);
         let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.key_bindings, s.key_bindings);
+    }
+
+    #[test]
+    fn motion_round_trips_next_to_legacy_flag() {
+        let s: Settings = serde_json::from_str(r#"{"reduce_motion": true}"#).unwrap();
+        assert!(s.reduce_motion && s.motion.is_none());
+        let s: Settings = serde_json::from_str(r#"{"motion": "off"}"#).unwrap();
+        assert_eq!(s.motion.as_deref(), Some("off"));
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back.motion.as_deref(), Some("off"));
     }
 
     #[test]

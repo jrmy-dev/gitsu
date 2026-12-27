@@ -51,7 +51,7 @@ describe('withBackgroundNotice', () => {
 
     now.mockReturnValueOnce(0).mockReturnValue(10_000);
     await expect(withBackgroundNotice('Push', 'repo', async () => { throw 'rejected'; })).rejects.toBe('rejected');
-    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('cmd_notify', { title: 'Push failed', body: 'repo — rejected' }));
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('cmd_notify', { title: 'Push failed', body: 'repo: rejected' }));
     now.mockRestore();
   });
 

@@ -5,7 +5,7 @@
 use git2::{Oid, Repository};
 use serde::{Deserialize, Serialize};
 
-use super::engine::{ensure_clean_state, published_in, resolve_commit, short_sha};
+use super::engine::{ensure_clean_state, head_upstream, published_in, resolve_commit, short_sha};
 use super::rebase::plan_commits;
 use super::types::*;
 
@@ -26,6 +26,9 @@ pub struct RewritePlan {
     /// Remote-tracking branch already containing the oldest rewritten commit: rewriting it
     /// means a force push.
     pub published: Option<String>,
+    /// `published` is the current branch's upstream: a plain force push of this branch
+    /// overwrites it. False when only another remote branch contains the commit.
+    pub published_upstream: bool,
     /// Commits rewritten (from the oldest one up to HEAD).
     pub rewritten: usize,
 }
@@ -165,6 +168,9 @@ pub fn plan_rewrite(repo_path: &str, req: &RewriteRequest) -> GitResult<RewriteP
         c.order = i;
     }
     let rewritten = range.len();
+    let upstream = head_upstream(&repo);
+    let published = published_in(&repo, oldest, upstream.as_deref());
+    let published_upstream = published.is_some() && published == upstream;
     Ok(RewritePlan {
         plan: RebasePlan {
             onto_sha: onto.map(|o| o.to_string()).unwrap_or_default(),
@@ -174,7 +180,8 @@ pub fn plan_rewrite(repo_path: &str, req: &RewriteRequest) -> GitResult<RewriteP
             head_sha: Some(head_oid.to_string()),
             head_ref,
         },
-        published: published_in(&repo, oldest),
+        published,
+        published_upstream,
         rewritten,
     })
 }
@@ -290,6 +297,26 @@ mod tests {
         assert_eq!(plan_rewrite(&p, &req(&s[1])).unwrap().published.as_deref(), Some("origin/main"));
         let local = plan_rewrite(&p, &req(&s[3])).unwrap();
         assert_eq!(local.published, None);
+        assert!(!local.published_upstream);
         assert_eq!(local.rewritten, 1);
+    }
+
+    #[test]
+    fn prefers_the_upstream_and_flags_other_remote_branches() {
+        let (_d, p, s) = repo();
+        let req = |sha: &str| RewriteRequest { kind: "drop".into(), shas: vec![sha.into()], message: None };
+        // Only another branch's remote ref contains the commit: published, but not upstream.
+        git(&p, &["update-ref", "refs/remotes/origin/aaa-other", &s[2]]);
+        let other = plan_rewrite(&p, &req(&s[1])).unwrap();
+        assert_eq!(other.published.as_deref(), Some("origin/aaa-other"));
+        assert!(!other.published_upstream);
+        // Once the branch tracks origin/main, that upstream wins over the earlier-sorting ref.
+        git(&p, &["update-ref", "refs/remotes/origin/main", &s[2]]);
+        git(&p, &["remote", "add", "origin", "https://example.invalid/r.git"]);
+        git(&p, &["config", "branch.main.remote", "origin"]);
+        git(&p, &["config", "branch.main.merge", "refs/heads/main"]);
+        let up = plan_rewrite(&p, &req(&s[1])).unwrap();
+        assert_eq!(up.published.as_deref(), Some("origin/main"));
+        assert!(up.published_upstream);
     }
 }

@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { linkUnavailableReason, suggestRemoteName, urlProtocol, validateRemoteName, validateRemoteUrl } from '../utils/remotes';
+import { hostingLinkReason, linkUnavailableReason, suggestRemoteName, urlProtocol, validateRemoteName, validateRemoteUrl } from '../utils/remotes';
 
 describe('remote validation', () => {
   it('accepts usual names and refuses invalid or taken ones', () => {
     for (const ok of ['origin', 'upstream', 'my-fork', 'team/fork', 'jrmy.dev']) expect(validateRemoteName(ok)).toBeNull();
     for (const bad of ['', '-x', 'a b', 'a..b', 'a~b', 'a:b', 'x.lock', '/a', 'a/']) expect(validateRemoteName(bad)).not.toBeNull();
     expect(validateRemoteName('origin', ['origin'])).toMatch(/already exists/);
-    expect(validateRemoteName('team/fork', ['team'])).toMatch(/Overlaps the remote "team"/);
-    expect(validateRemoteName('team', ['team/fork'])).toMatch(/Overlaps the remote "team\/fork"/);
+    expect(validateRemoteName('team/fork', ['team'])).toMatch(/Overlaps the remote “team”/);
+    expect(validateRemoteName('team', ['team/fork'])).toMatch(/Overlaps the remote “team\/fork”/);
     expect(validateRemoteName('teammate', ['team'])).toBeNull();
   });
 
@@ -42,20 +42,36 @@ describe('summarizeOutcomes', () => {
 describe('linkUnavailableReason', () => {
   const origin = { name: 'origin', url: 'x', push_url: null, hosted: false };
   it('reads as a plain sentence when no remote is hosted', () => {
-    expect(linkUnavailableReason([origin], null)).toBe('No GitHub, GitLab or Bitbucket remote (other servers: Settings › Accounts)');
+    expect(linkUnavailableReason([origin], null)).toBe('origin is not on GitHub, GitLab or Bitbucket');
+    expect(linkUnavailableReason([origin, { ...origin, name: 'fork' }], null)).toBe('No GitHub, GitLab or Bitbucket remote');
   });
   it('names the remote that cannot be linked', () => {
-    expect(linkUnavailableReason([origin], 'origin')).toBe('origin is not on GitHub, GitLab or Bitbucket (other servers: Settings › Accounts)');
+    expect(linkUnavailableReason([origin], 'origin')).toBe('origin is not on GitHub, GitLab or Bitbucket');
   });
   it('stays available when any remote is hosted', () => {
     expect(linkUnavailableReason([origin, { ...origin, name: 'fork', hosted: true }], null)).toBeNull();
   });
 });
 
+describe('hostingLinkReason', () => {
+  const hosted = { name: 'origin', url: 'x', push_url: null, hosted: true };
+  it('says what to fix first: the remote, then its host, then the upstream', () => {
+    expect(hostingLinkReason([], null, false)).toBe('No remote');
+    expect(hostingLinkReason([{ ...hosted, hosted: false }], null, false)).toBe('origin is not on GitHub, GitLab or Bitbucket');
+    expect(hostingLinkReason([hosted], null, false)).toBe('No upstream branch');
+    expect(hostingLinkReason([hosted], 'origin', true)).toBeNull();
+  });
+  it('trusts remotes known from tracking branches when the remote list is empty', () => {
+    expect(hostingLinkReason([], 'origin', true, ['origin'])).toBeNull();
+    expect(hostingLinkReason([], null, false, ['origin'])).toBe('No upstream branch');
+  });
+});
+
 describe('shortLinkReason', () => {
   it('shortens the hosted-remote sentence for the menu hint and leaves other reasons alone', async () => {
     const { shortLinkReason } = await import('../utils/remotes');
-    expect(shortLinkReason('No GitHub, GitLab or Bitbucket remote (other servers: Settings › Accounts)')).toBe('No hosted remote');
+    expect(shortLinkReason('No GitHub, GitLab or Bitbucket remote')).toBe('No hosting remote');
+    expect(shortLinkReason('origin is not on GitHub, GitLab or Bitbucket')).toBe('Not on a hosting service');
     expect(shortLinkReason('No remote')).toBe('No remote');
     expect(shortLinkReason(undefined)).toBeUndefined();
   });

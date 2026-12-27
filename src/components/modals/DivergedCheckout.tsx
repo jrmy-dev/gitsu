@@ -64,7 +64,7 @@ export function DivergedCheckout(props: { repoId: string } & DivergedCheckoutPro
 
   return (
     <ModalFrame
-      title={`Check out ${props.remoteBranch}`}
+      title={`Check out “${props.remoteBranch}”`}
       width={540}
       busy={busy()}
       onSubmit={run}
@@ -80,41 +80,41 @@ export function DivergedCheckout(props: { repoId: string } & DivergedCheckoutPro
       <div class="modal-form">
         <p class="modal-hint">
           Your local branch <span class="mono">{st.local}</span> differs from <span class="mono">{props.remoteBranch}</span>:
-          {' '}{st.ahead ? `${plural(st.ahead, 'commit')} only on ${st.local}` : `no commit of its own`}, {plural(st.behind, 'commit')} only on {props.remoteBranch}.
+          {' '}{st.ahead ? <>{plural(st.ahead, 'commit')} only on <span class="mono">{st.local}</span></> : `no commit of its own`}, {plural(st.behind, 'commit')} only on <span class="mono">{props.remoteBranch}</span>.
         </p>
-        <label class="form-checkbox" style="margin-top:8px">
+        <label class="form-checkbox diverged-option">
           <input type="radio" name="diverged" checked={choice() === 'local'} onChange={() => setChoice('local')} />
-          Check out <span class="mono">{st.local}</span> as it is
+          <span>Check out <span class="mono">{st.local}</span> as it is</span>
         </label>
-        <label class="form-checkbox" style="margin-top:8px">
+        <label class="form-checkbox diverged-option">
           <input type="radio" name="diverged" checked={choice() === 'new'} onChange={() => setChoice('new')} />
-          Create a new local branch from <span class="mono">{props.remoteBranch}</span>
+          <span>Create a new local branch from <span class="mono">{props.remoteBranch}</span></span>
         </label>
         <Show when={choice() === 'new'}>
-          <input class="form-input mono" aria-label="New branch name" style="margin-left:22px;width:calc(100% - 22px)" value={newName()} onInput={e => setNewName(e.currentTarget.value)} />
+          <input class="form-input mono diverged-indent" aria-label="New branch name" value={newName()} onInput={e => setNewName(e.currentTarget.value)} />
           <Show when={nameError()}><span class="form-error">{nameError()}</span></Show>
         </Show>
-        <label class="form-checkbox" style="margin-top:8px" classList={{ 'diverged-danger': st.ahead > 0 }}>
+        <label class="form-checkbox diverged-option" classList={{ 'diverged-danger': st.ahead > 0 }}>
           <input type="radio" name="diverged" checked={choice() === 'reset'} onChange={() => setChoice('reset')} />
-          Reset <span class="mono">{st.local}</span> to <span class="mono">{props.remoteBranch}</span>
+          <span>Reset <span class="mono">{st.local}</span> to <span class="mono">{props.remoteBranch}</span></span>
         </label>
         <Show when={st.ahead > 0 && choice() !== 'reset'}>
-          <p class="modal-hint" style="margin-left:22px">
-            Removes {plural(st.ahead, 'local commit')} from {st.local}. A backup reference is kept.
+          <p class="modal-hint diverged-indent">
+            Removes {plural(st.ahead, 'local commit')} from <span class="mono">{st.local}</span>. A backup reference is kept.
           </p>
         </Show>
         <Show when={choice() === 'reset' && st.ahead > 0}>
-          <div class="modal-hint" style="margin-left:22px">
-            You lose {plural(st.ahead, 'local commit')}. They leave {st.local}; Gitsu keeps them under <span class="mono">refs/gitsu-backup/branches/{st.local}/…</span>:
+          <div class="modal-hint diverged-indent">
+            You lose {plural(st.ahead, 'local commit')}. They leave <span class="mono">{st.local}</span>; Gitsu keeps them under <span class="mono">refs/gitsu-backup/branches/{st.local}/…</span>:
             <pre class="confirm-detail"><For each={st.unpushed}>{(c) => <>{c}{'\n'}</>}</For>{st.ahead > st.unpushed.length ? `… and ${st.ahead - st.unpushed.length} more` : ''}</pre>
             <label class="form-checkbox">
               <input type="checkbox" checked={confirmLoss()} onChange={e => setConfirmLoss(e.currentTarget.checked)} />
-              Remove {plural(st.ahead, 'commit')} from {st.local}
+              <span>Remove {plural(st.ahead, 'commit')} from <span class="mono">{st.local}</span></span>
             </label>
           </div>
         </Show>
         <Show when={choice() === 'reset' && st.is_head}>
-          <p class="modal-hint" style="margin-left:22px">It is the current branch: its files are updated, and the reset is refused if it would overwrite local changes.</p>
+          <p class="modal-hint diverged-indent">It is the current branch: its files are updated, and the reset is refused if it would overwrite local changes.</p>
         </Show>
       </div>
     </ModalFrame>

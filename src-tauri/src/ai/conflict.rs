@@ -107,7 +107,7 @@ pub fn conflict_prompt(path: &str, hunks: &[ConflictHunk], budget: usize) -> Res
     }
     if user.len() > budget {
         return Err(format!(
-            "The conflicts of {path} are too large for the AI input limit ({} KB > {} KB): raise \"Max input tokens\" in Settings · AI or resolve them by hand",
+            "The conflicts of {path} are too large for the AI input limit ({} KB > {} KB): raise “Max input tokens” in Settings › AI or resolve them by hand",
             user.len() / 1024,
             budget / 1024
         ));

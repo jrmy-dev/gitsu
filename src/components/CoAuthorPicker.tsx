@@ -3,6 +3,8 @@ import { invoke } from '@tauri-apps/api/core';
 import type { AuthorInfo } from '../types';
 import { filterAuthors, parseCoAuthor } from '../utils/commitMessage';
 import { fitMenu } from '../utils/menuPlacement';
+import { Icon } from '../icons';
+import { formatShortcut } from '../keys';
 
 interface CoAuthorPickerProps {
   repoId: string | null;
@@ -19,6 +21,7 @@ export function CoAuthorPicker(props: CoAuthorPickerProps) {
   const [query, setQuery] = createSignal('');
   const [active, setActive] = createSignal(0);
   let toggleEl: HTMLButtonElement | undefined;
+  let popoverEl: HTMLDivElement | undefined;
 
   // Loaded when the picker opens, so the history walk never slows the composer down.
   const [authors] = createResource(
@@ -29,6 +32,18 @@ export function CoAuthorPicker(props: CoAuthorPickerProps) {
   const typed = () => parseCoAuthor(query());
 
   createEffect(on(query, () => setActive(0), { defer: true }));
+
+  // Measured after the list has rendered (a microtask saw it empty, so the side depended on font loading), and again
+  // when the results change. Above the trigger, never over it: below only when there is no room above.
+  function place() {
+    requestAnimationFrame(() => {
+      const r = toggleEl?.getBoundingClientRect();
+      if (!popoverEl || !r) return;
+      const h = popoverEl.getBoundingClientRect().height;
+      fitMenu(popoverEl, r.left, r.top - h - 4 >= 8 ? r.top - h - 4 : r.bottom + 4);
+    });
+  }
+  createEffect(on(() => open() && [matches().length, authors.loading], (isOpen) => { if (isOpen) place(); }));
 
   function close(refocus: boolean) {
     setOpen(false);
@@ -77,7 +92,7 @@ export function CoAuthorPicker(props: CoAuthorPickerProps) {
         {(author) => (
           <span class="coauthor-chip" title={`${author.name} <${author.email}>`}>
             {author.name}
-            <button type="button" aria-label={`Remove co-author ${author.name}`} onClick={() => remove(author)}>×</button>
+            <button type="button" aria-label={`Remove co-author ${author.name}`} onClick={() => remove(author)}>{Icon.cross(10)}</button>
           </span>
         )}
       </For>
@@ -87,16 +102,17 @@ export function CoAuthorPicker(props: CoAuthorPickerProps) {
         class="coauthor-add"
         aria-haspopup="listbox"
         aria-expanded={open()}
+        aria-label="Add a co-author"
+        title="Add a co-author"
         disabled={!props.repoId}
         onClick={() => (open() ? close(false) : setOpen(true))}
       >
-        + Co-author
+        {Icon.plus(10)}
+        {/* A narrow composer shows the icon only (layout.css); the name stays the same at every width. */}
+        <span class="lbl-full">Co-author</span>
       </button>
       <Show when={open()}>
-        <div class="coauthor-popover" ref={(el) => queueMicrotask(() => {
-          const r = toggleEl?.getBoundingClientRect();
-          if (r) fitMenu(el, r.left, r.top - el.getBoundingClientRect().height - 4);
-        })}>
+        <div class="coauthor-popover" ref={(el) => { popoverEl = el; place(); }}>
           <input
             ref={el => queueMicrotask(() => el.focus())}
             class="form-input"
@@ -130,10 +146,10 @@ export function CoAuthorPicker(props: CoAuthorPickerProps) {
           </ul>
           <p class="coauthor-hint" aria-live="polite">
             {typed()
-              ? `Enter adds ${typed()!.name} <${typed()!.email}>`
+              ? `${formatShortcut('Enter')} adds ${typed()!.name} <${typed()!.email}>`
               : authors.loading
                 ? 'Loading authors…'
-                : matches().length ? '↑↓ to choose, Enter to add, Esc to close' : 'No matching author. Type Name <email> to add someone else.'}
+                : matches().length ? `↑↓ to choose, ${formatShortcut('Enter')} to add, ${formatShortcut('Escape')} to close` : 'No matching author. Type Name <email> to add someone else.'}
           </p>
         </div>
       </Show>

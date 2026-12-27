@@ -1,22 +1,23 @@
-import { createResource, Show } from 'solid-js';
+import { createResource, For, Show } from 'solid-js';
 import { invoke } from '@tauri-apps/api/core';
 import { runRepoAction } from '../gitActions';
 import { openModal } from '../stores/appStore';
 import { confirm, promptText } from './ConfirmDialog';
-import { resetPrompt, revertCommitsPrompt } from '../utils/dialogCopy';
+import { conventionalSubject, resetPrompt, revertCommitsPrompt } from '../utils/dialogCopy';
 import { showToast } from './Toast';
 import { toastError } from '../utils/errorHandler';
 import { isDetachedBranch } from '../utils/refNames';
 import { getActiveRepo } from '../stores/repoStore';
-import { MenuShell, MenuHeader, MenuItem, MenuNote, MenuSection, MenuSep } from './graph/GraphMenu';
+import { actionNote, MenuShell, MenuHeader, MenuItem, MenuNote, MenuSection, MenuSep, SubmenuItem } from './graph/GraphMenu';
 import { REWRITE_LABEL, sharedRewriteReason, type RewriteKind } from './graph/rewrite';
 import { exportCommits } from '../patches';
 import { createWorktreeFrom } from '../repoTools/worktrees';
 import { explainCommits, recomposeCommits } from '../actions/aiActions';
 import { copyHostingLink, openHostingLink, openMoveTag } from '../utils/refActions';
-import { linkUnavailableReason, shortLinkReason, type RemoteInfo } from '../utils/remotes';
+import { linkUnavailableReason, type RemoteInfo } from '../utils/remotes';
 import { rebaseCurrentOnto } from '../utils/refActions';
 import { loadRebaseOntoState, rebaseOntoCommitReason, replayedHint } from '../utils/rebaseOnto';
+import { formatShortcut } from '../keys';
 
 export interface CommitMenuTarget {
   sha:           string;
@@ -57,22 +58,43 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
     if (!s) return rebaseState.loading ? 'Checking the branch…' : 'Cannot tell what a rebase would do here';
     return rebaseOntoCommitReason(s);
   };
+  // A lasting refusal (current commit, already contained, nothing to replay) hides the row; only a pending check keeps it, disabled.
+  const rebaseShown = () => !rebaseState() || rebaseReason() === true;
   const rebaseLabel = () => {
     const s = rebaseState();
-    return s?.current ? `Rebase ${s.current} onto this commit…` : 'Rebase current branch onto this commit…';
+    return s?.current ? `Rebase ${s.current} onto this commit…` : 'Rebase onto this commit…';
   };
   const detached = isDetachedBranch(getActiveRepo()?.branch);
   const GROUP_KINDS: RewriteKind[] = ['reword', 'edit', 'move-up', 'move-down', 'fixup'];
   // When every row of the group is blocked for the same reason, say it once under the heading.
   const sharedReason = (): string | null => (rewrite ? sharedRewriteReason(GROUP_KINDS, rewrite) : null);
-  const rewriteItem = (kind: RewriteKind, hint?: string, grouped = false) => {
+  // A partly blocked group lists only the rows that work, then one note per reason naming the rows left out.
+  const enabledKinds = () => GROUP_KINDS.filter(k => rewrite?.(k) === true);
+  const blockedNotes = (): string[] => {
+    const byReason = new Map<string, string[]>();
+    for (const k of GROUP_KINDS) {
+      const r = rewrite?.(k) ?? true;
+      if (r !== true) byReason.set(r, [...(byReason.get(r) ?? []), KIND_ACTION[k]]);
+    }
+    return [...byReason].map(([reason, actions]) => actionNote(actions, reason));
+  };
+  // Drop shares the group's lasting refusal (merge commit, other branch): the group's note covers it, no dead row.
+  const dropShown = () => !rewrite || !sharedReason() || rewrite('drop') !== sharedReason();
+  const KIND_HINT: Partial<Record<RewriteKind, string>> = { 'move-up': formatShortcut('Alt+ArrowUp'), 'move-down': formatShortcut('Alt+ArrowDown') };
+  const KIND_ACTION: Record<RewriteKind, string> = { reword: 'Reword', edit: 'Edit', 'move-up': 'Move up', 'move-down': 'Move down', fixup: 'Fixup', squash: 'Squash', drop: 'Drop' };
+  const subject = conventionalSubject(commit.message_short);
+  // Drop sits apart from the group, after a separator: it says its own reason unless the group's note covers it.
+  const rewriteItem = (kind: RewriteKind, hint?: string) => {
     const can = rewrite?.(kind) ?? 'Not available here';
     return (
       <MenuItem label={REWRITE_LABEL[kind]} hint={hint} disabled={can !== true} title={can === true ? undefined : can}
-        hideReason={grouped && !!sharedReason()} danger={kind === 'drop'} onClick={act(() => onRewrite?.(kind))} />
+        onClick={act(() => onRewrite?.(kind))} />
     );
   };
   const sha = () => commit.sha;
+  // HEAD has no later commit, and only the current branch's commits can be recomposed.
+  const recomposeReason = () => (props.isHead ? 'No later commits'
+    : rebaseState()?.contained === false && rebaseState()?.current ? `${rebaseState()!.current} does not contain this commit` : undefined);
 
   // Close first so prompts/confirm dialogs are not stacked under the menu.
   const act = (fn: () => void | Promise<void>) => () => { props.onClose(); void fn(); };
@@ -119,43 +141,65 @@ export function CommitContextMenu(props: CommitContextMenuProps) {
 
   return (
     <MenuShell x={props.x} y={props.y} onClose={props.onClose}>
-      <MenuHeader kind="Commit" title={commit.message_short} sub={`${short(sha())} · ${commit.author}`} />
-      <MenuItem label="View details" hint="Enter" onClick={act(() => openModal('commit-details', sha()))} />
+      {/* The conventional prefix is the muted kind, so the subject itself leads the header. */}
+      <MenuHeader kind={subject.prefix || undefined} title={subject.text} sub={`${short(sha())} · ${commit.author}`} />
+      <MenuItem label="View details" hint={formatShortcut('Enter')} onClick={act(() => openModal('commit-details', sha()))} />
       <MenuItem label="Copy SHA" onClick={copy(sha(), 'SHA')} />
       <MenuItem label="Copy message" onClick={copy(commit.message_short, 'Message')} />
-      <MenuItem label="Copy link to commit" disabled={!!linkReason()} title={linkReason()} shortReason={shortLinkReason(linkReason())} onClick={act(() => copyHostingLink(repoId, { kind: 'commit', sha: sha() }))} />
-      <MenuItem label="Open commit on the web" disabled={!!linkReason()} title={linkReason()} shortReason={shortLinkReason(linkReason())} onClick={act(() => openHostingLink(repoId, { kind: 'commit', sha: sha() }))} />
       <MenuItem label="Export as patch…" onClick={act(() => exportCommits(repoId, [sha()], [commit.message_short], 'file'))} />
+      <MenuSep />
+      {/* Without a hosting remote both links fail for one reason: one dead row says it instead of a note and two. */}
+      <Show when={linkReason()} fallback={<>
+        <MenuItem label="Copy link to commit" onClick={act(() => copyHostingLink(repoId, { kind: 'commit', sha: sha() }))} />
+        <MenuItem label="Open commit on the web" onClick={act(() => openHostingLink(repoId, { kind: 'commit', sha: sha() }))} />
+      </>}>
+        {(r) => <MenuItem label="Copy link or open on the web" disabled title={r()} onClick={() => {}} />}
+      </Show>
       <MenuSep />
       <MenuItem label="Create branch here…" onClick={createBranch} />
       <MenuItem label="Create tag here…" onClick={createTag} />
       <MenuItem label="Move tag here…" onClick={act(() => openMoveTag({ target: sha() }))} />
       <MenuItem label="Create worktree here…" onClick={act(() => createWorktreeFrom(sha()))} />
       <MenuSep />
-      <MenuItem label="Cherry-pick commit" onClick={cherryPick} disabled={props.isHead} title={props.isHead ? 'Already on the current branch' : undefined} />
+      {/* Picking the current commit, or one the branch already contains, can never apply: no row. */}
+      <Show when={!props.isHead && !rebaseState()?.contained}>
+        <MenuItem label="Cherry-pick commit" onClick={cherryPick} />
+      </Show>
       <MenuItem label="Revert commit…" onClick={revert} />
-      <MenuItem label={rebaseLabel()} hint={rebaseState() && rebaseReason() === true ? replayedHint(rebaseState()!.replay) : undefined}
-        disabled={rebaseReason() !== true} title={rebaseReason() === true ? undefined : String(rebaseReason())} onClick={rebaseOnto} />
-      <MenuSep />
-      <MenuItem label="Explain with AI" onClick={act(() => explainCommits([sha()]))} />
-      <MenuItem label="Recompose later commits with AI…" hint="Unpushed only" onClick={act(() => recomposeCommits(sha()))} />
+      <Show when={rebaseShown()}>
+        <MenuItem label={rebaseLabel()}
+          disabled={rebaseReason() !== true} title={rebaseReason() === true ? (rebaseState() ? replayedHint(rebaseState()!.replay) : undefined) : String(rebaseReason())} onClick={rebaseOnto} />
+      </Show>
+      <SubmenuItem label="AI">
+        <MenuItem label="Explain with AI" onClick={act(() => explainCommits([sha()]))} />
+        <MenuItem label="Recompose later commits with AI…" disabled={!!recomposeReason()} title={recomposeReason() ?? 'Unpushed commits only'} onClick={act(() => recomposeCommits(sha()))} />
+      </SubmenuItem>
       <Show when={rewrite}>
         <MenuSep />
         <MenuSection label="Rewrite history" />
-        <Show when={sharedReason()}>{(r) => <MenuNote text={r()} />}</Show>
-        {rewriteItem('reword', undefined, true)}
-        {rewriteItem('edit', undefined, true)}
-        {rewriteItem('move-up', 'Alt+↑', true)}
-        {rewriteItem('move-down', 'Alt+↓', true)}
-        {rewriteItem('fixup', undefined, true)}
+        {/* A group blocked as a whole keeps its heading and one note: five dead rows would only repeat it. */}
+        <Show when={sharedReason()} fallback={<>
+          <For each={enabledKinds()}>{(k) => rewriteItem(k, KIND_HINT[k])}</For>
+          <For each={blockedNotes()}>{(n) => <MenuNote text={n} />}</For>
+        </>}>
+          {(r) => <MenuNote text={r()} />}
+        </Show>
       </Show>
       <MenuSep />
-      <MenuSection label={detached ? 'Reset HEAD here' : 'Reset current branch here'} />
-      <MenuItem label="Soft reset…" onClick={reset('soft')} disabled={props.isHead} title={props.isHead ? 'Already at this commit' : undefined} />
-      <MenuItem label="Mixed reset…" onClick={reset('mixed')} disabled={props.isHead} title={props.isHead ? 'Already at this commit' : undefined} />
-      <MenuSep />
-      <Show when={rewrite}>{rewriteItem('drop')}</Show>
-      <MenuItem label={detached ? 'Hard reset HEAD here…' : 'Hard reset current branch here…'} onClick={reset('hard')} danger />
+      {/* Soft and mixed would move nothing on the current commit: a heading over a lone note would name nothing, so the note names the action. */}
+      <Show when={props.isHead} fallback={<>
+        <MenuSection label={detached ? 'Reset HEAD here' : 'Reset current branch here'} />
+        <MenuItem label="Soft reset…" onClick={reset('soft')} />
+        <MenuItem label="Mixed reset…" onClick={reset('mixed')} />
+      </>}>
+        <MenuNote text="Reset: this is the current commit" />
+      </Show>
+      {/* Pinned to the bottom of a scrolled menu (1024x640), so the last group stays reachable without scrolling. */}
+      <div class="gmenu-tail" role="none">
+        <MenuSep />
+        <Show when={rewrite && dropShown()}>{rewriteItem('drop')}</Show>
+        <MenuItem label={detached ? 'Hard reset HEAD here…' : 'Hard reset current branch here…'} onClick={reset('hard')} danger />
+      </div>
     </MenuShell>
   );
 }

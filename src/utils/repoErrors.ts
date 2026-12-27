@@ -5,7 +5,8 @@ export function friendlyRepoError(raw: string, kind: 'open' | 'clone'): Friendly
   const text = raw.trim();
   const notRepo = /^Not a Git repository: (.+?)(?: \(.*\))?$/s.exec(text);
   if (kind === 'open' && notRepo) {
-    return { message: `${notRepo[1]} is not a Git repository. Use New repository to create one there.`, detail: text };
+    // The path is in the field right above: the sentence does not repeat it (it stays in `detail`).
+    return { message: 'This folder is not a Git repository. Use New repository to create one there.', detail: text };
   }
   const cleaned = text.replace(/^fatal:\s*/i, '');
   if (kind === 'clone') {

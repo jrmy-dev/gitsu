@@ -4,7 +4,9 @@ import { accountArgs, parseRemoteUrl, setCustomHosts } from '../utils/shellUtils
 import { checkServerUrl } from '../components/SelfHostedServers';
 import {
   appendIssues, applyTemplate, type Issue, isBranchPushed, prBranchChoices, mergeBlockReason, mergeBlockerNotice, prActionPhrase, branchOfRefGroup, canDeleteBranch, createLimiter, launchKey, launchpadView, pruneSnoozed, repoKey, type AccountItem, defaultBaseBranch, filterPrs, issueScopeSupported, parseLabels, pillReload, type PrScope, localBranchForPr, prCheckoutSource, prNoun, prRef, repoTarget, statusClass, templateLabel, toggleIn,
+  friendlyError, mergeChecksWarning,
 } from '../utils/hosting';
+import { formatUntilTimestamp } from '../utils/dateFormat';
 
 describe('self-hosted remotes', () => {
   afterEach(() => setCustomHosts([]));
@@ -219,6 +221,43 @@ describe('pull request state wording and merge availability', () => {
     expect(mergeBlockReason({ state: 'Open' }, { mergeable: null })).toBeNull();
     expect(mergeBlockReason({ state: 'Open' }, { mergeable: false, has_conflicts: true })).toMatch(/conflicts/);
     expect(mergeBlockReason({ state: 'Draft' }, { mergeable: true })).toMatch(/ready for review/);
+    expect(mergeBlockReason({ state: 'Draft' }, { mergeable: true }, 'merge request')).toBe('Mark this merge request ready for review before merging.');
+  });
+
+  it('does not call failed checks untested', () => {
+    expect(mergeChecksWarning('Failure')).not.toMatch(/untested/);
+    expect(mergeChecksWarning('Failure')).toBe('You can still merge: the changes that failed the checks land in the base branch.');
+  });
+
+  it('shows a rate limit as a wait, other failures as errors', () => {
+    expect(friendlyError('HTTP 429 Too Many Requests').wait).toBe(true);
+    expect(friendlyError('HTTP 503').wait).toBeFalsy();
+  });
+
+  it('turns the reset time into the hint instead of a generic wait', () => {
+    const f = friendlyError('GitHub API rate limit exceeded (resets in 12 minutes)');
+    expect(f.hint).toBe('Requests resume in 12 minutes.');
+    expect(f.detail).toBe('');
+    expect(friendlyError('HTTP 429 Too Many Requests').hint).toMatch(/few minutes/);
+    expect(friendlyError('HTTP 429 Too Many Requests').detail).toMatch(/429/);
+  });
+
+  it('names a locked repository and a deleted resource', () => {
+    const lock = friendlyError("Unable to create 'C:/r/.git/index.lock': File exists. Another git process seems to be running");
+    expect(lock.title).toBe('The repository is busy');
+    expect(lock.wait).toBe(true);
+    expect(lock.detail).toBe('');
+    expect(friendlyError('HTTP 404 Not Found').gone).toBe(true);
+    expect(friendlyError('HTTP 503').gone).toBeFalsy();
+  });
+
+  it('gives a snooze end its time of day within 48 hours in the relative format', () => {
+    const now = new Date(2026, 11, 25, 9, 0).getTime() / 1000;
+    const at = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).getTime() / 1000;
+    expect(formatUntilTimestamp(at(25, 14, 5), { format: 'relative', nowSecs: now })).toBe('14:05');
+    expect(formatUntilTimestamp(at(26, 9), { format: 'relative', nowSecs: now })).toBe('Sat 09:00');
+    expect(formatUntilTimestamp(at(28, 9), { format: 'relative', nowSecs: now })).toBe('2026-12-28');
+    expect(formatUntilTimestamp(at(25, 14, 5), { format: 'iso', nowSecs: now })).toBe('2026-12-25 14:05');
   });
 
   it('keeps Merge enabled for GitLab rule blockers and says why', () => {

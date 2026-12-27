@@ -1,105 +1,125 @@
 /* AI features: explain, compose commits, conflict suggestions, style settings. */
 
-.ai-progress { display: flex; align-items: center; gap: 8px; padding: 20px 4px; color: var(--fg-3); font-size: 12.5px; }
-.ai-error { padding: 8px 10px; margin-bottom: 10px; border-radius: 6px; background: var(--rem-soft, rgba(220, 60, 60, 0.12)); color: var(--removed, var(--rem)); font-size: 12px; white-space: pre-wrap; }
-.ai-note-warn { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--warn, var(--modified)); background: var(--fix-soft); color: var(--fg-2); font-size: 12px; }
+/* Centred like the hosting loading state, so a waiting modal is not a spinner lost in a corner. */
+.ai-progress { min-height: 160px; display: flex; align-items: center; justify-content: center; gap: 8px; padding: 0; color: var(--fg-3); font-size: var(--fs-sm); }
+/* The progress live region stays mounted between requests: empty, it takes no room (never display: none, which
+   would drop it from the accessibility tree). */
+.ai-progress:empty { min-height: 0; }
+/* One-line inline errors (agents, conflict assist, styles); a failed request uses the shared StateNotice.
+   No side stripe: a hairline tinted with the error colour. */
+.ai-error { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; margin-bottom: 10px; border-radius: var(--radius-md); background: var(--bg-2); border: 1px solid color-mix(in oklch, var(--danger) 35%, var(--border)); color: var(--fg-2); font-size: var(--fs-sm); white-space: normal; }
+.ai-note { margin-top: 10px; font-size: var(--fs-sm); color: var(--fg-3); }
+/* Under a field in the provider form every note sits at the form's own gap, like the key status line: a 10px
+   margin on top of the gap set two hint grammars in one form. */
+.ai-settings-body .modal-form > :is(.ai-note, .ai-key-status) { margin-top: 0; }
+/* After .ai-note on purpose: both match the warning note, and the later rule must keep its colour. */
+.ai-note-warn { padding: 8px 10px; border-radius: var(--radius-md); border: 1px solid color-mix(in srgb, var(--warn, var(--fix)) 45%, transparent); background: var(--warn-soft, var(--fix-soft)); color: var(--fg-2); font-size: var(--fs-sm); }
 .ai-note-warn strong { color: var(--fg); }
-.ai-note { margin-top: 10px; font-size: 11.5px; color: var(--fg-4); }
-.ai-badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px; background: var(--bg-3); color: var(--fg-3); font-size: 10.5px; line-height: 16px; }
+.ai-badge { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: var(--radius-full); background: var(--bg-3); color: var(--fg-3); font-size: var(--fs-xs); line-height: 16px; }
 
-.ai-explain { min-height: 120px; max-height: 64vh; overflow: auto; padding-bottom: 8px; }
+/* The modal body is the only scroller: an inner max-height nested a second scrollbar and pushed the footer away at 1024x640. */
+.ai-explain { min-height: 120px; padding-bottom: 8px; }
 .ai-markdown { padding: 4px 2px; max-width: none; }
+/* Headings stay under the modal title in the hierarchy; the document scale belongs to file previews.
+   Two classes outrank `.md-preview h1` whatever order the sheets load in. */
+.md-preview.ai-markdown :is(h1, h2, h3, h4) { font-size: var(--fs-md); font-weight: 600; border: 0; padding: 0; margin: 14px 0 4px; }
+.md-preview.ai-markdown > :first-child { margin-top: 0; }
+.md-preview.ai-markdown > :last-child { margin-bottom: 0; }
 
 .ai-working-bar { display: flex; align-items: center; gap: 6px; padding: 6px 10px; border-bottom: 1px solid var(--border); }
-.ai-working-label { font-size: 10px; font-weight: 600; letter-spacing: .08em; color: var(--fg-4); margin-right: auto; }
+.ai-working-label { font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0; color: var(--fg-3); margin-right: auto; }
 
-.ai-compose { display: flex; flex-direction: column; gap: 8px; max-height: 66vh; overflow: auto; padding-bottom: 16px; }
+.ai-compose { display: flex; flex-direction: column; gap: 8px; padding-bottom: 16px; }
 .ai-groups { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
-.ai-group, .ai-dropped { border: 1px solid var(--border); border-radius: 8px; padding: 10px; background: var(--bg-2); }
+.ai-group, .ai-dropped { border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 10px; background: var(--bg-2); }
 .ai-dropped { border-style: dashed; }
 .ai-group-head { display: flex; align-items: center; gap: 4px; margin-bottom: 6px; }
-.ai-group-title { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--fg-3); margin-right: auto; }
-.ai-message { width: 100%; font-family: var(--font-mono); font-size: 12px; resize: vertical; }
-.ai-message.invalid { border-color: var(--rem); }
+.ai-group-head .diff-tool-btn { min-height: 24px; display: inline-flex; align-items: center; justify-content: center; }
+/* Two sizes in a card: the group title at --fs-md, files and units at --fs-sm. */
+.ai-group-title { font-size: var(--fs-md); font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--fg); margin-right: auto; }
+.ai-message { width: 100%; font-family: var(--font-mono); font-size: var(--fs-sm); resize: vertical; }
+.ai-message.invalid { border-color: var(--danger); }
 .ai-files { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
-.ai-file-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.ai-file-row { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); }
 .ai-file-path { font-family: var(--font-mono); color: var(--fg-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: auto; }
 .ai-unit { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 14px; }
-.ai-unit-toggle { display: flex; gap: 10px; flex: 1; min-width: 0; background: none; border: 0; padding: 2px 0; color: var(--fg-3); font-size: 11.5px; text-align: left; cursor: pointer; }
+.ai-unit-toggle { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; min-height: 24px; background: none; border: 0; padding: 3px 0; color: var(--fg-3); font-size: var(--fs-sm); text-align: left; cursor: pointer; }
 .ai-unit-toggle:hover { color: var(--fg); }
 .ai-unit-label { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ai-unit-stat .add { color: var(--add); }
-.ai-unit-stat .rem { color: var(--rem); }
-.ai-patch { flex-basis: 100%; margin: 4px 0 6px; padding: 8px; max-height: 260px; overflow: auto; background: var(--bg-1, var(--bg)); border-radius: 6px; font-size: 11px; line-height: 1.45; white-space: pre; }
-.ai-move { font-size: 11px; padding: 1px 4px; background: var(--bg-3); color: var(--fg-2); border: 1px solid var(--border); border-radius: 4px; max-width: 220px; }
-.ai-skip-hooks { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-3); margin-right: auto; }
-.ai-problem { font-size: 11.5px; color: var(--rem); }
+.ai-unit-stat .add { color: var(--added); }
+.ai-unit-stat .rem { color: var(--removed); }
+.ai-patch { flex-basis: 100%; margin: 4px 0 6px; padding: 8px; max-height: 260px; overflow: auto; background: var(--bg); border-radius: var(--radius-md); font-size: var(--fs-xs); line-height: 1.45; white-space: pre; }
+/* The compose "Move to" select is a system select (form-input), compacted to the card's 24px row. */
+select.form-input.ai-move { height: 24px; max-width: 200px; font-size: var(--fs-xs); padding: 0 24px 0 8px; background-position: calc(100% - 13px) 50%, calc(100% - 8px) 50%; }
+/* One "Move to…" per row made a second column: it shows on the row under the pointer or the keyboard. */
+.ai-file-row > .ai-move, .ai-unit > .ai-move { opacity: 0; }
+.ai-file-row:is(:hover, :focus-within) > .ai-move, .ai-unit:is(:hover, :focus-within) > .ai-move { opacity: 1; }
+.ai-skip-hooks { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--fg-3); margin-right: auto; }
+.ai-problem { font-size: var(--fs-sm); color: var(--danger); }
 
 .ai-conflict { padding: 8px 12px; border-top: 1px solid var(--border); }
 .ai-conflict-bar { display: flex; align-items: center; gap: 10px; }
 .ai-conflict-toggle { margin-left: auto; white-space: nowrap; flex-shrink: 0; }
-.ai-conflict-hint { font-size: 11px; color: var(--fg-4); }
-.ai-conflict-hunk { margin-top: 10px; border: 1px solid var(--border); border-radius: 8px; padding: 8px; }
-.ai-conflict-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--fg-2); }
+.ai-conflict-suggest { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.ai-conflict-hint { font-size: var(--fs-xs); color: var(--fg-3); }
+.ai-conflict-hunk { margin-top: 10px; border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 8px; }
+.ai-conflict-head { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); color: var(--fg-2); }
 .ai-conflict-head > span:first-child { margin-right: auto; }
 .ai-conflict-sides { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
-.ai-side pre { margin: 0; padding: 6px; max-height: 200px; overflow: auto; background: var(--bg-2); border-radius: 4px; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.ai-side-title { font-size: 10.5px; font-weight: 600; color: var(--fg-3); margin-bottom: 2px; }
-.ai-side-suggestion pre { outline: 1px solid var(--accent-soft, var(--border)); }
-.ai-explanation { margin-top: 6px; font-size: 12px; color: var(--fg-2); }
-.ai-confidence { font-size: 10.5px; padding: 0 6px; border-radius: 8px; line-height: 16px; }
-.ai-confidence-high { background: rgba(60, 180, 100, 0.18); color: var(--add); }
-.ai-confidence-medium { background: rgba(220, 170, 40, 0.18); color: var(--warn, #c99a1b); }
-.ai-confidence-low { background: rgba(220, 60, 60, 0.16); color: var(--rem); }
-.ai-accept { padding: 2px 10px; font-size: 11.5px; }
+.ai-side pre { margin: 0; padding: 6px; max-height: 200px; overflow: auto; background: var(--bg-2); border-radius: var(--radius-sm); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-side-title { font-size: var(--fs-xs); font-weight: 600; color: var(--fg-3); margin-bottom: 2px; }
+.ai-side-suggestion pre { outline: 1px solid var(--border-strong); }
+.ai-explanation { margin-top: 6px; font-size: var(--fs-sm); color: var(--fg-2); }
+.ai-confidence { font-size: var(--fs-xs); padding: 0 6px; border-radius: var(--radius-full); line-height: 16px; }
+.ai-confidence-high { background: color-mix(in srgb, var(--added) 14%, transparent); color: var(--added); }
+.ai-confidence-medium { background: var(--warn-soft, var(--fix-soft)); color: var(--warn, var(--fix)); }
+.ai-confidence-low { background: color-mix(in srgb, var(--removed) 14%, transparent); color: var(--removed); }
+.ai-accept { padding: 2px 10px; font-size: var(--fs-sm); }
 
 .ai-styles { display: flex; flex-direction: column; gap: 8px; }
-.ai-style-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
-.ai-style-tab { padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-3); font-size: 12px; cursor: pointer; }
-.ai-style-tab.active { border-color: var(--accent); color: var(--fg); background: var(--accent-soft, var(--bg-3)); }
-.ai-presets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; }
-.ai-preset { font-size: 12.5px; }
-.ai-preset-hint { margin-left: 6px; font-size: 11px; color: var(--fg-4); }
-.ai-custom { min-height: 60px; resize: vertical; font-size: 12px; }
-.ai-style-footer { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.ai-style-footer .ai-preset-hint { flex: 1; margin: 0; }
-.ai-max-tokens { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-3); }
-.ai-max-tokens input { width: 100px; }
+/* One row: the short tab names fit; a narrow window scrolls the row instead of orphaning a tab below. */
+.ai-style-tabs { display: inline-flex; flex-wrap: nowrap; overflow-x: auto; max-width: 100%; align-self: flex-start; gap: 2px; padding: 2px; border: 0; border-radius: var(--radius-md); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border); }
+.ai-style-tab { height: 28px; padding: 0 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--fg-3); font-size: var(--fs-sm); font-weight: 500; white-space: nowrap; cursor: pointer; }
+.ai-style-tab:hover:not(.active) { color: var(--fg-2); }
+.ai-style-tab.active { background: var(--seg-active-bg, var(--bg-3)); color: var(--fg); box-shadow: var(--elev-1); }
+.ai-style-panel { display: flex; flex-direction: column; gap: 8px; }
+.ai-presets { display: flex; flex-direction: column; gap: 8px; }
+/* No left margin here: the shared switch-hint rule already starts the caption under the label text; adding one doubled the indent. */
+.ai-preset > .settings-hint { margin: 2px 0 0; }
+.ai-custom { min-height: 60px; resize: vertical; font-size: var(--fs-sm); }
+/* A count, not an identifier: the UI font, with even digits. */
+.ai-max-tokens-field > .form-input { width: 120px; font-variant-numeric: tabular-nums; }
 
 /* Model picker (Settings · AI). */
 .model-label-row { display: flex; align-items: center; gap: 8px; }
 .model-label-row .form-label { margin-bottom: 0; }
-.model-list-status { margin-left: auto; font-size: 11px; color: var(--fg-4); }
-.model-small-btn { padding: 2px 8px; font-size: 11px; }
+.model-list-status { margin-left: auto; font-size: var(--fs-xs); color: var(--fg-3); }
+/* The 28px tier of heading-row actions; 24px at 11px was a fourth button size in the dialog. */
+.model-small-btn { padding: 0 10px; min-height: 28px; font-size: var(--fs-sm); }
 .model-key-note { margin-top: 4px; }
 .model-combobox { position: relative; margin-top: 6px; }
 .model-list {
   position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 30;
   max-height: 300px; overflow: auto; padding: 4px;
-  border: 1px solid var(--border-strong); border-radius: 8px;
-  background: var(--bg-2); box-shadow: 0 8px 24px oklch(0 0 0 / 0.3);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+  background: var(--bg-2); box-shadow: var(--shadow-md);
 }
-.model-group-label { padding: 6px 6px 2px; font-size: 10px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--fg-4); }
-.model-option { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 5px; font-size: 12px; color: var(--fg-2); cursor: pointer; }
-.model-option.active { background: var(--accent-soft); color: var(--fg); }
+.model-group-label { padding: 6px 6px 2px; font-size: var(--fs-xs); font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--fg-3); }
+.model-option { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: var(--radius-sm); font-size: var(--fs-sm); color: var(--fg-2); cursor: pointer; }
+.model-option.active { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); }
 .model-option.current .model-option-name { font-weight: 600; }
 .model-option-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.model-option-id { margin-right: auto; min-width: 0; font-family: var(--font-mono); font-size: 10.5px; color: var(--fg-4); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-option-id { margin-right: auto; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-xs); color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .model-option-name:last-child, .model-option-name + .model-badge { margin-right: auto; }
-.model-badge { flex: none; padding: 0 5px; border-radius: 8px; background: var(--bg-3); color: var(--fg-3); font-size: 10px; line-height: 15px; }
+.model-badge { flex: none; padding: 0 5px; border-radius: var(--radius-full); background: var(--bg-3); color: var(--fg-3); font-size: var(--fs-2xs); line-height: 15px; }
 .model-badge.free { background: var(--feat-soft); color: var(--feat); }
-.model-empty { padding: 8px 6px; font-size: 12px; color: var(--fg-4); }
+.model-empty { padding: 8px 6px; font-size: var(--fs-sm); color: var(--fg-3); }
 .model-warning {
   display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 10px;
-  border-radius: 6px; font-size: 12px; color: var(--fix); background: var(--fix-soft);
+  border-radius: var(--radius-md); font-size: var(--fs-sm); color: var(--fix); background: var(--fix-soft);
 }
 .model-warning span { margin-right: auto; }
 .model-warning code { font-family: var(--font-mono); }
 
 .ai-progress .spinner { width: 16px; height: 16px; flex: none; }
 .ai-progress .btn-secondary { margin-left: auto; }
-.ai-error { display: flex; flex-direction: column; gap: 4px; white-space: normal; }
-.ai-error strong { color: var(--removed, var(--rem)); font-size: 12.5px; }
-.ai-error-hint { color: var(--fg-2); }
-.ai-error-detail { color: var(--fg-4); font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.ai-error-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }

@@ -14,7 +14,7 @@
 :root[data-line-numbers="off"] .dv-lines.with-blame .dv-row { grid-template-columns: 120px 0 0 18px 1fr; }
 :root[data-line-numbers="off"] .dv-srow { grid-template-columns: 0 minmax(0, 1fr) 0 minmax(0, 1fr); }
 :root[data-line-numbers="off"] .fv-code-row { grid-template-columns: 0 1fr; }
-:root[data-line-numbers="off"] .fv-blame-run { grid-template-columns: 240px 1fr; }
+:root[data-line-numbers="off"] .fv-blame-run { grid-template-columns: var(--bl-w, 240px) 1fr; }
 :root[data-line-numbers="off"] .fv-blame-row { grid-template-columns: 0 1fr; }
 :root[data-line-numbers="off"] .dv-ln { padding: 0; overflow: hidden; }
 
@@ -24,6 +24,21 @@
 /* Shrinks and wraps: as a rigid block it pushed its last buttons (History, Blame, External diff) out of the panel. */
 .diff-toolbar-right { flex-wrap: wrap; row-gap: 4px; flex-shrink: 1; min-width: 0; }
 .diff-tool-btn.icon { min-width: 26px; padding-left: 6px; padding-right: 6px; }
+/* One tier class on the pair: hiding or wrapping never leaves one chevron without the other. */
+.diff-nav-pair { display: inline-flex; gap: 2px; flex-shrink: 0; }
+/* A toggle that is on but folded into "…" still shows on the bar. */
+.tb-overflow.has-active { position: relative; }
+/* On ::before: polish.css gives ::after to the 24px hit area, which drew over the dot. */
+.tb-overflow.has-active::before { content: ""; position: absolute; top: 1px; right: 1px; width: 6px; height: 6px; border-radius: 50%; background: var(--fg); box-shadow: 0 0 0 2px var(--bg-2); pointer-events: none; }
+/* Split refused in a narrow pane: dimmed, no hover fill, its title says why. */
+.diff-seg-btn[aria-disabled="true"], .diff-seg-btn[aria-disabled="true"]:hover { color: var(--fg-4); background: transparent; cursor: default; }
+/* A pickable diff line takes keyboard focus: the ring sits inside the row, which spans the scroller's width. */
+.dv-row.selectable:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* A narrow pane keeps the bar on one row: the path gives way before the controls wrap.
+   Three classes outrank layout.css's ".dv-toolbar > .dv-file-path", which loads later. */
+@container dv (max-width: 760px) {
+  .dv .dv-toolbar > .dv-file-path { flex: 1 1 72px; min-width: 72px; }
+}
 
 /* ── Syntax tokens (@lezer/highlight classHighlighter) ────────────────────── */
 :root {
@@ -38,16 +53,17 @@
   --tok-meta: oklch(0.74 0.08 30);
   --tok-punct: var(--fg-3);
 }
+/* Darker light tokens: at least 4.5:1 on the word-diff add/remove tints, not only on the plain background. */
 [data-theme="light"] {
-  --tok-keyword: oklch(0.48 0.18 305);
-  --tok-string: oklch(0.47 0.13 145);
-  --tok-string2: oklch(0.50 0.17 25);
-  --tok-number: oklch(0.52 0.14 60);
-  --tok-comment: oklch(0.55 0.02 250);
-  --tok-type: oklch(0.48 0.10 200);
-  --tok-function: oklch(0.47 0.15 255);
-  --tok-property: oklch(0.42 0.08 250);
-  --tok-meta: oklch(0.50 0.10 30);
+  --tok-keyword: oklch(0.44 0.18 305);
+  --tok-string: oklch(0.42 0.13 145);
+  --tok-string2: oklch(0.45 0.17 25);
+  --tok-number: oklch(0.46 0.14 60);
+  --tok-comment: oklch(0.48 0.02 250);
+  --tok-type: oklch(0.43 0.10 200);
+  --tok-function: oklch(0.42 0.15 255);
+  --tok-property: oklch(0.40 0.08 250);
+  --tok-meta: oklch(0.45 0.10 30);
 }
 .tok-keyword, .tok-modifier, .tok-controlKeyword, .tok-operatorKeyword { color: var(--tok-keyword); }
 .tok-string, .tok-inserted, .tok-character, .tok-attributeValue { color: var(--tok-string); }
@@ -69,45 +85,85 @@
 .fv { display: flex; flex-direction: column; }
 .fv-head { align-items: flex-start; }
 .fv-path { font-family: var(--font-mono); font-weight: 500; }
-.fv-tabs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; }
+/* One segmented control style across the app (track + quiet segments, raised active segment). */
+.fv-tabs {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px; flex-wrap: wrap;
+  border: 0; border-radius: var(--radius-md); background: var(--bg-2); box-shadow: inset 0 0 0 1px var(--border);
+}
 .fv-tab {
   cursor: pointer;
-  font: inherit; font-size: 11.5px; padding: 3px 10px; border-radius: var(--radius-md);
-  border: 1px solid var(--border); background: var(--bg-2); color: var(--fg-2);
+  font: inherit; font-size: var(--fs-sm); font-weight: 500; height: 24px; padding: 0 10px; border-radius: var(--radius-sm);
+  border: 0; background: transparent; color: var(--fg-3);
 }
-.fv-tab:hover { background: var(--bg-3); color: var(--fg); }
-.fv-tab.active { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-soft-2); }
-.fv-rev {
-  margin-left: 8px; font-family: var(--font-mono); font-size: 11px; color: var(--fg-3);
-  padding: 1px 6px; border-radius: 8px; background: var(--bg-3);
-}
-.fv-rev-reset { border: none; background: transparent; color: var(--fg-2); cursor: pointer; font: inherit; font-size: 11.5px; text-decoration: underline; text-underline-offset: 2px; }
-.fv-rev-reset:hover { color: var(--fg); }
+.fv-tab:hover:not(:disabled) { color: var(--fg-2); }
+.fv-tab:disabled { color: var(--fg-disabled, var(--fg-4)); cursor: not-allowed; }
+.fv-tab.active, .fv-tab[aria-pressed="true"], .fv-tab[aria-selected="true"] { background: var(--seg-active-bg, var(--bg-3)); color: var(--fg); box-shadow: var(--elev-1); }
+.fv-tabs-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.fv-tabs-row > .fv-tabs { flex: 0 0 auto; width: auto; }
+.fv-rev-group { flex-shrink: 0; }
+.fv-tabs-row > .dv-close { margin-left: auto; }
+/* The missing-file state offers its own "Show working tree version" button: no second link in the header. */
+.fv:has(.fv-missing) .fv-rev-reset { display: none; }
+.fv-missing-path { font-family: var(--font-mono); font-size: 0.95em; color: var(--fg-2); }
+
+/* Compare dialog: the body column can shrink, so long lines scroll inside it instead of widening the modal. */
+.compare-layout { grid-template-columns: minmax(180px, 240px) minmax(0, 1fr); }
+.compare-body { overflow: auto; min-width: 0; }
+/* The diff column: file header on top, the scrolling body under it. */
+.compare-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.compare-pane > .compare-body { flex: 1; min-height: 0; }
+/* One scroller: the layout fits the body (up to 65vh) and its two columns scroll inside it, the modal body never does. */
+.modal-body:has(> .compare-layout) { overflow: hidden; display: flex; flex-direction: column; }
+.modal-body > .compare-layout { flex: 0 1 65vh; height: auto; min-height: 0; }
 .fv > .dv-content, .fv > .fv-history { flex: 1; min-height: 0; }
 .fv-file-meta { font-size: 11.5px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.fv-encoding { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--fg-3); }
-.fv-encoding select { height: 24px; padding: 0 6px; font-size: 11.5px; width: auto; max-width: 170px; }
+/* Compact: the label is for screen readers (the select's title names it), the selected value is the visible part. */
+.fv-encoding { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--fg-3); }
+/* A compact select ("UTF-8 ▾"): the meta line no longer repeats the encoding, so this is where it is read.
+   Sized to the chosen option; the cap keeps a long name from crowding the bar. It keeps a resting border, so it reads as
+   a control before it is hovered. */
+.fv-encoding select.form-input {
+  height: 24px; padding: 0 20px 0 6px; font-size: var(--fs-sm); width: auto; field-sizing: content; max-width: 200px; text-overflow: ellipsis;
+  border-color: var(--control-border, var(--border-strong)); background-color: transparent; color: var(--fg-2);
+  background-position: calc(100% - 11px) 50%, calc(100% - 6px) 50%;
+}
+.fv-encoding select.form-input:hover:not(:disabled) { color: var(--fg); }
+.fv-encoding select.form-input:focus-visible { border-color: var(--focus-ring); }
 
 /* ── History ──────────────────────────────────────────────────────────────── */
 .fv-history { display: grid; grid-template-columns: minmax(220px, 30%) 1fr; }
-.fv-history-list { overflow-y: auto; border-right: 1px solid var(--border); background: var(--bg-2); scrollbar-width: thin; outline: none; }
+.fv-history-list { overflow-y: auto; border-right: 1px solid var(--border); background: var(--bg-2); outline: none; }
 .fv-commit {
   width: 100%; display: flex; flex-direction: column; gap: 2px; text-align: left;
   padding: 6px 12px; border: none; border-bottom: 1px solid var(--border); background: transparent;
   color: var(--fg-2); cursor: pointer; font: inherit;
 }
 .fv-commit:hover { background: var(--bg-3); }
-.fv-commit.active { background: var(--accent-soft); color: var(--fg); }
+.fv-commit.active { background: var(--selection-bg, color-mix(in srgb, var(--focus-ring) 16%, var(--bg))); color: var(--fg); }
+.fv-commit.active:hover { background: var(--selection-bg-hover, color-mix(in srgb, var(--focus-ring) 22%, var(--bg))); }
 .fv-commit-msg { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fv-commit-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--fg-3); min-width: 0; white-space: nowrap; }
 .fv-commit-meta > * { flex-shrink: 0; }
 .fv-commit-meta > .fv-author { flex-shrink: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.fv-history-error { grid-column: 1 / -1; }
+/* A narrow list cut the author to "Sam …": line 2 keeps age and SHA, the author stays in the row's tooltip. */
+.fv-history-list { container: fv-history-list / inline-size; }
+@container fv-history-list (max-width: 200px) {
+  .fv-commit-meta > :is(.fv-author, .fv-author-dot) { display: none; }
+}
+/* The diff header names a commit: its subject in the UI face, like the list beside it, not in path mono. */
+.dv-toolbar > .fh-subject { flex: 1 1 160px; min-width: 0; font-family: var(--font-ui); font-size: var(--fs-md); font-weight: 500; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fv-history .dv-toolbar .diff-toolbar-right { flex-wrap: wrap; overflow: visible; justify-content: flex-end; }
 .fv-commit-rename { font-size: 11px; color: var(--fg-4); font-family: var(--font-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fv-sha { margin-left: auto; font-family: var(--font-mono); color: var(--fg-4); }
-.fv-status { font-family: var(--font-mono); font-size: 10px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: var(--bg-3); }
+/* fg-4 drops under 4.5:1 on the selection background. */
+.active .fv-sha { color: var(--fg-3); }
+/* No fill: the light "D" letter on bg-3 fell to 4.24:1. */
+.fv-status { font-family: var(--font-mono); font-size: 10px; font-weight: 600; padding: 0 4px; border-radius: 3px; background: none; }
 .fv-status-A { color: var(--added); }
 .fv-status-D { color: var(--removed); }
+/* Hovered history rows are bg-3, where the light --removed gave 4.24; the badge ink of the staging list passes there. */
+:root[data-theme="light"]:not([data-palette]) .fv-status-D { color: #a20519; }
 .fv-status-R, .fv-status-C { color: var(--fix); }
 .fv-more { margin: 8px 12px; }
 
@@ -115,7 +171,7 @@
 .fv-code-row { display: grid; grid-template-columns: 52px 1fr; }
 .fv-code-row.fv-row-selected { background: color-mix(in oklch, var(--focus-ring) 16%, transparent); }
 .fv-code-row .dv-code, .fv-blame-row .dv-code { padding-left: 10px; }
-.fv-blame-run { display: grid; grid-template-columns: clamp(170px, 26%, 280px) 1fr; border-top: 1px solid var(--border); }
+.fv-blame-run { display: grid; border-top: 1px solid var(--border); }
 .fv-blame-run:first-child { border-top: none; }
 .fv-blame-rows { min-width: 0; }
 .fv-blame-row { display: grid; grid-template-columns: 52px 1fr; }
@@ -123,7 +179,7 @@
 .fv-blame-gutter {
   padding: 0 8px; overflow: clip; white-space: nowrap;
   font-family: var(--font-ui); font-size: 11px; line-height: var(--code-line); color: var(--fg-3); background: var(--bg-2); user-select: none;
-  box-shadow: inset 3px 0 0 color-mix(in oklch, var(--accent) calc(var(--heat, 0) * 100%), var(--border));
+  box-shadow: inset 3px 0 0 color-mix(in oklch, var(--fg-3) calc(var(--heat, 0) * 100%), var(--border));
 }
 .fv-blame-note { position: sticky; top: 0; display: flex; gap: 6px; align-items: baseline; }
 .fv-blame-gutter.clickable { cursor: pointer; }
@@ -133,13 +189,27 @@
 .fv-blame-author { color: var(--fg-2); max-width: 90px; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
 .fv-blame-age { color: var(--fg-4); flex-shrink: 0; }
 .fv-blame-msg { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+/* Attribution and line numbers stay pinned while the code scrolls sideways (find reveals a match far right).
+   A sticky offset cannot follow a percentage of the run, hence a fixed gutter width; two classes outrank
+   layout.css's narrow-pane column. */
+.fv-blame-lines { --bl-w: 240px; }
+.fv-blame-lines .fv-blame-run { grid-template-columns: var(--bl-w) 1fr; }
+.fv-blame-gutter { position: sticky; left: 0; z-index: 2; }
+.fv-blame-row .dv-ln { position: sticky; left: var(--bl-w); z-index: 1; background: var(--bg); }
+/* At 150px the author alone is read whole; age and subject stay in the gutter's tooltip. */
+@container dv (max-width: 760px) {
+  .fv-blame-lines { --bl-w: 150px; }
+  .fv-blame-age, .fv-blame-age + .fv-blame-msg { display: none; }
+  .fv-blame-author { max-width: none; flex-shrink: 1; min-width: 0; }
+}
 
 /* ── Markdown preview ─────────────────────────────────────────────────────── */
 .md-preview { padding: 16px 24px; max-width: 900px; font-size: 13.5px; line-height: 1.6; color: var(--fg-2); }
 .md-preview h1, .md-preview h2, .md-preview h3, .md-preview h4 { color: var(--fg); margin: 1.2em 0 0.5em; line-height: 1.3; }
 .md-preview h1 { font-size: 1.7em; border-bottom: 1px solid var(--border); padding-bottom: 0.2em; }
 .md-preview h2 { font-size: 1.35em; border-bottom: 1px solid var(--border); padding-bottom: 0.2em; }
-.md-preview a { color: var(--accent-2); }
+.md-preview a { color: var(--fg-2); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--fg-4); }
+.md-preview a:hover { color: var(--fg); }
 .md-preview code { font-family: var(--code-font, var(--font-mono)); font-size: 0.9em; background: var(--bg-2); padding: 1px 4px; border-radius: 3px; }
 .md-preview pre { background: var(--bg-2); padding: 10px 12px; border-radius: var(--radius-md); overflow: auto; }
 .md-preview pre code { background: none; padding: 0; }
@@ -147,17 +217,26 @@
 .md-preview table { border-collapse: collapse; }
 .md-preview th, .md-preview td { border: 1px solid var(--border); padding: 4px 8px; }
 .md-preview img { max-width: 100%; }
-.md-image-placeholder { color: var(--fg-4); font-style: italic; }
+.md-image-placeholder { color: var(--fg-4); font-style: normal; }
 
 /* ── Image diff ───────────────────────────────────────────────────────────── */
 .img-diff { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; min-height: 100%; }
 .img-diff-bar { display: flex; align-items: center; gap: 12px; }
 .img-diff-slider { display: inline-flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--fg-3); }
+/* Ink like the app's other native controls, not the browser's default blue. */
+.img-diff-slider input[type="range"] { accent-color: var(--fg); }
 .img-diff-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .img-diff-pane { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
-.img-diff-pane figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--fg-3); }
-.img-diff-pane.del figcaption span:first-child { color: var(--removed); }
-.img-diff-pane.add figcaption span:first-child { color: var(--added); }
+/* Captions in ink; the side is told by a small status dot, not by red and green text. */
+.img-diff-pane figcaption { display: flex; justify-content: space-between; gap: 8px; font-size: var(--fs-xs); color: var(--fg-3); }
+.img-diff-pane:is(.del, .add) figcaption span:first-child { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-2); }
+.img-diff-pane:is(.del, .add) figcaption span:first-child::before { content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
+.img-diff-pane.del figcaption span:first-child::before { background: var(--removed); }
+.img-diff-pane.add figcaption span:first-child::before { background: var(--added); }
+/* A file with no previous version: the image alone, centred, its size under it. */
+.img-diff.single .img-diff-sides { grid-template-columns: minmax(0, 1fr); justify-items: center; }
+.img-diff.single .img-diff-pane { max-width: 100%; flex-direction: column-reverse; }
+.img-diff.single figcaption { justify-content: center; }
 .img-diff-meta { font-family: var(--font-mono); color: var(--fg-4); }
 .img-diff-frame, .img-diff-overlay {
   display: flex; align-items: center; justify-content: center; padding: 8px; border-radius: var(--radius-md);
@@ -182,24 +261,35 @@
 .fv-editor .cm-selectionBackground, .fv-editor .cm-editor.cm-focused .cm-selectionBackground { background: color-mix(in oklch, var(--accent) 30%, transparent) !important; }
 
 /* ── Commit details: per-file actions ─────────────────────────────────────── */
-.files-changed-actions { display: inline-flex; gap: 4px; justify-content: flex-end; opacity: 0; transition: opacity 120ms; }
+/* Badge, path, stat: the stat sits at the right edge; the hover actions cover it instead of holding an empty column. */
+.files-changed .row { position: relative; grid-template-columns: 18px minmax(0, 1fr) auto; gap: 8px; }
+.files-changed .fc-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-changed .fc-stat { display: inline-flex; justify-content: flex-end; gap: 4px; font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.files-changed-actions { display: inline-flex; gap: 4px; justify-content: flex-end; opacity: 0; transition: opacity 120ms; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); padding-left: 8px; background: var(--bg-2); }
 .files-changed .row:hover .files-changed-actions, .files-changed-actions:focus-within { opacity: 1; }
 .files-changed-actions .diff-tool-btn { padding: 0 6px; font-size: 11px; }
 
 /* Disabled primary actions read as unavailable, not as errors. */
-.diff-tool-btn.accent:disabled { background: var(--bg-2); color: var(--fg-4); border-color: var(--border); }
+.diff-tool-btn.accent:is(:disabled, [aria-disabled="true"]) { background: var(--bg-2); color: var(--fg-4); border-color: var(--border); cursor: default; }
+/* The editor's Save while dirty: the primary fill at the bar's button size. */
+.fv-editor-bar .btn-primary.fv-editor-save { padding: 3px 10px; font-size: 11.5px; border: 1px solid transparent; }
+.fv-editor-bar .diff-tool-btn.is-ghost { background: transparent; border-color: transparent; }
+.fv-editor-bar .diff-tool-btn.is-ghost:hover:not(:disabled) { background: var(--bg-3); }
 .fv-editor .cm-scroller::-webkit-scrollbar-corner { background: var(--bg); }
 
 /* Find bar of the read-only code views. */
-/* The zero-height anchor sits between the toolbar and the body: the bar floats over the body's top-right corner, never over the toolbar controls. */
-.find-anchor { position: relative; height: 0; flex-shrink: 0; z-index: 5; }
-.find-anchor ~ .dv-body { scroll-padding-top: 40px; }
-.find-bar { position: absolute; top: 4px; right: 16px; z-index: 5; display: flex; align-items: center; gap: 4px; max-width: calc(100% - 32px); padding: 4px 6px; background: var(--bg-2); border: 1px solid var(--border-strong); border-radius: var(--radius-md, 6px); box-shadow: var(--shadow-md); }
-.find-bar:has(.find-input.invalid) { border-color: var(--fix); }
-.find-input { flex: 0 1 220px; min-width: 80px; height: 26px; }
-.find-input.invalid { border-color: var(--fix); box-shadow: 0 0 0 1px var(--fix); }
-.find-count { min-width: 64px; font-size: 11.5px; color: var(--fg-3); white-space: nowrap; }
-.find-count.none { color: var(--fix); }
+/* Docked between the toolbar and the body at every width: floating, it covered the rows a match had scrolled under it. */
+.find-anchor { position: relative; flex-shrink: 0; }
+.find-bar { display: flex; align-items: center; gap: 4px; padding: 4px 8px; background: var(--bg-2); border-bottom: 1px solid var(--border); }
+.find-input { flex: 0 1 220px; min-width: 80px; height: 24px; }
+/* One control height on the bar, as on the graph filter. */
+.find-bar .diff-tool-btn, .filter-nav { height: 24px; min-width: 24px; }
+/* One cue for "No matches": the input border; the count and the bar stay neutral. */
+.find-input.invalid { border-color: var(--fix); }
+.find-count { min-width: 64px; font-size: var(--fs-sm); color: var(--fg-3); white-space: nowrap; }
+.find-count.none { color: var(--fg-3); }
+/* The graph filter says "No matches" in the same neutral ink: an empty result is not an error (beats tokens.css's red). */
+.filter-search .filter-matches.none { color: var(--fg-3); }
 .find-case { font-weight: 600; }
 /* Neutral yellow, away from the add (green) and remove (red) line colours. */
 ::highlight(gitsu-find) { background-color: color-mix(in oklch, oklch(0.85 0.16 95) 45%, transparent); color: inherit; }
@@ -217,11 +307,72 @@
 .cm-search label { position: relative; display: inline-flex; align-items: center; height: 26px; padding: 0 8px; border: 1px solid var(--border); border-radius: 4px; color: var(--fg-3); cursor: pointer; user-select: none; }
 .cm-search label:hover { color: var(--fg); }
 .cm-search label input[type=checkbox] { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.cm-search label:has(input:checked) { background: var(--fix-soft); border-color: var(--fix); color: var(--fg); }
+.cm-search label:has(input:checked) { background: var(--bg-3); border-color: var(--border-strong); color: var(--fg); }
 .cm-search label:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .cm-search [name=close] { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; background: none; border: 1px solid transparent; border-radius: 4px; color: var(--fg-3); font-size: 16px; line-height: 1; cursor: pointer; position: static; margin-left: auto; }
 .cm-search [name=close]:hover { background: var(--bg-3); color: var(--fg); }
 .cm-search [name=close]:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .cm-search input.cm-textfield { flex: 1 1 140px; min-width: 100px; max-width: 260px; }
-.cm-searchMatch { background-color: color-mix(in oklch, var(--fix) 35%, transparent); }
-.cm-searchMatch.cm-searchMatch-selected { background-color: color-mix(in oklch, var(--accent) 55%, transparent); }
+/* Like FindBar: UI type and 24px controls, only the typed query in mono. CodeMirror's base theme (".ͼ2 .cm-panel.cm-search …",
+   80% labels, an absolute close button) outranks the rules above, hence the longer selectors. */
+:is(.fv-editor, .mt-output-host) .cm-editor .cm-panel.cm-search { font-family: var(--font-ui); font-size: var(--fs-sm); padding: 4px 8px; gap: 4px; }
+:is(.fv-editor, .mt-output-host) .cm-editor .cm-panel.cm-search :is(input, button, label) { margin: 0; font-family: var(--font-ui); font-size: var(--fs-sm); height: 24px; }
+:is(.fv-editor, .mt-output-host) .cm-editor .cm-panel.cm-search input.cm-textfield { font-family: var(--font-mono); }
+:is(.fv-editor, .mt-output-host) .cm-editor .cm-panel.cm-search [name=close] { position: static; order: 99; margin-left: auto; width: 24px; height: 24px; font-size: var(--fs-lg); }
+/* An opaque warm fill under primary text: syntax colours on a translucent yellow fell to 3.7:1.
+   Three classes beat CodeMirror's scoped theme rules, which are injected after this sheet. */
+.cm-editor .cm-content .cm-searchMatch { background-color: color-mix(in oklch, var(--warn) 28%, var(--bg)); }
+.cm-editor .cm-content .cm-searchMatch, .cm-editor .cm-content .cm-searchMatch * { color: var(--fg); }
+.cm-editor .cm-content .cm-searchMatch.cm-searchMatch-selected { background-color: oklch(0.82 0.17 70); }
+.cm-editor .cm-content .cm-searchMatch.cm-searchMatch-selected, .cm-editor .cm-content .cm-searchMatch.cm-searchMatch-selected * { color: oklch(0.2 0.02 70); }
+
+/* Load errors with a title (diff, file history, file view): the title names what failed, the icon sits on its line. */
+.load-error-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+/* The title is the headline, the message the detail: never the reverse. */
+.load-error-title { font-size: var(--fs-md); font-weight: 600; color: var(--fg); }
+.load-error-body > .load-error-text { color: var(--fg-3); }
+.load-error-body > .load-error-btn { align-self: flex-start; margin-top: 8px; }
+.load-error:has(> .load-error-body) { align-items: flex-start; }
+.load-error:has(> .load-error-body) > .load-error-icon { margin-top: 2px; }
+
+/* Loading in the diff and file views: the shared spinner and its text, faded in late so a fast load never flashes. */
+.dv-loading { color: var(--fg-3); animation: gitsu-fadein 120ms 150ms both; }
+
+/* A warning in ink with a warn mark: --fix is the hue of "fix" commits, not a caution colour. */
+.dv-notice { color: var(--fg-2); background: none; font-size: var(--fs-xs); box-shadow: inset 2px 0 0 var(--warn); }
+
+/* "Restore files…" sits beside ×, out of the meta line, which stays one line (author cut first) instead of wrapping. */
+.dv-head > .dv-restore-btn { flex: none; height: 20px; font-size: var(--fs-xs); }
+.dv[data-mode="commit"] .dv-head-main > .dv-meta { flex-wrap: nowrap; min-width: 0; white-space: nowrap; overflow: clip; overflow-clip-margin: 4px; }
+.dv[data-mode="commit"] .dv-head-main > .dv-meta > * { flex-shrink: 0; }
+.dv[data-mode="commit"] .dv-head-main > .dv-meta > .dv-author { flex-shrink: 1; }
+.dv-meta-files { display: inline-flex; align-items: center; gap: inherit; }
+/* The combined diff has one header: the range is the title, the totals its quieter meta line. */
+.dv[data-mode="range"] .dv-head-main > .dv-subject { font-size: var(--fs-md); font-weight: 600; }
+.dv[data-mode="range"] .dv-head-main > .dv-meta { font-size: var(--fs-sm); color: var(--fg-2); }
+/* Who wrote the commit outranks the parents and the file count, which the file list beside it repeats.
+   The author's floor applies only here: unscoped, it padded short names at every width. */
+/* The dot moved into the parents group (4px gap): it keeps the meta line's 6px on its right. */
+.dv-parents > .dv-dot { margin-right: 2px; }
+@container dv (max-width: 760px) {
+  .dv[data-mode="commit"] .dv-head-main > .dv-meta > .dv-author { min-width: 8ch; }
+  .dv[data-mode="commit"] .dv-head .dv-parents,
+  .dv[data-mode="commit"] .dv-head .dv-meta-files { display: none; }
+  /* Inline blame keeps the author only: the date did not fit beside it. */
+  .dv-blame-date { display: none; }
+}
+
+/* The fingerprint stays one value on one line: cut with an ellipsis, the whole of it in the title. */
+.sig-panel .sig-fpr-line { display: flex; min-width: 0; white-space: pre; word-break: normal; }
+.sig-panel .sig-fpr { font: inherit; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* A selected line keeps its add / remove tint (which side it changes matters when staging): the selection is the bar plus
+   an overlay, over tokens.css's flat fill. */
+.dv-row.selected {
+  background-color: transparent; box-shadow: inset 3px 0 0 var(--focus-ring);
+  background-image: linear-gradient(color-mix(in oklch, var(--focus-ring) 18%, transparent), color-mix(in oklch, var(--focus-ring) 18%, transparent));
+}
+.dv-row.selected.add { background-color: color-mix(in oklch, var(--added) 10%, transparent); }
+.dv-row.selected.del { background-color: color-mix(in oklch, var(--removed) 10%, transparent); }
+.dv-row.selected.add > .dv-ln { background-image: linear-gradient(color-mix(in oklch, var(--focus-ring) 18%, transparent), color-mix(in oklch, var(--focus-ring) 18%, transparent)), linear-gradient(color-mix(in oklch, var(--added) 12%, transparent), color-mix(in oklch, var(--added) 12%, transparent)); }
+.dv-row.selected.del > .dv-ln { background-image: linear-gradient(color-mix(in oklch, var(--focus-ring) 18%, transparent), color-mix(in oklch, var(--focus-ring) 18%, transparent)), linear-gradient(color-mix(in oklch, var(--removed) 12%, transparent), color-mix(in oklch, var(--removed) 12%, transparent)); }

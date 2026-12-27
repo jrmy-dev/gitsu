@@ -49,6 +49,19 @@ export function changeSummary(c: { staged?: number; unstaged?: number; untracked
   return parts.join(' · ');
 }
 
+/** Positions in `text` covered by a search term (case-insensitive substrings, terms lowercased): a match row marks them. */
+export function termHits(text: string, terms: string[]): number[] {
+  const lower = text.toLowerCase();
+  const hits = new Set<number>();
+  for (const t of terms) {
+    if (!t) continue;
+    for (let i = lower.indexOf(t); i >= 0; i = lower.indexOf(t, i + t.length)) {
+      for (let k = i; k < i + t.length; k++) hits.add(k);
+    }
+  }
+  return [...hits].sort((a, b) => a - b);
+}
+
 /** Counts of a working-tree snapshot: conflicted files are listed apart, untracked files ride in `unstaged`. */
 export function snapshotSummary(w: { staged: unknown[]; unstaged: { status: WorkdirStatus }[]; conflicted: unknown[] }): string {
   const untracked = w.unstaged.filter(e => e.status === 'Untracked').length;
@@ -251,8 +264,8 @@ export function refSubject(g: RefGroup, sha: string): DragRef | null {
 export function describeRefGroup(g: RefGroup): string {
   switch (g.kind) {
     case 'branch': return g.remotes.length
-      ? `${g.label} (local + ${g.remotes.join(', ')})${g.isHead ? ' — HEAD' : ''}`
-      : `${g.label} (local)${g.isHead ? ' — HEAD' : ''}`;
+      ? `${g.label} (local + ${g.remotes.join(', ')})${g.isHead ? ' · HEAD' : ''}`
+      : `${g.label} (local)${g.isHead ? ' · HEAD' : ''}`;
     case 'remote': return `${g.label} (remote)`;
     case 'tag':    return `${g.label} (tag)`;
     case 'stash':  return g.label;

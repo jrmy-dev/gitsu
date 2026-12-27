@@ -13,15 +13,18 @@ import { hooksPathPlaceholder, hooksPathUpdate } from '../../utils/hooksPath';
 import type { ConfigValue } from '../../utils/gitConfig';
 
 const onOff = (v: boolean) => (v ? 'on' : 'off');
+const PULL_MODE_OPTIONS: Record<PullMode, string> = { 'ff-only': 'Fast-forward only', merge: 'Merge', rebase: 'Rebase' };
+const fieldId = (label: string) => `repo-${label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
 
 /** Follow the global setting (`null`), or force on / off for this repository. */
 function TriState(props: { label: string; value: boolean | null; fallback: boolean; fallbackLabel?: string; onChange: (v: boolean | null) => void }): JSX.Element {
+  // Label above the control, like the text fields of this dialog: one layout instead of two.
   return (
-    <label class="repo-setting-row">
-      <span>{props.label}</span>
+    <>
+      <label class="form-label" for={fieldId(props.label)}>{props.label}</label>
       <select
-        class="form-input"
-        style="width:200px"
+        id={fieldId(props.label)}
+        class="form-input w-md"
         value={props.value === null ? 'default' : onOff(props.value)}
         onChange={e => { const v = e.currentTarget.value; props.onChange(v === 'default' ? null : v === 'on'); }}
       >
@@ -29,7 +32,7 @@ function TriState(props: { label: string; value: boolean | null; fallback: boole
         <option value="on" selected={props.value === true}>On</option>
         <option value="off" selected={props.value === false}>Off</option>
       </select>
-    </label>
+    </>
   );
 }
 
@@ -113,7 +116,7 @@ export function RepoSettingsDialog(props: { repoId: string }) {
       onSubmit={save}
       footer={
         <>
-          <button class="btn-secondary" style="margin-right:auto" disabled={busy()} onClick={() => { setDraft(DEFAULT_REPO_SETTINGS); setTargetsText(''); }} title="Clear every override of this repository">Reset overrides</button>
+          <button class="btn-secondary repo-settings-reset" disabled={busy()} onClick={() => { setDraft(DEFAULT_REPO_SETTINGS); setTargetsText(''); }} title="Clear every override of this repository">Reset overrides</button>
           <button class="btn-secondary" disabled={busy()} onClick={closeModal}>Cancel</button>
           <button class="btn-primary" disabled={busy() || loaded.loading || !!targetsError()} onClick={save}>Save</button>
         </>
@@ -121,7 +124,7 @@ export function RepoSettingsDialog(props: { repoId: string }) {
     >
       <div class="modal-form repo-settings">
         <p class="modal-hint">
-          These values apply to this repository only and win over Settings; "Same as Settings" follows the matching global setting. They are kept by Gitsu, not in the repository.
+          These values apply to this repository only and win over Settings; “Same as Settings” follows the matching global setting. They are kept by Gitsu, not in the repository.
         </p>
 
         <h3 class="settings-section-title">Commit</h3>
@@ -148,7 +151,7 @@ export function RepoSettingsDialog(props: { repoId: string }) {
         </p>
 
         <h3 class="settings-section-title">Hooks</h3>
-        <label class="form-label" for="repo-hooks-path">Hooks directory</label>
+        <label class="form-label" for="repo-hooks-path">Directory</label>
         <div class="lc-row">
           <input
             id="repo-hooks-path"
@@ -163,20 +166,18 @@ export function RepoSettingsDialog(props: { repoId: string }) {
         <p class="settings-hint">Writes <code>core.hooksPath</code> in this repository's <code>.git/config</code>, which Git and Gitsu both use to find hooks. Absolute, <code>~/…</code> or relative to the working tree; Reset removes the key.</p>
 
         <h3 class="settings-section-title">Pull</h3>
-        <label class="repo-setting-row">
-          <span>Default pull mode</span>
-          <select
-            class="form-input"
-            style="width:200px"
-            value={draft().pull_mode ?? 'default'}
-            onChange={e => { const v = e.currentTarget.value; patch({ pull_mode: v === 'default' ? null : v as PullMode }); }}
-          >
-            <option value="default" selected={draft().pull_mode === null}>{`Same as Settings (${PULL_MODE_LABELS[g().pull_mode]})`}</option>
-            <For each={['ff-only', 'merge', 'rebase'] as PullMode[]}>{(m) => <option value={m} selected={draft().pull_mode === m}>{PULL_MODE_LABELS[m]}</option>}</For>
-          </select>
-        </label>
-        <TriState label="Download Git LFS objects after a pull" value={draft().lfs_auto_pull} fallback={true} fallbackLabel="Gitsu default" onChange={v => patch({ lfs_auto_pull: v })} />
-        <TriState label="Update submodules after a checkout or pull" value={draft().auto_update_submodules} fallback={g().submodule_auto_update} onChange={v => patch({ auto_update_submodules: v })} />
+        <label class="form-label" for="repo-pull-mode">Default pull mode</label>
+        <select
+          id="repo-pull-mode"
+          class="form-input w-md"
+          value={draft().pull_mode ?? 'default'}
+          onChange={e => { const v = e.currentTarget.value; patch({ pull_mode: v === 'default' ? null : v as PullMode }); }}
+        >
+          <option value="default" selected={draft().pull_mode === null}>{`Same as Settings (${PULL_MODE_LABELS[g().pull_mode]})`}</option>
+          <For each={['ff-only', 'merge', 'rebase'] as PullMode[]}>{(m) => <option value={m} selected={draft().pull_mode === m}>{PULL_MODE_OPTIONS[m]}</option>}</For>
+        </select>
+        <TriState label="Download Git LFS objects after a pull" value={draft().lfs_auto_pull} fallback={true} fallbackLabel="Default" onChange={v => patch({ lfs_auto_pull: v })} />
+        <TriState label="Update submodules after checkout and pull" value={draft().auto_update_submodules} fallback={g().submodule_auto_update} onChange={v => patch({ auto_update_submodules: v })} />
         <TriState label="Fetch submodules when fetching" value={draft().fetch_submodules} fallback={g().submodule_fetch_recursive} onChange={v => patch({ fetch_submodules: v })} />
         <p class="settings-hint">Only initialized submodules are updated or fetched; a failure is reported as a warning.</p>
 
@@ -184,12 +185,12 @@ export function RepoSettingsDialog(props: { repoId: string }) {
         <label class="form-label" for="repo-targets">Target branches</label>
         <input
           id="repo-targets"
-          class="form-input mono"
-          placeholder={g().conflict_prediction_targets.trim() ? `Same as Settings: ${g().conflict_prediction_targets}` : 'main, release/2.0'}
+          class="form-input mono w-lg"
+          placeholder="main, develop"
           value={targetsText()}
           onInput={e => setTargetsText(e.currentTarget.value)}
         />
-        <Show when={targetsError()} fallback={<p class="settings-hint">The branches the current branch is compared with; empty: Settings › Git › Target branches, else the remote's default branch.</p>}>
+        <Show when={targetsError()} fallback={<p class="settings-hint">The branches the current branch is compared with; empty: <button class="link-btn" type="button" onClick={() => openModal('settings', 'git')}>Settings › Git</button> › Target branches, else the remote's default branch.</p>}>
           <p class="settings-hint error" role="alert">{targetsError()}</p>
         </Show>
 

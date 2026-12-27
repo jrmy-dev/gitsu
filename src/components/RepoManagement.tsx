@@ -12,13 +12,13 @@ import {
   workspaceEditorRequested, workspaces, type Workspace,
 } from '../stores/repoLibrary';
 import { endTask, upsertTask } from '../stores/taskStore';
-import { isRepoBusy, MISSING_FOLDER } from '../gitActions';
+import { isRepoBusy } from '../gitActions';
 import { confirm } from './ConfirmDialog';
 import { showToast } from './Toast';
 import { errorMessage, toastError } from '../utils/errorHandler';
 import { formatRelativeSecs, middleTruncatePath, pathKey } from '../utils/shellUtils';
 import {
-  IDLE_BULK, bulkCounts, bulkReducer, filterLibrary, nextBulkItem, sortLibrary, withoutHidden,
+  IDLE_BULK, bulkCounts, bulkReducer, filterLibrary, hasNoRemote, nextBulkItem, sortLibrary, withRemotes, withoutHidden,
   type BulkAction, type BulkOp, type LibraryRepo, type SortKey,
 } from '../utils/repoManagement';
 import { WorkspaceEditor, workspaceIcon, type WorkspaceDraft } from './modals/WorkspaceEditor';
@@ -26,8 +26,9 @@ import { Markdown } from './Markdown';
 import {
   COLUMN_IDS, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH, parseColumnWidths, resizeColumn, statusBlockWidth, workspaceColorOf, type ColumnId, type ColumnWidths,
 } from '../utils/columnWidths';
-import { workspaceColumns } from './workspaceColumns';
+import { columnsFor, workspaceColumns } from './workspaceColumns';
 import { Icon } from '../icons';
+import { OverflowMenu } from './OverflowMenu';
 import '../styles/lifecycle.css';
 
 type SectionKind = 'favorites' | 'open' | 'recent' | 'project' | 'workspace';
@@ -90,10 +91,10 @@ export function RepoManagement(): JSX.Element {
       if (typeof file !== 'string') return;
       const parsed = await invoke<CodeWorkspaceFile>('cmd_parse_code_workspace', { file });
       if (!parsed.repos.length) {
-        showToast(`No Git repository in ${parsed.name}`, 'warn', parsed.skipped.length ? `${parsed.skipped.length} folder(s) are missing or not repositories.` : undefined);
+        showToast(`No Git repository in ${parsed.name}`, 'warn', parsed.skipped.length ? `${parsed.skipped.length} folder${parsed.skipped.length === 1 ? ' is' : 's are'} missing or not repositories.` : undefined);
         return;
       }
-      if (parsed.skipped.length) showToast(`${parsed.skipped.length} folder(s) skipped`, 'warn', parsed.skipped.slice(0, 3).join('\n'));
+      if (parsed.skipped.length) showToast(`${parsed.skipped.length} folder${parsed.skipped.length === 1 ? '' : 's'} skipped`, 'warn', parsed.skipped.slice(0, 3).join('\n'));
       setEditing({ ws: null, draft: { name: parsed.name, repos: parsed.repos } });
     } catch (e) {
       toastError(e, 'Could not import the workspace file');
@@ -199,8 +200,16 @@ export function RepoManagement(): JSX.Element {
 
   // ── Bulk ──────────────────────────────────────────────────────────────────
 
-  async function runBulk(op: BulkOp, repos: LibraryRepo[]) {
-    if (bulk().running || repos.length === 0) return;
+  // A repository with no remote has nothing to fetch or pull: left out rather than listed as a failure.
+  const syncable = (all: LibraryRepo[]) => withRemotes(all, Object.fromEntries(all.map(r => [pathKey(r.path), summaryOf(r.path)])));
+  /** Bulk buttons show only when they would act on something: a remote to sync with, a repository not open yet. */
+  const anySyncable = (all: LibraryRepo[]) => syncable(all).length > 0;
+  const anyClosed = (all: LibraryRepo[]) => all.some(r => !openTabFor(r.path));
+
+  async function runBulk(op: BulkOp, all: LibraryRepo[]) {
+    const repos = op === 'open' ? all : syncable(all);
+    if (bulk().running || all.length === 0) return;
+    if (repos.length === 0) { showToast(`${OP_LABEL[op]} all: none of these repositories has a remote`, 'info'); return; }
     dispatch({ type: 'start', op, repos });
     const taskId = `bulk-${op}`;
     for (let item = nextBulkItem(bulk()); item; item = nextBulkItem(bulk())) {
@@ -244,7 +253,7 @@ export function RepoManagement(): JSX.Element {
 
   async function deleteWorkspace(ws: Workspace) {
     const ok = await confirm({
-      title: `Delete workspace ${ws.name}?`,
+      title: `Delete workspace “${ws.name}”?`,
       message: 'The workspace is removed from Gitsu. Its repositories and files are not touched. This cannot be undone.',
       confirmLabel: 'Delete workspace',
       dangerConfirm: true,
@@ -268,11 +277,11 @@ export function RepoManagement(): JSX.Element {
     const isOpen = () => !!openTabFor(rp.repo.path);
     const gone = () => s()?.available === false;
     return (
-      <div class="rm-row" role="listitem" classList={{ selected: readmeFor()?.path === rp.repo.path }}>
-        <button class="rm-fav" aria-pressed={isFavorite(rp.repo.path)} title={isFavorite(rp.repo.path) ? 'Remove from favorites' : 'Add to favorites'} onClick={() => toggleFavorite(rp.repo)}>
-          {isFavorite(rp.repo.path) ? '★' : '☆'}
+      <div class="rm-row" role="listitem" classList={{ selected: readmeFor()?.path === rp.repo.path, missing: gone() }}>
+        <button class="rm-fav" aria-label="Favorite" aria-pressed={isFavorite(rp.repo.path)} title={isFavorite(rp.repo.path) ? 'Remove from favorites' : 'Add to favorites'} onClick={() => toggleFavorite(rp.repo)}>
+          {Icon.star(14, isFavorite(rp.repo.path))}
         </button>
-        <button class="rm-main" onClick={() => openOne(rp.repo.path).catch(e => toastError(e, `Could not open ${rp.repo.name}`))} title={`Open ${rp.repo.path}`}>
+        <button class="rm-main" onClick={() => openOne(rp.repo.path).catch(e => toastError(e, `Could not open ${rp.repo.name}`))} data-tip={`Open ${middleTruncatePath(rp.repo.path, Infinity)}`}>
           <span class="rm-name">
             <Show when={wsColor(rp.repo.path)}>
               {(c) => <span class="rm-ws-dot" style={{ background: c().color }} title={`Workspace ${c().name}`} role="img" aria-label={`Workspace ${c().name}`} />}
@@ -286,35 +295,44 @@ export function RepoManagement(): JSX.Element {
               <Show when={sum().available} fallback={<span class="rm-missing rm-status-wide">Folder not found</span>}>
                 <span class="mono rm-branch" title="Current branch">{sum().branch}</span>
                 <span class="rm-col-changes">
-                  <Show when={sum().dirty}><span class="rm-dirty" title={`${sum().changes} changed file${sum().changes === 1 ? '' : 's'} in the working tree`}>● {sum().changes}</span></Show>
+                  <Show when={sum().dirty}><span class="rm-dirty" title={`${sum().changes} changed file${sum().changes === 1 ? '' : 's'} in the working tree`}>{sum().changes} changed</span></Show>
                 </span>
                 <span class="mono rm-col-sync">
-                  <Show when={sum().ahead || sum().behind}><span title="Commits ahead (↑) / behind (↓) the upstream">↑{sum().ahead} ↓{sum().behind}</span></Show>
+                  {/* A zero side says nothing (the status bar drops it too). */}
+                  <Show when={sum().ahead || sum().behind}><span data-tip={`${sum().ahead} to push · ${sum().behind} to pull`}>{[sum().ahead ? `↑${sum().ahead}` : '', sum().behind ? `↓${sum().behind}` : ''].filter(Boolean).join(' ')}</span></Show>
                 </span>
-                <span class="lc-dim rm-col-fetch" title={sum().last_fetch ? 'Time since the last fetch' : 'This repository has not been fetched yet'}>
-                  {sum().last_fetch ? formatRelativeSecs(sum().last_fetch) : 'not fetched'}
+                <span class="lc-dim rm-col-fetch" title={hasNoRemote(sum()) ? 'This repository has no remote to fetch from' : sum().last_fetch ? 'Time since the last fetch' : 'This repository has not been fetched yet'}>
+                  {hasNoRemote(sum()) ? 'No remote' : sum().last_fetch ? formatRelativeSecs(sum().last_fetch) : 'Never fetched'}
                 </span>
               </Show>
             )}
           </Show>
         </span>
         <span class="rm-actions">
-          <button class="btn-secondary rm-btn" disabled={!!busyOp() || bulk().running || gone()} title={gone() ? MISSING_FOLDER : undefined} onClick={() => void syncOne(rp.repo, 'fetch')}>{busyOp() === 'fetch' ? 'Fetching…' : 'Fetch'}</button>
-          <button class="btn-secondary rm-btn" disabled={!!busyOp() || bulk().running || gone()} title={gone() ? MISSING_FOLDER : 'Fast-forward only'} onClick={() => void syncOne(rp.repo, 'pull')}>{busyOp() === 'pull' ? 'Pulling…' : 'Pull'}</button>
-          <button
-            class="btn-secondary rm-btn"
-            aria-pressed={readmeFor()?.path === rp.repo.path}
-            disabled={gone()}
-            title={gone() ? MISSING_FOLDER : 'Preview the README of this repository'}
-            onClick={() => setReadmeFor(readmeFor()?.path === rp.repo.path ? null : rp.repo)}
-          >README</button>
-          <Show when={gone()} fallback={
-            <button class="btn-secondary rm-btn" title="Show in the file manager" onClick={() => invoke('cmd_reveal_path', { path: rp.repo.path }).catch(e => toastError(e, 'Could not open the folder'))}>Reveal</button>
+          {/* A folder that is gone has two real next steps; Fetch, Pull and README could only ever be disabled. */}
+          <Show when={!gone()} fallback={
+            <>
+              <button class="btn-secondary rm-btn" title="Pick the folder this repository moved to" onClick={() => void locateGone(rp.repo)}>Locate…</button>
+              <Show when={rp.kind !== 'open'}>
+                <button class="btn-secondary rm-btn" title={rp.kind === 'recent' ? 'Remove from recents' : 'Remove from favorites'} onClick={() => forget(rp.repo)}>Remove from list</button>
+              </Show>
+            </>
           }>
-            <button class="btn-secondary rm-btn" title="Pick the folder this repository moved to" onClick={() => void locateGone(rp.repo)}>Locate…</button>
-          </Show>
-          <Show when={rp.kind === 'recent' || (rp.kind === 'favorites' && gone())}>
-            <button class="btn-secondary rm-btn rm-btn-icon" title={rp.kind === 'recent' ? 'Remove from recents' : 'Remove from favorites'} aria-label="Remove from the list" onClick={() => forget(rp.repo)}>×</button>
+            {/* No remote: nothing to fetch or pull, so no buttons that could only fail. */}
+            <Show when={!hasNoRemote(s())}>
+              <button class="btn-secondary rm-btn" disabled={!!busyOp() || bulk().running} onClick={() => void syncOne(rp.repo, 'fetch')}>{busyOp() === 'fetch' ? 'Fetching…' : 'Fetch'}</button>
+              <button class="btn-secondary rm-btn" disabled={!!busyOp() || bulk().running} title="Fast-forward only" onClick={() => void syncOne(rp.repo, 'pull')}>{busyOp() === 'pull' ? 'Pulling…' : 'Pull'}</button>
+            </Show>
+            <button
+              class="btn-secondary rm-btn"
+              aria-pressed={readmeFor()?.path === rp.repo.path}
+              title="Preview the README of this repository"
+              onClick={() => setReadmeFor(readmeFor()?.path === rp.repo.path ? null : rp.repo)}
+            >README</button>
+            <button class="btn-secondary rm-btn" title="Show in the file manager" onClick={() => invoke('cmd_reveal_path', { path: rp.repo.path }).catch(e => toastError(e, 'Could not open the folder'))}>Reveal</button>
+            <Show when={rp.kind === 'recent'}>
+              <button class="btn-secondary rm-btn rm-btn-icon" title="Remove from recents" aria-label="Remove from the list" onClick={() => forget(rp.repo)}>{Icon.cross(12)}</button>
+            </Show>
           </Show>
         </span>
       </div>
@@ -328,12 +346,21 @@ export function RepoManagement(): JSX.Element {
       <section class="rm-section" aria-label={sp.title}>
         <header class="rm-section-head">
           <h2 class="rm-section-title">{sp.title} <span class="lc-dim">{shown().length}</span></h2>
-          {sp.extra}
-          <span class="rm-section-bulk">
-            <button class="btn-secondary rm-btn" disabled={bulk().running || !shown().length} onClick={() => void runBulk('fetch', shown())}>Fetch all</button>
-            <button class="btn-secondary rm-btn" disabled={bulk().running || !shown().length} title="Fast-forward only" onClick={() => void runBulk('pull', shown())}>Pull all</button>
-            <button class="btn-secondary rm-btn" disabled={bulk().running || !shown().length} onClick={() => void runBulk('open', shown())}>Open all</button>
-          </span>
+          {/* Bulk actions on an empty section would only ever be disabled. The section's own control (a project folder's
+              Remove) ends the same right-aligned group, so the header has one cluster of buttons, not two. */}
+          <Show when={shown().length > 0 || sp.extra}>
+            <span class="rm-section-bulk">
+              <Show when={shown().length > 0 && anySyncable(shown())}>
+                <button class="btn-secondary rm-btn" disabled={bulk().running} onClick={() => void runBulk('fetch', shown())}>Fetch all</button>
+                <button class="btn-secondary rm-btn" disabled={bulk().running} data-tip="Fast-forward only" onClick={() => void runBulk('pull', shown())}>Pull all</button>
+              </Show>
+              <Show when={shown().length > 0 && anyClosed(shown())}>
+                {/* "all" only when there is more than one to open. */}
+                <button class="btn-secondary rm-btn" disabled={bulk().running} onClick={() => void runBulk('open', shown())}>{shown().filter(r => !openTabFor(r.path)).length === 1 ? 'Open' : 'Open all'}</button>
+              </Show>
+              {sp.extra}
+            </span>
+          </Show>
         </header>
         <div role="list">
           <For each={shown()} fallback={<div class="repo-picker-empty">{sp.empty}</div>}>
@@ -367,10 +394,11 @@ export function RepoManagement(): JSX.Element {
             Show hidden ({hidden().size})
           </label>
         </Show>
-        <button class="btn-secondary" onClick={() => { close(); openModal('repo-picker'); }}>Open…</button>
-        <button class="btn-secondary" onClick={() => { close(); openModal('repo-picker', 'clone'); }}>Clone…</button>
-        <button class="btn-secondary" onClick={() => { close(); openModal('init-repo'); }}>New…</button>
-        <button class="btn-secondary" onClick={close} title="Back to the repository (Esc)">Close</button>
+        {/* Quiet text buttons: the view's subject is the list below, these lead elsewhere. */}
+        <button class="btn-secondary btn-ghost" onClick={() => { close(); openModal('repo-picker'); }}>Open…</button>
+        <button class="btn-secondary btn-ghost" onClick={() => { close(); openModal('repo-picker', 'clone'); }}>Clone…</button>
+        <button class="btn-secondary btn-ghost" onClick={() => { close(); openModal('init-repo'); }}>New…</button>
+        <button class="modal-close-btn" onClick={close} aria-label="Close repository management" title="Back to the repository (Esc)">{Icon.cross(14)}</button>
       </header>
 
       <Show when={bulk().op}>
@@ -380,7 +408,8 @@ export function RepoManagement(): JSX.Element {
             <div class="rm-bulk" role="status">
               <div class="lc-row">
                 <strong>{OP_LABEL[op()]} all</strong>
-                <span class="lc-dim">{c().finished}/{c().total} · {c().done} done{c().failed ? ` · ${c().failed} failed` : ''}{c().skipped ? ` · ${c().skipped} skipped` : ''}</span>
+                {/* One count at a time: progress while running, the outcome once finished. */}
+                <span class="lc-dim">{bulk().running ? `${c().finished}/${c().total}` : `${c().done} done${c().failed ? ` · ${c().failed} failed` : ''}${c().skipped ? ` · ${c().skipped} skipped` : ''}`}</span>
                 <span style="margin-left:auto" />
                 <Show when={bulk().running} fallback={<button class="btn-secondary rm-btn" onClick={() => dispatch({ type: 'dismiss' })}>Dismiss</button>}>
                   <button class="btn-secondary rm-btn" disabled={bulk().cancelRequested} onClick={() => dispatch({ type: 'cancel' })}>
@@ -388,12 +417,17 @@ export function RepoManagement(): JSX.Element {
                   </button>
                 </Show>
               </div>
-              <div class="lc-progress-bar"><div class="lc-progress-fill" style={{ width: `${c().total ? (c().finished / c().total) * 100 : 0}%` }} /></div>
-              <ul class="rm-bulk-list">
-                <For each={bulk().items.filter(i => i.status !== 'pending')}>
-                  {(i) => <li classList={{ failed: i.status === 'failed' }}><span class={`rm-bulk-${i.status}`}>{i.status === 'running' ? '…' : i.status === 'done' ? '✓' : i.status === 'failed' ? '✕' : '–'}</span> {i.name}<Show when={i.message}> — <span class="lc-dim">{i.message}</span></Show></li>}
-                </For>
-              </ul>
+              {/* Once finished, the count line is the outcome: no full bar, and only the rows that did not succeed (each table row already says "just now"). */}
+              <Show when={bulk().running}>
+                <div class="lc-progress-bar"><div class="lc-progress-fill" style={{ width: `${c().total ? (c().finished / c().total) * 100 : 0}%` }} /></div>
+              </Show>
+              <Show when={bulk().items.some(i => (bulk().running ? i.status !== 'pending' : i.status === 'failed' || i.status === 'skipped'))}>
+                <ul class="rm-bulk-list">
+                  <For each={bulk().items.filter(i => (bulk().running ? i.status !== 'pending' : i.status === 'failed' || i.status === 'skipped'))}>
+                    {(i) => <li classList={{ failed: i.status === 'failed' }}><span class={`rm-bulk-${i.status}`}>{i.status === 'running' ? Icon.spinner(11) : i.status === 'done' ? Icon.check(11) : i.status === 'failed' ? Icon.cross(11) : null}</span> {i.name}<Show when={i.message}> · <span class="lc-dim">{i.message}</span></Show></li>}
+                  </For>
+                </ul>
+              </Show>
             </div>
           );
         }}
@@ -404,7 +438,7 @@ export function RepoManagement(): JSX.Element {
         <span class="rm-status">
           <For each={COLUMN_IDS}>
             {(id) => (
-              <span class={id === 'branch' ? 'rm-branch rm-colcell' : `rm-col-${id} rm-colcell`} title={id === 'changes' ? 'Uncommitted changes in the working tree' : id === 'sync' ? 'Commits to push (up) and to pull (down)' : undefined}>
+              <span class={id === 'branch' ? 'rm-branch rm-colcell' : `rm-col-${id} rm-colcell`} data-tip={id === 'changes' ? 'Uncommitted changes in the working tree' : id === 'sync' ? 'Commits to push and to pull' : undefined}>
                 {COLUMN_LABEL[id]}
                 <span
                   class="rm-resizer"
@@ -433,9 +467,9 @@ export function RepoManagement(): JSX.Element {
           </div>
         </Show>
         <Show when={!nothingMatches()}>
-        <Section title="Favorites" kind="favorites" repos={favorites()} empty="Star a repository (☆) to keep it here." />
+        <Section title="Favorites" kind="favorites" repos={favorites()} empty="Star a repository to keep it here." />
         <Section title="Open" kind="open" repos={openOnly()} empty={openList().length ? 'All open repositories are favorites.' : 'No repository is open.'} />
-        <Section title="Recent" kind="recent" repos={recentOnly()} empty="Repositories you open appear here." />
+        <Section title="Recent" kind="recent" repos={recentOnly()} empty="Repositories you closed recently appear here." />
 
         <Show when={!query().trim() || scannedAll().some(r => view([r]).length > 0)}>
         <section class="rm-section" aria-label="Project folders">
@@ -445,7 +479,10 @@ export function RepoManagement(): JSX.Element {
               <Show when={scanning()} fallback={
                 <>
                   <button class="btn-secondary rm-btn" onClick={addFolder}>Add folder…</button>
-                  <button class="btn-secondary rm-btn" disabled={!projectFolders().length} onClick={rescan}>Rescan</button>
+                  {/* Nothing to rescan before a folder is added: no dead button. */}
+                  <Show when={projectFolders().length > 0}>
+                    <button class="btn-secondary rm-btn" onClick={rescan}>Rescan</button>
+                  </Show>
                 </>
               }>
                 <span class="lc-dim"><span class="spinner sb-task-spinner" /> Scanning…</span>
@@ -484,22 +521,27 @@ export function RepoManagement(): JSX.Element {
             <h2 class="rm-section-title">Workspaces <span class="lc-dim">{workspaces().length}</span></h2>
             <span class="rm-section-bulk">
               <button class="btn-secondary rm-btn" title="Create a workspace from the folders of a VS Code .code-workspace file" onClick={() => void importCodeWorkspace()}>Import .code-workspace…</button>
-              <button class="btn-secondary rm-btn" onClick={() => setEditing({ ws: null })}>{Icon.plus(11)} New workspace</button>
+              <button class="btn-secondary rm-btn" onClick={() => setEditing({ ws: null })}>{Icon.plus(11)} New workspace…</button>
             </span>
           </header>
           <div class="rm-ws-grid">
-            <For each={query().trim() ? workspaces().filter(matchesWs) : workspaces()} fallback={<div class="repo-picker-empty">Group repositories you work on together, then open or follow them at once.</div>}>
+            <For each={query().trim() ? workspaces().filter(matchesWs) : workspaces()} fallback={<div class="repo-picker-empty">Group repositories you work on together, then open them at once and see their status, pull requests and issues in one table.</div>}>
               {(ws) => (
-                <div class="rm-ws-card" classList={{ selected: selectedWs() === ws.id }} style={{ '--ws-color': ws.color ?? 'var(--accent)' }}>
+                <div class="rm-ws-card" classList={{ selected: selectedWs() === ws.id }} style={{ '--ws-color': ws.color ?? 'var(--fg-3)' }}>
                   <button class="rm-ws-main" onClick={() => setSelectedWs(selectedWs() === ws.id ? null : ws.id)} aria-pressed={selectedWs() === ws.id} title="Show the repositories of this workspace">
                     <span class="rm-ws-icon" aria-hidden="true">{workspaceIcon(ws.icon, 16)}</span>
                     <span class="rm-ws-name">{ws.name}</span>
                     <span class="lc-dim">{ws.repos.length} repositor{ws.repos.length === 1 ? 'y' : 'ies'}</span>
                   </button>
-                  <span class="lc-row">
-                    <button class="btn-secondary rm-btn" disabled={bulk().running || !ws.repos.length} title={ws.repos.length ? undefined : 'This workspace has no repository yet'} onClick={() => void runBulk('open', wsRepos(ws))}>Open all</button>
-                    <button class="btn-secondary rm-btn" onClick={() => setEditing({ ws })}>Edit</button>
-                    <button class="btn-secondary rm-btn" onClick={() => void deleteWorkspace(ws)}>Delete</button>
+                  {/* One visible action, as text; editing and deleting a workspace are rarer and wait in its menu. */}
+                  <span class="lc-row rm-ws-actions">
+                    <Show when={anyClosed(wsRepos(ws))}>
+                      <button class="btn-secondary btn-ghost rm-btn" disabled={bulk().running} onClick={() => void runBulk('open', wsRepos(ws))}>Open all</button>
+                    </Show>
+                    <OverflowMenu label={`More actions for ${ws.name}`} buttonClass="rm-ws-more" items={[
+                      { label: 'Edit…', onClick: () => setEditing({ ws }) },
+                      { label: 'Delete…', onClick: () => void deleteWorkspace(ws) },
+                    ]} />
                   </span>
                 </div>
               )}
@@ -507,28 +549,48 @@ export function RepoManagement(): JSX.Element {
           </div>
           <Show when={currentWs()}>
             {(ws) => {
-              const cols = workspaceColumns();
-              const template = cols.map(c => c.width).join(' ');
+              // Columns that depend on the workspace (hosted counts) stay hidden until their check answers: nothing flashes in and out.
+              const [cols, setCols] = createSignal(workspaceColumns().filter(c => !c.shownFor));
+              let shownId: string | null = null;
+              let check = 0;
+              createEffect(() => {
+                const id = ws().id;
+                const paths = ws().repos.map(r => r.path);
+                // Another workspace starts from the plain columns; an edit of this one keeps its columns while rechecking.
+                if (id !== shownId) { shownId = id; setCols(workspaceColumns().filter(c => !c.shownFor)); }
+                const mine = ++check;
+                void columnsFor(paths).then(next => { if (mine === check) setCols(next); });
+              });
+              const template = () => cols().map(c => c.width).join(' ');
               return (
-                <div class="rm-ws-overview" style={{ '--ws-color': ws().color ?? 'var(--accent)' }}>
+                <div class="rm-ws-overview" style={{ '--ws-color': ws().color ?? 'var(--fg-3)' }}>
                   <div class="lc-row">
-                    <h3 class="rm-section-title">{ws().name}</h3>
-                    <span class="rm-section-bulk">
-                      <button class="btn-secondary rm-btn" disabled={bulk().running || !ws().repos.length} onClick={() => void runBulk('fetch', wsRepos(ws()))}>Fetch all</button>
-                      <button class="btn-secondary rm-btn" disabled={bulk().running || !ws().repos.length} title="Fast-forward only" onClick={() => void runBulk('pull', wsRepos(ws()))}>Pull all</button>
-                    </span>
+                    <h3 class="rm-section-title"><Show when={ws().color}><span class="rm-ws-dot" style={{ background: 'var(--ws-color)' }} aria-hidden="true" /></Show>{ws().name}</h3>
+                    <Show when={anySyncable(wsRepos(ws()))}>
+                      <span class="rm-section-bulk">
+                        <button class="btn-secondary rm-btn" disabled={bulk().running} onClick={() => void runBulk('fetch', wsRepos(ws()))}>Fetch all</button>
+                        <button class="btn-secondary rm-btn" disabled={bulk().running} title="Fast-forward only" onClick={() => void runBulk('pull', wsRepos(ws()))}>Pull all</button>
+                      </span>
+                    </Show>
                   </div>
                   <div class="rm-table" role="table" aria-label={`Repositories of ${ws().name}`}>
-                    <div class="rm-tr rm-th" role="row" style={{ 'grid-template-columns': template }}>
-                      <For each={cols}>{(c) => <span role="columnheader">{c.label}</span>}</For>
+                    <div class="rm-tr rm-th" role="row" style={{ 'grid-template-columns': template() }}>
+                      <For each={cols()}>{(c) => <span role="columnheader">{c.label}</span>}</For>
                     </div>
                     <For each={ws().repos} fallback={<div class="repo-picker-empty">No repository in this workspace. Use Edit to add some.</div>}>
                       {(r) => {
                         requestSummary(r.path);
                         return (
-                          <button class="rm-tr" role="row" style={{ 'grid-template-columns': template }} onClick={() => openOne(r.path).catch(e => toastError(e, `Could not open ${r.name}`))} title={`Open ${r.path}`}>
-                            <For each={cols}>{(c) => <span role="cell">{c.render({ repo: r, summary: summaryOf(r.path) })}</span>}</For>
-                          </button>
+                          // A row keeps its row role for the table; the button in its first cell is what a keyboard or screen reader reaches.
+                          <div class="rm-tr" role="row" style={{ 'grid-template-columns': template() }} onClick={() => openOne(r.path).catch(e => toastError(e, `Could not open ${r.name}`))} data-tip={`Open ${middleTruncatePath(r.path, Infinity)}`}>
+                            <For each={cols()}>{(c, i) => (
+                              <span role="cell">
+                                <Show when={i() === 0} fallback={c.render({ repo: r, summary: summaryOf(r.path) })}>
+                                  <button class="rm-row-open" aria-label={`Open ${r.name}`}>{c.render({ repo: r, summary: summaryOf(r.path) })}</button>
+                                </Show>
+                              </span>
+                            )}</For>
+                          </div>
                         );
                       }}
                     </For>

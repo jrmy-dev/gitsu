@@ -16,7 +16,7 @@ describe('column widths', () => {
   });
 
   it('adds the gaps to the block width', () => {
-    expect(statusBlockWidth(DEFAULT_COLUMN_WIDTHS)).toBe(120 + 56 + 104 + 80 + 24);
+    expect(statusBlockWidth(DEFAULT_COLUMN_WIDTHS)).toBe(120 + 72 + 104 + 80 + 24);
   });
 
   it('finds the color of the first colored workspace holding a repository', () => {
