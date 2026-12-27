@@ -22,14 +22,14 @@
   }
   :root input[type="checkbox"]:disabled, :root input[type="radio"]:disabled { border-color: GrayText; opacity: 1; }
   :root input[type="checkbox"]:checked:disabled, :root input[type="radio"]:checked:disabled { background: GrayText; border-color: GrayText; }
-  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"],
-  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:hover:not(:disabled) { background: Canvas; border-color: CanvasText; }
-  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]::before { background: CanvasText; box-shadow: none; }
-  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked,
-  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) { background: Highlight; border-color: Highlight; }
-  :root :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked::before { background: HighlightText; }
+  :root :is(.settings-content, .sidebar-sections) .form-checkbox > input[type="checkbox"],
+  :root :is(.settings-content, .sidebar-sections) .form-checkbox > input[type="checkbox"]:hover:not(:disabled) { background: Canvas; border-color: CanvasText; }
+  :root :is(.settings-content, .sidebar-sections) .form-checkbox > input[type="checkbox"]::before { background: CanvasText; box-shadow: none; }
+  :root :is(.settings-content, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked,
+  :root :is(.settings-content, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) { background: Highlight; border-color: Highlight; }
+  :root :is(.settings-content, .sidebar-sections) .form-checkbox > input[type="checkbox"]:checked::before { background: HighlightText; }
   /* The light theme's off-knob ring (polish.css) outranks the reset above and would keep a non-system colour. */
-  :root[data-theme="light"] :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:not(:checked)::before { box-shadow: none; }
+  :root[data-theme="light"] :is(.settings-content, .sidebar-sections) .form-checkbox > input[type="checkbox"]:not(:checked)::before { box-shadow: none; }
 
   /* Swatches, status dots and lane dots are information, not decoration. */
   :root .theme-card-preview, :root .pr-state-dot, :root .hx-status, :root .hx-issue-dot, :root .pl-dot, :root .agent-status-dot, :root .provider-dot,

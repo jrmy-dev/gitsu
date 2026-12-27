@@ -37,17 +37,10 @@ describe('moveTagRemotePrompt', () => {
 
 describe('tagRewritePrompt', () => {
   const base = { name: 'v1', signed: false, target_sha: 'abcdef1234' };
-  it('converts a lightweight tag into an annotated one', () => {
-    const p = tagRewritePrompt({ ...base, annotated: false }, false);
-    expect(p.title).toBe('Make “v1” an annotated tag?');
-    expect(p.confirmLabel).toBe('Create annotated tag');
-    expect(p.message).toContain('abcdef1');
-    // What happens on remotes is its own quieter paragraph, without parentheticals.
-    expect(p.message.split('\n')[1]).toBe('Remotes keep the lightweight tag until you force push this one, or delete it there and push again.');
-  });
   it('re-creates an annotated tag and mentions signing changes', () => {
-    expect(tagRewritePrompt({ ...base, annotated: true }, true).message).toContain(', signed');
-    expect(tagRewritePrompt({ ...base, annotated: true, signed: true }, false).message).toContain(', unsigned');
-    expect(tagRewritePrompt({ ...base, annotated: true }, false).title).toBe('Re-create tag “v1”?');
+    expect(tagRewritePrompt(base, true).message).toContain(', signed');
+    expect(tagRewritePrompt({ ...base, signed: true }, false).message).toContain(', unsigned');
+    expect(tagRewritePrompt(base, false).title).toBe('Re-create tag “v1”?');
+    expect(tagRewritePrompt(base, false).message).toContain('abcdef1');
   });
 });

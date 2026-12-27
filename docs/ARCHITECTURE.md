@@ -239,6 +239,12 @@ The graph is computed in the frontend (`components/graph/laneLayout.ts`), as a p
 - Tauri rejects the frontend promise with that raw string (not an `Error`), so the UI always goes through `errorMessage(e)` and shows failures with `toastError(e, title)`.
 - Git subprocesses run with `GIT_TERMINAL_PROMPT=0`, stdin closed, `ssh -o BatchMode=yes` (unless the user configured their own SSH command, and never inside WSL, where the distribution's `core.sshCommand` applies), no console window on Windows, and a 10-minute timeout (an inactivity limit for LFS transfers and the pre-push hook), so they never use the interactive prompts; HTTPS credentials reach them only through a one-off credential helper fed by environment variables (`auth::CliCredentials`: the push's credential for the pre-push hook — only when that hook is exactly the one `git lfs install` writes, never for a user hook, which would pass it to every process it starts — and the stored provider token for the network LFS actions, pull / fetch with the fetch URL and push with the push URL) (worktrees, submodules and Git LFS cannot ask for credentials); a missing `git` binary yields an explicit "Git executable not found on PATH" message.
 
+### Interface rules
+
+- Red (danger buttons, red menu rows, red confirm) only where the action loses the user's work or Gitsu configuration for good: Undo cannot bring it back and Git keeps no copy (reflog, stash). Rebase, moving to the trash or closing a pull request use the normal confirm.
+- Controls that cannot serve in the current state are hidden, with one line saying why, rather than shown disabled; a control that becomes available again soon (busy, loading) stays and is disabled with its reason as tooltip.
+- Lines that can be picked in the diff and the merge tool keep the code's line height, under the 24 px of WCAG 2.5.8: a taller row would show about a fifth less code. This is a deliberate deviation: the same picks are available from the keyboard (in the diff, arrow keys, Space and Shift for a range; in the merge tool each line is a button), and the merge tool's Take buttons pick whole sides at full size.
+
 ### Persistence
 
 - One config directory from `dirs::config_dir()` + `gitsu` (`%APPDATA%\gitsu`, `~/Library/Application Support/gitsu`, `~/.config/gitsu`).

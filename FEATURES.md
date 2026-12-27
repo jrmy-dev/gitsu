@@ -298,6 +298,13 @@ Gitsu is a single-user desktop app with no backend service and no account, so fe
 
 ## Bug Fixes & Stabilization
 
+### Settings footer, tag messages, repository settings — 2026-12-27
+
+- ✅ Settings › AI: **Save** and **Discard** sit in the Settings footer, always in view; Discard reloads the saved settings and styles. Test connection stays in the tab
+- ✅ Adding a message to a lightweight tag no longer asks a second confirmation: the form says it becomes annotated and what remotes keep. Re-creating an annotated tag still asks
+- ✅ Repository settings: its on/off option is a checkbox, not a switch, since nothing applies before Save
+- ✅ docs/ARCHITECTURE.md › Interface rules: when red is used, hidden versus disabled controls, and the diff line-height exception to WCAG 2.5.8
+
 ### Interface: conflicts, Settings layout, Undo wording — 2026-12-26
 
 - ✅ Conflict resolver: once every conflict of a merge, cherry-pick or revert is resolved it closes and the commit panel takes over, focused and prefilled with Git's prepared message (`cmd_prepared_commit_message`); the resolver's own "Commit merge" step is gone. Rebase and `git am` keep Continue

@@ -290,7 +290,6 @@ input[type="radio"]:disabled {
 /* ── Switches: on/off settings ─────────────────────────────────────────── */
 /* The sidebar section list is on/off settings too, so it uses the same switches. */
 .settings-content .form-checkbox > input[type="checkbox"],
-.repo-settings .form-checkbox > input[type="checkbox"],
 .sidebar-sections .form-checkbox > input[type="checkbox"] {
   width: 28px;
   height: 16px;
@@ -302,7 +301,6 @@ input[type="radio"]:disabled {
   background: var(--switch-track);
 }
 .settings-content .form-checkbox > input[type="checkbox"]::before,
-.repo-settings .form-checkbox > input[type="checkbox"]::before,
 .sidebar-sections .form-checkbox > input[type="checkbox"]::before {
   -webkit-mask: none; mask: none;
   width: 12px; height: 12px;
@@ -314,35 +312,30 @@ input[type="radio"]:disabled {
   transition: transform var(--dur-base) var(--ease-emphasized);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:hover:not(:disabled),
-.repo-settings .form-checkbox > input[type="checkbox"]:hover:not(:disabled),
 .sidebar-sections .form-checkbox > input[type="checkbox"]:hover:not(:disabled) {
   border-color: var(--control-border-hover);
   background: var(--switch-track-hover);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:checked,
-.repo-settings .form-checkbox > input[type="checkbox"]:checked,
 .sidebar-sections .form-checkbox > input[type="checkbox"]:checked {
   border-color: var(--accent);
   background: var(--accent);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
-.repo-settings .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
 .sidebar-sections .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) {
   border-color: var(--accent-2);
   background: var(--accent-2);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:checked::before,
-.repo-settings .form-checkbox > input[type="checkbox"]:checked::before,
 .sidebar-sections .form-checkbox > input[type="checkbox"]:checked::before {
   transform: translateX(12px);
   /* The on knob takes the accent's own text colour: the shared knob fell to 1.24-2.48:1 on the accent in dark palettes. */
   background: var(--accent-fg);
 }
 .settings-content .form-checkbox > input[type="checkbox"]:active:not(:disabled),
-.repo-settings .form-checkbox > input[type="checkbox"]:active:not(:disabled),
 .sidebar-sections .form-checkbox > input[type="checkbox"]:active:not(:disabled) { transform: none; }
 /* The white off knob is 1.5-1.9:1 on the light track: a ring draws its edge. */
-:root[data-theme="light"] :is(.settings-content, .repo-settings, .sidebar-sections) .form-checkbox > input[type="checkbox"]:not(:checked)::before {
+:root[data-theme="light"] :is(.settings-content, .sidebar-sections) .form-checkbox > input[type="checkbox"]:not(:checked)::before {
   box-shadow: 0 0 0 1px var(--control-border), 0 1px 2px oklch(0 0 0 / 0.2);
 }
 .settings-content .form-checkbox,

@@ -42,7 +42,10 @@ const TEMPLATES = [
 
 // Module-level so Settings can guard leaving the AI tab (tab switch, Done, close) while the form holds unsaved changes.
 const [aiFormDirty, setAiFormDirty] = createSignal(false);
-export { aiFormDirty };
+/** The tab's Save, drawn in the Settings footer so it stays in view; null while the form is not mounted. */
+export interface AiFormActions { save: () => void; disabled: boolean; saving: boolean; why: string | null }
+const [aiFormActions, setAiFormActions] = createSignal<AiFormActions | null>(null);
+export { aiFormDirty, aiFormActions };
 
 interface AISettingsData {
   provider: string;
@@ -245,6 +248,13 @@ export function AISettingsForm() {
       setSaving(false);
     }
   };
+  createEffect(() => setAiFormActions({
+    save: () => void handleSave(),
+    disabled: !dirty() || !!saveBlock() || saving(),
+    saving: saving(),
+    why: saving() ? null : saveWhy(),
+  }));
+  onCleanup(() => setAiFormActions(null));
 
   return (
       <div class="settings-section ai-settings-body">
@@ -451,8 +461,8 @@ export function AISettingsForm() {
 
         <AIStyleSettings onReady={api => { saveStyles = api.save; }} onDirty={setStylesDirty} />
 
-        {/* One action row for the whole tab: the styles are saved with the provider, so a second Save would split one form. */}
-        <div class="lc-row ai-settings-actions" classList={{ 'is-dirty': dirty() }}>
+        {/* One Save for the whole tab, in the Settings footer: the styles are saved with the provider, so a second Save would split one form. */}
+        <div class="lc-row ai-settings-actions">
           <button class="btn-secondary" onClick={testConnection} disabled={testing()}>
             {testing() ? 'Testing…' : 'Test connection'}
           </button>
@@ -461,16 +471,6 @@ export function AISettingsForm() {
             <Show when={testMsg() && testOk() !== null}><span class="ai-status-icon" aria-hidden="true">{testOk() ? Icon.check(12) : Icon.cross(12)}</span></Show>
             {testMsg()}
           </span>
-          {/* The reason in view: a disabled button's tooltip never reaches the keyboard or a screen reader. */}
-          <Show when={saveWhy() && !saving()}><span class="modal-why" id="ai-save-why">{saveWhy()}</span></Show>
-          <button
-            class="btn-primary"
-            onClick={handleSave}
-            disabled={!dirty() || !!saveBlock()}
-            aria-describedby={saveWhy() && !saving() ? 'ai-save-why' : undefined}
-          >
-            {saving() ? 'Saving…' : 'Save'}
-          </button>
         </div>
       </div>
   );

@@ -211,13 +211,13 @@ describe('AI settings dirty state', () => {
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(answer(model));
     const { render } = await import('solid-js/web');
-    const { AISettingsForm, aiFormDirty } = await import('../components/modals/AISettings');
+    const { AISettingsForm, aiFormDirty, aiFormActions } = await import('../components/modals/AISettings');
     const host = document.createElement('div');
     document.body.appendChild(host);
     const dispose = render(() => AISettingsForm(), host);
     for (let i = 0; i < 5; i++) await settle();
-    const save = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === 'Save')!;
-    return { host, save, aiFormDirty, done: () => { dispose(); host.remove(); } };
+    // Save is drawn by the Settings footer from these actions.
+    return { host, actions: aiFormActions, aiFormDirty, done: () => { dispose(); host.remove(); } };
   }
 
   // A false positive would ask "Discard the AI changes?" on every tab change after opening the AI tab.
@@ -225,7 +225,7 @@ describe('AI settings dirty state', () => {
     for (const model of ['openrouter/auto', 'retired/model']) {
       const m = await mount(model);
       expect(m.aiFormDirty()).toBe(false);
-      expect(m.save.disabled).toBe(true);
+      expect(m.actions()?.disabled).toBe(true);
       m.done();
     }
   });
@@ -236,9 +236,10 @@ describe('AI settings dirty state', () => {
     key.value = 'sk-test';
     key.dispatchEvent(new InputEvent('input', { bubbles: true }));
     expect(m.aiFormDirty()).toBe(true);
-    expect(m.save.disabled).toBe(false);
-    expect(m.host.querySelector('#ai-save-why')?.textContent).toBe('Unsaved changes');
+    expect(m.actions()?.disabled).toBe(false);
+    expect(m.actions()?.why).toBe('Unsaved changes');
     m.done();
     expect(m.aiFormDirty()).toBe(false);
+    expect(m.actions()).toBeNull();
   });
 });

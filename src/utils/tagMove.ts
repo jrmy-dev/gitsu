@@ -22,17 +22,9 @@ export function moveTagRemotePrompt(tag: string, remote: string, remoteSha: stri
   };
 }
 
-/** Confirmation of saving a tag message: an annotated tag is re-created, a lightweight one becomes annotated. */
-export function tagRewritePrompt(tag: { name: string; annotated: boolean; signed: boolean; target_sha: string }, signNow: boolean) {
+/** Confirmation of re-creating an annotated tag with a new message. A lightweight tag turned annotated needs none: its form says what happens. */
+export function tagRewritePrompt(tag: { name: string; signed: boolean; target_sha: string }, signNow: boolean) {
   const target = tag.target_sha.slice(0, 7);
-  if (!tag.annotated) {
-    return {
-      title: `Make “${tag.name}” an annotated tag?`,
-      // A consequence line, then what happens on remotes as a quieter second paragraph.
-      message: `The lightweight tag is replaced by an annotated tag on the same commit, ${target}, with your message${signNow ? ', signed' : ''} and you as tagger.\nRemotes keep the lightweight tag until you force push this one, or delete it there and push again.`,
-      confirmLabel: 'Create annotated tag',
-    };
-  }
   return {
     title: `Re-create tag “${tag.name}”?`,
     message: `The tag is replaced by a new one on the same commit, ${target}, with your message${signNow ? ', signed' : tag.signed ? ', unsigned' : ''} and you as tagger.\nRemotes keep the old tag until you force push this one, or delete it there and push again.`,
