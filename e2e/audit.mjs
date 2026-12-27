@@ -1818,6 +1818,12 @@ scene('settings', 'reset-all-confirm', async () => {
   await settle(400);
 }, { close: async () => { await page.locator('.confirm-cancel').click().catch(() => {}); await closeOverlays(); } });
 scene('settings', 'repo-settings', async () => { await palette('Repository settings…'); await settle(800); }, { scroll: '.modal-body' });
+scene('settings', 'repo-settings-management', async () => {
+  await palette('Repository settings…');
+  await settle(800);
+  await page.getByText('Hide from the repository management view').scrollIntoViewIfNeeded();
+  await settle(300);
+});
 scene('settings', 'repo-settings-from-sidebar', async () => { await page.locator('.sidebar-repo-settings').click(); await settle(800); });
 scene('settings', 'ai-provider', async () => { await mockAI(); await openModalDirect('settings', 'ai'); await settle(1000); }, { scroll: '.modal-body', close: async () => { await closeOverlays(); await unmockAI(); } });
 scene('settings', 'ai-provider-not-configured', async () => {
@@ -3192,14 +3198,13 @@ scene('dialogs', 'move-tag-remote-update-confirm', async () => {
 const LIGHT_TAG = { name: 'v1.0.0', target_sha: sha('v1.0.0^{commit}'), annotated: false, message: null, tagger: null, date: null, signed: false };
 scene('dialogs', 'tag-message-lightweight-tag', async () => { await mock({ cmd_tag_details: LIGHT_TAG }); await openModalDirect('tag-message', { name: 'v1.0.0' }); },
   { close: async () => { await closeOverlays(); await unmock('cmd_tag_details'); } });
-scene('dialogs', 'tag-message-lightweight-confirm', async () => {
+// No second confirmation: the form itself says the tag becomes annotated and what remotes keep.
+scene('dialogs', 'tag-message-lightweight-edit', async () => {
   await mock({ cmd_tag_details: LIGHT_TAG });
   await openModalDirect('tag-message', { name: 'v1.0.0' });
-  const area = dialog().locator('textarea').first();
-  if (!(await area.isVisible().catch(() => false))) await dialog().getByRole('button', { name: /^(Add|Edit)/ }).first().click().catch(() => {});
+  await dialog().getByRole('button', { name: 'Add message…', exact: true }).click();
   await dialog().locator('textarea').first().fill('Aurora 1.0, first public release');
-  await dialog().getByRole('button', { name: /^(Save|Create|Add)/ }).last().click();
-  await settle(700);
+  await settle(400);
 }, { close: async () => { await closeOverlays(); await unmock('cmd_tag_details'); } });
 scene('dialogs', 'repo-settings-hooks-directory', async () => {
   await openModalDirect('repo-settings', repoIds.aurora);
@@ -3345,6 +3350,12 @@ const openAiForm = async (provider) => {
 const leaveAiForm = async () => { await closeOverlays(); await unmockAI(); };
 scene('settings', 'ai-provider-google-gemini', async () => { await openAiForm('Google Gemini'); }, { scroll: '.modal-body', close: leaveAiForm });
 scene('settings', 'ai-provider-azure-openai', async () => { await openAiForm('Azure OpenAI'); }, { scroll: '.modal-body', close: leaveAiForm });
+// Discard in the Settings footer re-mounts the form: the saved provider is back and Save is disabled again.
+scene('settings', 'ai-provider-discarded', async () => {
+  await openAiForm('Google Gemini');
+  await page.locator('.modal-frame').getByRole('button', { name: 'Discard', exact: true }).click();
+  await settle(900);
+}, { close: leaveAiForm });
 scene('settings', 'ai-provider-azure-openai-missing-endpoint', async () => {
   await openAiForm('Azure OpenAI');
   await page.getByRole('button', { name: /^Test/ }).first().click().catch(() => {});

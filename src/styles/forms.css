@@ -361,7 +361,7 @@ select.form-input option, select.input option { background: var(--bg-2); color: 
 .modal-form > .form-option { margin-top: 12px; }
 /* Checkbox rows in a dialog share one pitch: 28px rows on the form's 4px gap. `.form-option` opens a group after a
    field; the checkboxes that follow it in the same group take no extra margin. */
-.modal-frame :is(.modal-form:not(.settings-section):not(.repo-settings), .lc-details) > .form-checkbox { min-height: 28px; display: flex; align-items: center; }
+.modal-frame :is(.modal-form:not(.settings-section), .lc-details) > .form-checkbox { min-height: 28px; display: flex; align-items: center; }
 .modal-form > .form-checkbox.form-option + .form-checkbox.form-option { margin-top: 0; }
 .newtag-annotated-row .newtag-notes-btn { min-height: var(--btn-h); padding: 0 10px; font-size: var(--fs-md); }
 .lc-row > :is(.btn-primary, .btn-secondary) {
@@ -461,22 +461,19 @@ label.form-label.merge-into-label { margin: 0; }
 .lc-license-row { display: grid; grid-template-columns: 1fr; gap: 10px; }
 .lc-license-row.with-holder { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr) 84px; }
 .lc-license-row > div { display: flex; flex-direction: column; min-width: 0; }
-/* Settings, sidebar sections and repository settings: rows at the Settings pitch, and an "on" switch in ink like
+/* Settings and sidebar sections: rows at the Settings pitch, and an "on" switch in ink like
    every other checked state (D6), so the accent does not fill a whole column of rows. Same selectors as polish.css, later. */
 .sidebar-sections .form-checkbox { min-height: 28px; }
 .settings-content .form-checkbox > input[type="checkbox"]:checked,
-.repo-settings .form-checkbox > input[type="checkbox"]:checked,
 .sidebar-sections .form-checkbox > input[type="checkbox"]:checked { border-color: var(--fg); background: var(--fg); }
 .settings-content .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
-.repo-settings .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled),
 .sidebar-sections .form-checkbox > input[type="checkbox"]:checked:hover:not(:disabled) {
   border-color: color-mix(in oklch, var(--fg) 82%, var(--bg)); background: color-mix(in oklch, var(--fg) 82%, var(--bg));
 }
 .settings-content .form-checkbox > input[type="checkbox"]:checked::before,
-.repo-settings .form-checkbox > input[type="checkbox"]:checked::before,
 .sidebar-sections .form-checkbox > input[type="checkbox"]:checked::before { background: var(--bg); }
 /* A hint under a switch row starts under the label text it explains, past the 28px track and the 10px gap. */
-:is(.settings-content, .repo-settings) .form-checkbox:has(> input[type="checkbox"]) + .settings-hint { padding-left: calc(28px + 10px); }
+.settings-content .form-checkbox:has(> input[type="checkbox"]) + .settings-hint { padding-left: calc(28px + 10px); }
 
 /* Diverged checkout: options on one rhythm, their follow-up fields and hints under the option text. */
 .modal-form .diverged-option { margin-top: 8px; }

@@ -28,7 +28,7 @@ import { validateRefName } from '../utils/refNames';
 import { openExternal } from '../utils/external';
 import { fetchIntervalError } from '../utils/settingsValidation';
 import { nextIndex } from '../utils/a11y';
-import { AISettingsForm, aiFormDirty } from './modals/AISettings';
+import { AISettingsForm, aiFormActions, aiFormDirty } from './modals/AISettings';
 import { PathCode } from './primitives';
 
 type Tab = 'appearance' | 'editor' | 'graph' | 'terminal' | 'agents' | 'general' | 'git' | 'gitconfig' | 'signing' | 'tools' | 'ssh' | 'ai' | 'accounts' | 'shortcuts' | 'about';
@@ -86,6 +86,7 @@ export function SettingsPanel() {
   const initial = parseTarget(activeModal()?.props);
   const [activeTab, setActiveTab] = createSignal<Tab>(initial.tab ?? 'appearance');
   const [anchor, setAnchor] = createSignal<string | null>(initial.anchor);
+  const [aiFormKey, setAiFormKey] = createSignal(0);
 
   // Leaving the AI tab drops its unsaved form: asked first, Cancel stays on the tab.
   const confirmDiscardAi = async () => !aiFormDirty() || confirm({
@@ -192,7 +193,18 @@ export function SettingsPanel() {
   return (
     <ModalFrame title="Settings" width="820px" beforeClose={() => activeTab() !== 'ai' || confirmDiscardAi()} footer={
       <>
-        <button class="btn-secondary settings-reset-btn" data-tip="Resets every setting except AI; accounts, Git profiles, repository settings and Git config are kept" onClick={resetAll}>Reset all settings…</button>
+        {/* Reset all leaves AI alone, so the AI tab shows its own Save and Discard in its place. */}
+        {/* Keyed on the tab only: Discard re-mounts the form, and the buttons stay in place (disabled) meanwhile. */}
+        <Show when={activeTab() === 'ai'} fallback={
+          <button class="btn-secondary settings-reset-btn" data-tip="Resets every setting except AI; accounts, Git profiles, repository settings and Git config are kept" onClick={resetAll}>Reset all settings…</button>
+        }>
+          {/* The reason in view: a disabled button's tooltip never reaches the keyboard or a screen reader. */}
+          <Show when={aiFormActions()?.why}>{(why) => <span class="modal-why" id="ai-save-why">{why()}</span>}</Show>
+          <button class="btn-secondary" disabled={!aiFormDirty() || !!aiFormActions()?.saving} onClick={() => setAiFormKey(k => k + 1)}>Discard</button>
+          <button class="btn-primary" disabled={aiFormActions()?.disabled ?? true} aria-describedby={aiFormActions()?.why ? 'ai-save-why' : undefined} onClick={() => aiFormActions()?.save()}>
+            {aiFormActions()?.saving ? 'Saving…' : 'Save'}
+          </button>
+        </Show>
         <button class="btn-secondary" onClick={() => void done()}>Done</button>
       </>
     }>
@@ -518,7 +530,8 @@ export function SettingsPanel() {
               Optional. Provider, model and API key for the AI features (commit and stash messages, Explain, Compose, pull request
               descriptions, release notes, conflict resolution). Keys are stored in the OS keychain.
             </p>
-            <AISettingsForm />
+            {/* Discard re-mounts the form, which reloads the saved settings and styles. */}
+            <Show when={aiFormKey() + 1} keyed><AISettingsForm /></Show>
           </Show>
 
           <Show when={activeTab() === 'accounts'}>

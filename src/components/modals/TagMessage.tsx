@@ -41,8 +41,7 @@ export function TagMessage(props: { repoId: string } & TagMessageProps) {
   async function save() {
     const d = settled(details);
     if (!d || busy() || !text().trim()) return;
-    const ok = await confirm(tagRewritePrompt(d, sign()));
-    if (!ok) return;
+    if (d.annotated && !(await confirm(tagRewritePrompt(d, sign())))) return;
     setBusy(true);
     try {
       const done = await runRepoAction(
@@ -90,7 +89,7 @@ export function TagMessage(props: { repoId: string } & TagMessageProps) {
               <Show when={!d().annotated}>
                 <p class="modal-hint">
                   {editing()
-                    ? 'The tag becomes an annotated tag on the same commit, with this message and you as tagger.'
+                    ? 'The tag becomes an annotated tag on the same commit, with this message and you as tagger. Remotes keep the lightweight tag until you force push this one, or delete it there and push again.'
                     : 'A lightweight tag is only a name for a commit: it has no message, tagger or signature. Add a message to turn it into an annotated tag.'}
                 </p>
               </Show>
