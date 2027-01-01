@@ -1,6 +1,6 @@
 # Gitsu Feature Registry
 
-**Last updated**: 2026-12-27 · **Version line**: 1.x
+**Last updated**: 2027-01-01 · **Version line**: 1.x
 
 Single source of truth for what Gitsu can do. Every status below was checked against the code. "Backend only" means a Tauri command exists and is tested but no UI calls it yet.
 
@@ -263,6 +263,7 @@ Single source of truth for what Gitsu can do. Every status below was checked aga
 - [x] ✅ **CI** — Type check, Vitest, Vite build, cargo test, clippy (correctness).
 - [x] ✅ **Automated releases** — semantic-release on `main`, version sync across manifests, changelog.
 - [x] ✅ **Installers** — Windows (MSI, NSIS), macOS universal (DMG), Linux (AppImage, deb, rpm) via tauri-action.
+- [x] ✅ **winget package** — `winget install jrmy-dev.Gitsu` (package added with 1.0.0). After each release, the `winget` job of `release.yml` runs komac to open the winget-pkgs pull request for the new version with both NSIS installers (x64, ARM64), using the `WINGET_TOKEN` secret (classic token of the fork's owner, `public_repo` scope); without the secret the job warns and skips. A version reaches winget once its moderators merge that pull request. — 2027-01-01
 - [ ] 📋 **Code signing / notarization**
 - [x] ✅ **Auto-update** — Checks shortly after startup and every 6 hours (Settings › About: switch and **Check for updates**); a bar above the status bar offers the new version with **View release**, **Remind me later** (24 h) and **Skip this version** (`update_state.json`, semver comparison and GitHub release JSON parsing in `updates.rs`). Signed builds (valid `plugins.updater.pubkey`) register `tauri-plugin-updater` and offer **Download and install** with progress and **Restart now** (restart through `AppHandle::request_restart`, no process plugin or webview permission); `release.yml` generates the signed packages and `latest.json` when `plugins.updater.pubkey` is set and the `TAURI_SIGNING_PRIVATE_KEY` secret exists. The signing key pair has been generated (kept outside the repository) and the `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` secrets are set. The public key is committed in `tauri.conf.json` (signed auto-updates enabled for 1.0, 2026-10-14); a build without it runs in notify-only mode (the release page opens in the browser); process in DEVELOPMENT.md. Palette: **Check for updates**. — 2026-10-14
 - [x] ✅ **E2E suite** — `pnpm e2e`: 31 tests against the real app driven over WebView2 CDP, results checked with the Git CLI (Windows, not in CI). — 2026-10-03; count checked 2026-12-02
