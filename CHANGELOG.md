@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.6.0](https://github.com/jrmy-dev/gitsu/compare/v1.5.0...v1.6.0) (2027-01-01)
+
+### Features
+
+* submit each release to winget ([#34](https://github.com/jrmy-dev/gitsu/issues/34)) ([a26b227](https://github.com/jrmy-dev/gitsu/commit/a26b227b085e423efff45bbb5ac2523000082620)), closes [#6](https://github.com/jrmy-dev/gitsu/issues/6)
+
 ## [1.5.0](https://github.com/jrmy-dev/gitsu/compare/v1.4.0...v1.5.0) (2026-12-27)
 
 ### Features
