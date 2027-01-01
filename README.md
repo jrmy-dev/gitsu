@@ -143,6 +143,8 @@ Installers for every release are attached to [GitHub Releases](https://github.co
 | macOS (universal: Apple Silicon and Intel) | `.dmg` |
 | Linux (x86_64, ARM64) | `.AppImage`, `.deb`, `.rpm` |
 
+On Windows, Gitsu is also a winget package: `winget install jrmy-dev.Gitsu`. A new version reaches winget once its moderators approve it, usually a day or more after the release.
+
 The installers are **not code-signed**:
 
 - **Windows** — SmartScreen may show "Windows protected your PC". Click **More info**, then **Run anyway**. Gitsu needs the Microsoft Edge WebView2 runtime, which ships with Windows 11 and recent Windows 10 updates; the installer downloads it when it is missing.
